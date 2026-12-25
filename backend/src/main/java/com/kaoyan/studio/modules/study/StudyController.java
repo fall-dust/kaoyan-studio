@@ -39,7 +39,7 @@ public class StudyController {
     @PostMapping("/api/study/manual-score")
     public ApiResult<Void> manualScore(@RequestBody Map<String, Object> body) {
         Map<String, Object> copy = new java.util.HashMap<>(body);
-        copy.put("manualScore", body.get("score"));
+        copy.put("manualScore", body.get("score") != null ? body.get("score") : body.get("manualScore"));
         copy.put("overwrite", true);
         studyService.gradeFirst(copy);
         return ApiResult.ok();
@@ -118,3 +118,4 @@ public class StudyController {
                 .body(new FileSystemResource(file));
     }
 }
+

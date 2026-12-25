@@ -8,65 +8,121 @@ const md: MarkdownIt = new MarkdownIt({
   breaks: true,
 })
 
-// 行内公式 $...$
-md.inline.ruler.after('escape', 'math_inline', (state: any, silent: boolean) => {
-  const start = state.pos
-  const max = state.posMax
-  if (state.src.charCodeAt(start) !== 0x24) return false // $
-  if (start + 1 < max && state.src.charCodeAt(start + 1) === 0x24) return false
-  let end = start + 1
-  while ((end = state.src.indexOf('$', end)) !== -1) {
-    if (state.src.charCodeAt(end - 1) === 0x5c) { end += 1; continue }
-    const content = state.src.slice(start + 1, end)
-    if (!content.trim() || content.includes('\n')) { end += 1; continue }
-    if (!silent) {
-      const token = state.push('math_inline', 'math', 0)
-      token.content = content
-    }
-    state.pos = end + 1
-    return true
-  }
-  return false
-})
-
-// 块级公式 $$...$$
-md.block.ruler.after('blockquote', 'math_block', (state: any, start: number, end: number, silent: boolean) => {
-  const pos = state.bMarks[start] + state.tShift[start]
-  const max = state.eMarks[start]
-  if (state.src.slice(pos, max).trim() !== '$$') return false
-  let next = start + 1
-  let found = false
-  while (next < end) {
-    const line = state.src.slice(state.bMarks[next] + state.tShift[next], state.eMarks[next]).trim()
-    if (line === '$$') { found = true; break }
-    next++
-  }
-  if (!found) return false
-  if (!silent) {
-    const content = state.getLines(start + 1, next, state.tShift[start], true).trim()
-    const token = state.push('math_block', 'math', 0)
-    token.content = content
-    token.map = [start, next + 1]
-  }
-  state.line = next + 1
-  return true
-}, { alt: ['paragraph', 'reference'] })
-
-md.renderer.rules.math_inline = (tokens: any, idx: number) => {
-  try { return katex.renderToString(tokens[idx].content, { throwOnError: false, displayMode: false }) }
-  catch { return tokens[idx].content }
-}
-md.renderer.rules.math_block = (tokens: any, idx: number) => {
-  try { return `<div class="katex-display-wrap">${katex.renderToString(tokens[idx].content, { throwOnError: false, displayMode: true })}</div>` }
-  catch { return tokens[idx].content }
+function escapeHtml(s: string) {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
-// 代码块高亮简化（转义即可）
+// 清洗 HTML 实体残留与全量双重转义的 LaTeX（保护矩阵换行 \\ 不被误折叠）
+function decodeEntities(s: string): string {
+  let out = s
+  for (let i = 0; i < 4; i++) {
+    const prev = out
+    out = out
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+    if (out === prev) break
+  }
+  return out
+}
+
+function cleanTex(tex: string) {
+  let s = decodeEntities(String(tex || ''))
+  // 仅在「成片的 \\命令 且没有任何单反斜杠命令」时判定为 JSON 二次编码，避免折叠矩阵换行 \\
+  const doubleCmd = (s.match(/\\\\[a-zA-Z]{2,}/g) || []).length
+  const singleCmd = (s.match(/(?<!\\)\\[a-zA-Z]{2,}/g) || []).length
+  if (doubleCmd >= 2 && singleCmd === 0) {
+    s = s.replace(/\\\\/g, '\\').replace(/\\\^/g, '^')
+  }
+  return s.trim()
+}
+
+function renderTex(tex: string, display: boolean) {
+  const cleaned = cleanTex(tex)
+  try {
+    return katex.renderToString(cleaned, {
+      throwOnError: false,
+      displayMode: display,
+      output: 'html',
+      strict: false,
+    })
+  } catch {
+    return `<code>${escapeHtml(tex)}</code>`
+  }
+}
+
+/**
+ * 公式占位符预渲染法：
+ * 1. 先抽离代码块与行内代码，避免代码中的 $ 被误判为公式；
+ * 2. 抽取 $$...$$（支持单行与多行）与 $...$（支持 HTML <p>/<h2>/<span> 内部嵌套公式），
+ *    用纯字母数字唯一占位符替换，避免 markdown-it 吞掉下划线/脱字符或跳过 HTML 块内解析；
+ * 3. markdown-it 渲染完成后把占位符替换回 KaTeX HTML，最后统一 DOMPurify 消毒。
+ */
 export function renderMarkdown(text?: string | null): string {
   if (!text) return ''
-  const html = md.render(String(text))
+  let src = String(text)
+
+  // 兼容 note-img:// 与笔记图片宽度属性 ![](url){width:70}
+  src = src.replace(/note-img:\/\/([A-Za-z0-9]+)/g, '/uploads/note-img/$1.jpg')
+  src = src.replace(/!\[[^\]]*\]\(([^)\s]+)\)\{width:\s*(\d+(?:\.\d+)?)\}/g, (_, url, w) => {
+    const pct = Number(w) <= 100 ? `${w}%` : '100%'
+    return `<img src="${url}" style="width:${pct};max-width:100%" />`
+  })
+
+  const codeSlots: string[] = []
+  const mathSlots: string[] = []
+
+  // 1) fenced code blocks
+  src = src.replace(/```([\w-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    const idx = codeSlots.length
+    codeSlots.push(`<pre class="md-code"><code>${escapeHtml(String(code).replace(/\n$/, ''))}</code></pre>`)
+    return `\n\nCODEBLOCKZXQV${idx}QWERTZ\n\n`
+  })
+
+  // 2) inline code
+  src = src.replace(/`([^`\n]+)`/g, (_, code) => {
+    const idx = codeSlots.length
+    codeSlots.push(`<code>${escapeHtml(code)}</code>`)
+    return `CODEBLOCKZXQV${idx}QWERTZ`
+  })
+
+  // 3) block math $$...$$
+  src = src.replace(/\$\$([\s\S]+?)\$\$/g, (_, tex) => {
+    const idx = mathSlots.length
+    mathSlots.push(`<div class="katex-display-wrap">${renderTex(tex, true)}</div>`)
+    return `MATHSLOTZXQV${idx}QWERTZ`
+  })
+  // \[ ... \] 数学块
+  src = src.replace(/\\\[([\s\S]+?)\\\]/g, (_, tex) => {
+    const idx = mathSlots.length
+    mathSlots.push(`<div class="katex-display-wrap">${renderTex(tex, true)}</div>`)
+    return `MATHSLOTZXQV${idx}QWERTZ`
+  })
+
+  // 4) inline math $...$（开闭内侧不允许空白，不允许跨行与嵌套 $）
+  src = src.replace(/\$(?!\s)([^$\n]{1,1500}?)(?<!\s)\$/g, (_, tex) => {
+    if (!tex || !tex.trim()) return _ // 空白不匹配
+    const idx = mathSlots.length
+    mathSlots.push(`<span class="katex-inline-wrap">${renderTex(tex, false)}</span>`)
+    return `MATHSLOTZXQV${idx}QWERTZ`
+  })
+  // \( ... \)
+  src = src.replace(/\\\((.+?)\\\)/g, (_, tex) => {
+    const idx = mathSlots.length
+    mathSlots.push(`<span class="katex-inline-wrap">${renderTex(tex, false)}</span>`)
+    return `MATHSLOTZXQV${idx}QWERTZ`
+  })
+
+  let html = md.render(src)
+
+  html = html.replace(/MATHSLOTZXQV(\d+)QWERTZ/g, (_, i) => mathSlots[Number(i)] || '')
+  html = html.replace(/CODEBLOCKZXQV(\d+)QWERTZ/g, (_, i) => codeSlots[Number(i)] || '')
+
   return DOMPurify.sanitize(html, {
-    ADD_TAGS: ['span', 'svg', 'path', 'g', 'rect', 'line', 'circle', 'polyline', 'polygon', 'text'],
-    ADD_ATTR: ['class', 'style', 'viewBox', 'width', 'height', 'fill', 'stroke', 'stroke-width', 'd', 'x', 'y', 'x1', 'x2', 'y1', 'y2', 'cx', 'cy', 'r', 'points', 'transform', 'font-size', 'font-family', 'text-anchor', 'target', 'rel', 'xmlns'],
+    ADD_TAGS: ['span', 'svg', 'path', 'g', 'rect', 'line', 'circle', 'polyline', 'polygon', 'text', 'ellipse', 'defs', 'marker', 'foreignObject', 'tspan', 'details', 'summary'],
+    ADD_ATTR: ['class', 'style', 'viewBox', 'width', 'height', 'fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'd', 'x', 'y', 'x1', 'x2', 'y1', 'y2', 'cx', 'cy', 'r', 'rx', 'ry', 'points', 'transform', 'font-size', 'font-family', 'font-weight', 'font-style', 'text-anchor', 'target', 'rel', 'xmlns', 'aria-hidden', 'preserveAspectRatio', 'marker-end', 'marker-start', 'open', 'colspan', 'rowspan'],
   })
 }

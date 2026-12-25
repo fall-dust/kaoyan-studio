@@ -47,19 +47,35 @@ function renderCharts() {
   const baseText = { color: isDark ? '#c7cdd3' : '#5d686b' }
   const grid = { left: 50, right: 24, top: 42, bottom: 36, containLabel: true }
 
-  // 1. 各卷得分率柱线
-  const ps = d.value.paperScores || []
-  make('paper', {
-    tooltip: { trigger: 'axis' },
-    legend: { data: ['得分', '满分'], textStyle: baseText, top: 0 },
-    grid,
-    xAxis: { type: 'category', data: ps.map((p: any) => (p.year || p.title)), axisLabel: { rotate: 35, fontSize: 11, ...baseText } },
-    yAxis: { type: 'value', axisLabel: baseText },
-    series: [
-      { name: '得分', type: 'bar', data: ps.map((p: any) => p.earned), itemStyle: { color: '#3f7d74', borderRadius: [4, 4, 0, 0] } },
-      { name: '满分', type: 'line', data: ps.map((p: any) => p.fullScore), itemStyle: { color: '#b54534' }, lineStyle: { type: 'dashed' } },
-    ],
-  })
+  // 1. 历年卷得分走势（408 与数学分开成独立系列，避免不同满分/收录范围交错成锯齿）
+  const allPs = d.value.paperScores || []
+  const isMathPaper = (p: any) => String(p.title || '').includes('数学') || p.category === 'math' || p.subject === 'math'
+  const qPs = allPs.filter((p: any) => !isMathPaper(p)).sort((a: any, b: any) => Number(a.year) - Number(b.year))
+  const mPs = allPs.filter((p: any) => isMathPaper(p)).sort((a: any, b: any) => Number(a.year) - Number(b.year))
+  if (scope.value === 'math') {
+    make('paper', {
+      tooltip: { trigger: 'axis', formatter: (params: any) => { const p = mPs[params?.[0]?.dataIndex]; return p ? `${p.title}<br/>已录题实得分：${p.earned} 分` : '' } },
+      grid,
+      xAxis: { type: 'category', data: mPs.map((p: any) => p.year), axisLabel: { rotate: 35, fontSize: 11, ...baseText } },
+      yAxis: { type: 'value', max: 150, axisLabel: baseText },
+      series: [{ name: '数学已录题实得分', type: 'bar', data: mPs.map((p: any) => p.earned), itemStyle: { color: '#d49a2a', borderRadius: [4, 4, 0, 0] } }],
+    })
+  } else {
+    const years = qPs.map((p: any) => String(p.year))
+    const series: any[] = [{ name: '408 实得分', type: 'bar', data: qPs.map((p: any) => p.earned), itemStyle: { color: '#3f7d74', borderRadius: [4, 4, 0, 0] } }]
+    if (scope.value === 'all') {
+      series.push({ name: '数学已录题得分', type: 'line', connectNulls: true, data: qPs.map((p: any) => { const m = mPs.find((x: any) => Number(x.year) === Number(p.year)); return m ? Number(m.earned) : null }), itemStyle: { color: '#d49a2a' }, lineStyle: { width: 2.5 } })
+    }
+    series.push({ name: '原卷满分 150', type: 'line', data: qPs.map(() => 150), symbol: 'none', itemStyle: { color: '#b54534' }, lineStyle: { type: 'dashed' } })
+    make('paper', {
+      tooltip: { trigger: 'axis' },
+      legend: { data: series.map(s => s.name), textStyle: baseText, top: 0 },
+      grid: { ...grid, top: 48 },
+      xAxis: { type: 'category', data: years, axisLabel: { rotate: 35, fontSize: 11, ...baseText } },
+      yAxis: { type: 'value', max: 150, axisLabel: baseText },
+      series,
+    })
+  }
   // 2. 科目模块得分率
   const br = d.value.bookRates || []
   make('book', {
@@ -180,7 +196,7 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); charts.forEa
       <!-- 图表面板 -->
       <div class="st-grid">
         <div class="paper-card st-panel span2">
-          <div class="stp-head"><h3>各套试卷得分走势</h3><span class="muted-sm">柱状为实得分，虚线为满分</span></div>
+          <div class="stp-head"><h3>各套试卷得分走势</h3><span class="muted-sm">{{ scope === 'math' ? '数学已收录题实得分（原卷满分 150）' : '墨青柱为 408 实得分，琥珀折线为数学已录题得分（分系列不混排）' }}</span></div>
           <div :ref="setEl('paper')" class="st-chart" />
         </div>
         <div class="paper-card st-panel">
@@ -266,3 +282,4 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); charts.forEa
 .tt-prev { color: var(--ink-muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tt-score { font-weight: 700; font-size: 12.5px; color: var(--brand); }
 </style>
+

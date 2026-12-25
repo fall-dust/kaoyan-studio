@@ -80,6 +80,8 @@ export const studyApi = {
   logTime: (questionId: number, seconds: number) => apiPost('/api/study/time', { questionId, seconds }),
   reports: () => apiGet<any[]>('/api/reports'),
   archive: (params: { viewKey?: string; viewId?: number }) => apiGet<any>('/api/study/archive', params),
+  directory: (params: { viewKey?: string; viewId?: number }) => apiGet<any>('/api/study/directory', params),
+  inode: (questionId: number) => apiGet<any>('/api/study/inode/' + questionId),
   judgeLog: (params?: any) => apiGet<any>('/api/study/judge-log', params),
   kpIndex: (book: string) => apiGet<any>('/api/study/kp-index', { book }),
   center: (scope = 'all') => apiGet<any>('/api/study/center', { scope }),
@@ -178,3 +180,5 @@ export const opsApi = {
   profile: () => apiGet<any>('/api/profile'),
   saveProfile: (data: any) => apiPut('/api/profile', data),
 }
+
+

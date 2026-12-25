@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  NSpin, NEmpty, NButton, NTabs, NTabPane, NInput, NTag, NProgress, NDrawer, NDrawerContent, NSpace, useMessage, NTooltip,
+  NSpin, NEmpty, NButton, NTabs, NTabPane, NInput, NTag, NDrawer, NDrawerContent, NSpace, NTooltip, NAlert, NProgress, useMessage,
 } from 'naive-ui'
-import { studyApi, aiApi, opsApi } from '@/api'
+import { studyApi, aiApi, opsApi, paperApi, viewApi } from '@/api'
 import PracticeWorkspace from '@/components/PracticeWorkspace.vue'
 import ArchiveQuestionCard from '@/components/ArchiveQuestionCard.vue'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
@@ -17,33 +17,35 @@ const message = useMessage()
 const viewKey = computed(() => decodeURIComponent(String(route.params.viewKey || '')))
 const loading = ref(true)
 const data = ref<any>(null)
-const topMode = ref<'archive' | 'practice' | 'drill' | 'reports'>('archive')
-const filterKey = ref<'all' | 'wrongAll' | 'wrong' | 'part' | 'right' | 'blank' | 'starred' | 'note'>('all')
+const entries = ref<any[]>([])
+const summary = ref<any>({})
+const topMode = ref<'archive' | 'practice' | 'reports'>(String(route.query.mode || '') === 'practice' ? 'practice' : 'archive')
+const filterKey = ref<'all' | 'wrongAll' | 'part' | 'right' | 'blank' | 'starred' | 'note'>('all')
 const kw = ref('')
-const collapsedIds = ref<Record<number, boolean>>({})
-const expandAllState = ref(true)
-const showSheetMobile = ref(false)
+const expandedMap = reactive<Record<number, boolean>>({})
 const activeAnchorId = ref<number | null>(null)
+const showSheetMobile = ref(false)
+
+// inode 缓存池（key 为 questionId，绝不整卷重拉大字段）
+const inodeCache = reactive<Record<number, any>>({})
+const inodeLoading = reactive<Record<number, boolean>>({})
+const inodePromises = new Map<number, Promise<any>>()
 
 const detailId = ref<number | null>(null)
 const showDetail = ref(false)
 
-// 历史报告
 const reports = ref<any[]>([])
 const reportsLoading = ref(false)
 const reportGenerating = ref(false)
-
-// 批量 AI 解析生成
 const batchGen = ref({ running: false, done: 0, total: 0 })
+const dirDirtyPending = ref(false)
 
 const viewObj = computed(() => {
   if (!data.value?.view) return null
   const v = data.value.view
-  // 兼容 PracticeWorkspace 需要的 paperId（camelCase 已在接口返回）
   return { ...v, paperId: v.paperId, viewKey: v.viewKey }
 })
-const summary = computed(() => data.value?.summary || {})
-const items = computed<any[]>(() => data.value?.items || [])
+const paperObj = computed(() => data.value?.paper || null)
 const blocks = computed(() => {
   const cfg = viewObj.value?.config
   return cfg && Array.isArray(cfg.blocks) ? cfg.blocks : []
@@ -52,25 +54,15 @@ const isCustomBlocksView = computed(() => blocks.value.length > 0 && !viewObj.va
 
 const filteredItems = computed(() => {
   const k = String(kw.value || '').trim().toLowerCase()
-  return items.value.filter(q => {
-    const r = q.answerRecord || {}
-    const max = Number(r.maxScore ?? q.maxScore ?? 0)
-    const got = Number(r.score ?? 0)
-    const graded = !!(r.graded || r.noteMd)
-    const isRight = graded && (r.isOk || (max > 0 && got >= max))
-    const isPart = graded && !isRight && got > 0
-    const isWrong = graded && !isRight && !isPart
-    if (filterKey.value === 'wrongAll' && !isWrong && !isPart) return false
-    if (filterKey.value === 'wrong' && !isWrong) return false
-    if (filterKey.value === 'part' && !isPart) return false
-    if (filterKey.value === 'right' && !isRight) return false
-    if (filterKey.value === 'blank' && graded) return false
+  return entries.value.filter(q => {
+    if (filterKey.value === 'wrongAll' && q.state !== 'wrong' && q.state !== 'part') return false
+    if (filterKey.value === 'wrong' && q.state !== 'wrong') return false
+    if (filterKey.value === 'part' && q.state !== 'part') return false
+    if (filterKey.value === 'right' && q.state !== 'right') return false
+    if (filterKey.value === 'blank' && q.state !== 'blank') return false
     if (filterKey.value === 'starred' && !q.myMeta?.starred) return false
-    if (filterKey.value === 'note' && !q.myMeta?.personalNote) return false
-    if (k) {
-      const hay = `${q.qid} ${q.chapterName || ''} ${q.stemMd || ''}`.toLowerCase()
-      if (!hay.includes(k)) return false
-    }
+    if (filterKey.value === 'note' && !q.myMeta?.hasNote) return false
+    if (k && !String(q.searchText || '').includes(k)) return false
     return true
   })
 })
@@ -88,87 +80,187 @@ const filterTabs = computed(() => {
   ]
 })
 
-async function load(keepExpand = false) {
-  loading.value = true
-  try {
-    const d = await studyApi.archive({ viewKey: viewKey.value })
-    data.value = d
-    if (!keepExpand) {
-      // 默认全部展开前 12 题，其余可一键全部展开，避免长卷一次性 DOM 卡顿又方便看详情
-      collapsedIds.value = {}
-      items.value.forEach((q, i) => { if (i >= 12) collapsedIds.value[q.id] = true })
-      expandAllState.value = false
-    }
-  } catch (e: any) {
-    message.error(e?.message || '加载试卷做题详情失败')
-    data.value = null
-  } finally {
-    loading.value = false
+// 四色答题卡格内显示真实原卷题号（一眼看出已收录哪些题号，不把未收录题号伪装成连续序号）
+function sheetLabel(e: any, idx: number) {
+  if (e.subNo && /^\d+$/.test(String(e.subNo))) return String(e.subNo)
+  if (String(e.qid || '').startsWith('M-')) {
+    const m = String(e.qid).match(/(\d+)$/)
+    if (m) return m[1]
   }
+  return String(idx + 1)
 }
 
+// inode 幂等加载 + 简单并发限制
+function ensureInode(id: number, force = false): Promise<any> {
+  if (!force && inodeCache[id]) return Promise.resolve(inodeCache[id])
+  if (inodePromises.has(id)) return inodePromises.get(id)!
+  inodeLoading[id] = true
+  const p = studyApi.inode(id).then((d: any) => {
+    inodeCache[id] = d
+    return d
+  }).catch((e: any) => {
+    message.error(e?.message || `加载第 #${id} 题详情失败`)
+    throw e
+  }).finally(() => {
+    inodeLoading[id] = false
+    inodePromises.delete(id)
+  })
+  inodePromises.set(id, p)
+  return p
+}
+
+async function preloadQueue(ids: number[], concurrency = 4) {
+  const queue = [...ids]
+  const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+    while (queue.length) {
+      const next = queue.shift()
+      if (next) await ensureInode(next).catch(() => {})
+    }
+  })
+  await Promise.all(workers)
+}
+
+async function refreshDirectorySoft() {
+  try {
+    const d = await studyApi.directory({ viewKey: viewKey.value })
+    const prevStay = new Map<number, number>(entries.value.map(e => [e.id, Number(e.staySeconds || 0)]))
+    summary.value = d.summary || {}
+    entries.value = (d.entries || []).map((e: any) => {
+      // 保留前端刚上报尚未落库的计时增量最大差值防回跳
+      if (prevStay.has(e.id) && Number(e.staySeconds || 0) < prevStay.get(e.id)!) e.staySeconds = prevStay.get(e.id)
+      return e
+    })
+  } catch {}
+}
+watch(() => entries.value.filter(e => e.answerRecord?.score).map(e => `${e.id}:${e.answerRecord?.score}`).join(','), (n, o) => {
+  if (n !== o && o !== '') refreshDirectorySoft()
+})
+
+async function load() {
+  loading.value = true
+  try {
+    const d = await studyApi.directory({ viewKey: viewKey.value })
+    data.value = d
+    summary.value = d.summary || {}
+    entries.value = d.entries || []
+    entries.value.forEach((e, i) => { expandedMap[e.id] = i < 8 })
+    const first8 = entries.value.slice(0, 8).map(e => e.id)
+    preloadQueue(first8, 4) // 后台预读前 8 个 inode，不阻塞首屏目录渲染
+    loadSiblings()
+  } catch (e: any) {
+    message.error(e?.message || '加载试卷做题目录失败')
+    data.value = null; entries.value = []
+  } finally { loading.value = false }
+}
+
+// 年份切换胶囊（同类别其它已建卷）
+const siblingItems = ref<{ paperId: number; year: number | string; label: string; viewKey: string; active: boolean }[]>([])
+async function loadSiblings() {
+  siblingItems.value = []
+  if (!paperObj.value) return
+  try {
+    const [ps, vs] = await Promise.all([paperApi.list(), viewApi.list()])
+    const isMath = String(paperObj.value.title || '').includes('数学') || paperObj.value.extra?.legacySubject === 'math'
+    const samePapers = (ps || []).filter((p: any) => {
+      const pm = String(p.title || '').includes('数学') || p.extra?.legacySubject === 'math'
+      return pm === isMath && p.year
+    }).sort((a: any, b: any) => Number(a.year) - Number(b.year))
+    const out: any[] = []
+    for (const p of samePapers) {
+      const v = (vs || []).find((x: any) => Number(x.paperId) === Number(p.id) && String(x.kind || '').includes('paper')) || (vs || []).find((x: any) => Number(x.paperId) === Number(p.id))
+      if (v) out.push({ paperId: Number(p.id), year: p.year, label: `${p.year}`, viewKey: v.viewKey, active: v.viewKey === viewKey.value })
+    }
+    siblingItems.value = out
+  } catch {}
+}
+function switchPaperYear(vk: string) {
+  if (vk === viewKey.value) return
+  router.push({ path: `/view/${encodeURIComponent(vk)}` })
+}
+
+// 答题卡 / 定位跳题
+function isExpanded(q: any) { return !!expandedMap[q.id] }
+function toggleCard(q: any) { expandedMap[q.id] = !expandedMap[q.id]; if (expandedMap[q.id]) ensureInode(q.id) }
 function setExpandAll(expand: boolean) {
-  expandAllState.value = expand
-  items.value.forEach(q => { collapsedIds.value[q.id] = !expand })
+  const targets = expand ? filteredItems.value : entries.value
+  targets.forEach(q => { expandedMap[q.id] = expand })
+  if (expand) preloadQueue(filteredItems.value.map(q => q.id), 4)
 }
-function isExpanded(q: any, idx: number) {
-  // 折叠优先级高于默认展开
-  return collapsedIds.value[q.id] !== true && (expandAllState.value || idx < 12 || collapsedIds.value[q.id] === false)
+function scrollToQ(q: any) {
+  expandedMap[q.id] = true
+  activeAnchorId.value = q.id
+  showSheetMobile.value = false
+  ensureInode(q.id).finally(() => {
+    nextTick(() => {
+      const el = document.getElementById('qcard-' + q.id)
+      if (el) {
+        const y = el.getBoundingClientRect().top + window.scrollY - 76
+        window.scrollTo({ top: y, behavior: 'smooth' })
+      }
+    })
+  })
 }
-function toggleCard(q: any, idx: number) {
-  collapsedIds.value[q.id] = isExpanded(q, idx)
+function sheetCls(q: any) {
+  return 's-' + (q.state || 'blank')
+}
+
+// 滚动监听高亮答题卡当前位置
+let scrollRaf = 0
+function onScrollSpy() {
+  if (scrollRaf || topMode.value !== 'archive') return
+  scrollRaf = requestAnimationFrame(() => {
+    scrollRaf = 0
+    let cur: number | null = null
+    for (const q of filteredItems.value) {
+      const el = document.getElementById('qcard-' + q.id)
+      if (el && el.getBoundingClientRect().top <= 140) cur = q.id
+    }
+    if (cur !== null) activeAnchorId.value = cur
+  })
+}
+
+function patchEntry(id: number, patch: Record<string, any>) {
+  const e = entries.value.find(x => x.id === id)
+  if (e) Object.assign(e, patch)
+  // 局部重算轻量计数（无需重新请求接口）
+  const s = summary.value
+  if (patch.myMeta && ('starred' in patch.myMeta)) {
+    s.starredCount = entries.value.filter(x => x.myMeta?.starred).length
+  }
+  if (patch.myMeta && ('hasNote' in patch.myMeta)) {
+    s.noteCount = entries.value.filter(x => x.myMeta?.hasNote).length
+  }
+}
+function onTickTime(id: number, seconds: number) {
+  studyApi.logTime(id, seconds).catch(() => {})
+  patchEntry(id, { staySeconds: Number((entries.value.find(e => e.id === id)?.staySeconds) || 0) + seconds })
+}
+function onReloadInode(id: number) {
+  ensureInode(id, true)
+  refreshDirectorySoft()
 }
 
 const totalStayText = computed(() => {
   const s = Number(summary.value.totalStaySeconds || 0)
   if (!s) return ''
-  return `${Math.floor(s / 60)} 分 ${s % 60} 秒`
+  return `${Math.floor(s / 3600) ? Math.floor(s / 3600) + 'h ' : ''}${Math.floor((s % 3600) / 60)}m ${s % 60}s`
 })
-function overtimeMin() {
-  const ex = data.value?.paper?.extra
-  return ex && (ex.overtime || ex.overtimeMinutes) ? (ex.overtime || ex.overtimeMinutes) : 0
-}
-
-function scrollToQ(q: any) {
-  const i = items.value.indexOf(q)
-  collapsedIds.value[q.id] = false
-  activeAnchorId.value = q.id
-  nextTick(() => {
-    const el = document.getElementById('qcard-' + q.id)
-    if (el) {
-      const y = el.getBoundingClientRect().top + window.scrollY - 80
-      window.scrollTo({ top: y, behavior: 'smooth' })
-    }
-  })
-  showSheetMobile.value = false
-}
-function sheetCls(q: any) {
-  const r = q.answerRecord || {}
-  if (!r.graded && !r.noteMd) return 's-blank'
-  const max = Number(r.maxScore ?? q.maxScore ?? 0), got = Number(r.score ?? 0)
-  if (r.isOk || (max > 0 && got >= max)) return 's-right'
-  if (got > 0) return 's-part'
-  return 's-wrong'
-}
 
 function openDetail(id: number) { detailId.value = id; showDetail.value = true }
 function goPracticeAll() { topMode.value = 'practice' }
-function practiceOne() {
-  topMode.value = 'practice'
-  message.info('已进入本卷重刷模式，未勾选「覆盖已有首刷档案」时不会改动首刷成绩')
-}
+function goBankFill() { router.push({ path: '/bank-admin', query: { search: paperObj.value?.year ? String(paperObj.value.year) : '' } }) }
 
 async function generateAllAi() {
-  const targets = filteredItems.value.length ? filteredItems.value : items.value
-  const need = targets.filter(q => !q.aiBlocks?.length)
-  if (!need.length) { message.info('当前范围内题目都已有 AI 精编解析，可在单题「答案与解析」里单独重做'); return }
+  const targets = filteredItems.value.length ? filteredItems.value : entries.value
+  const need = targets.filter(q => !q.hasAi)
+  if (!need.length) { message.info('当前筛选范围内题目都已有 AI 精编解析，可在单题「AI」模块单独重编'); return }
   batchGen.value = { running: true, done: 0, total: need.length }
   for (const q of need) {
     try { await aiApi.createTask({ questionId: q.id }) } catch {}
     batchGen.value.done++
   }
   batchGen.value.running = false
-  message.success(`已提交 ${need.length} 道题的 AI 解析生成任务，后台正在逐题编排解析模块（可在「AI 工坊」查看进度）`)
+  message.success(`已提交 ${need.length} 道题的 AI 解析生成任务，可在「AI 工坊」查看生成进度`)
 }
 
 async function loadReports() {
@@ -186,6 +278,7 @@ async function generatePdf() {
   } catch (e: any) { message.error(e?.message || '生成报告失败') } finally { reportGenerating.value = false }
 }
 
+// 自定义工作台组件块实数据渲染
 const dash408 = ref<any>(null)
 async function loadDashForBlocks() {
   if (dash408.value || !isCustomBlocksView.value) return
@@ -206,9 +299,7 @@ function metricVal(dataKey: string) {
     const ps = (d?.paperScores || []).filter((p: any) => Number(p.earned) > 0).slice().sort((a: any, b: any) => Number(a.year || 0) - Number(b.year || 0))
     return ps.length ? `${ps[ps.length - 1].earned}` : '—'
   }
-  if (dataKey === 'time.total') {
-    return (d?.kpi?.studyHours ?? '—') + ' 小时'
-  }
+  if (dataKey === 'time.total') return (d?.kpi?.studyHours ?? '—') + ' 小时'
   return dataKey
 }
 function tableRows(b: any) {
@@ -216,9 +307,8 @@ function tableRows(b: any) {
   return ps.map((p: any) => [String(p.year || ''), String(p.earned), String(p.fullScore), p.rate + '%'])
 }
 function colTitle(c: any) {
-  const s = String(c)
-  const m = s.match(/label=([^},]+)/)
-  return m ? m[1] : s
+  const m = String(c).match(/label=([^},]+)/)
+  return m ? m[1] : String(c)
 }
 function openLink(href: string) {
   const h = String(href || '')
@@ -227,15 +317,24 @@ function openLink(href: string) {
   else if (h.startsWith('#/')) router.push(h.slice(1))
   else router.push(h)
 }
-watch(isCustomBlocksView, (v) => { if (v) loadDashForBlocks() }, { immediate: true })
 
-watch(topMode, (m) => { if (m === 'reports') loadReports() })
-onMounted(load)
-watch(viewKey, () => { topMode.value = 'archive'; filterKey.value = 'all'; load() })
-
-function renderBlock(b: any) {
-  return b
-}
+watch(isCustomBlocksView, v => { if (v) loadDashForBlocks() }, { immediate: true })
+watch(topMode, m => { if (m === 'reports') loadReports() })
+watch(viewKey, () => {
+  topMode.value = String(route.query.mode || '') === 'practice' ? 'practice' : 'archive'
+  filterKey.value = 'all'; kw.value = ''
+  Object.keys(expandedMap).forEach(k => delete expandedMap[Number(k)])
+  Object.keys(inodeCache).forEach(k => delete inodeCache[Number(k)])
+  load()
+})
+onMounted(() => {
+  load()
+  window.addEventListener('scroll', onScrollSpy, { passive: true })
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('scroll', onScrollSpy)
+  if (scrollRaf) cancelAnimationFrame(scrollRaf)
+})
 </script>
 
 <template>
@@ -248,52 +347,66 @@ function renderBlock(b: any) {
             <div>
               <div class="v-title-row">
                 <h1 class="page-title" style="margin:0">{{ viewObj.name }}</h1>
-                <NTag v-if="viewObj.paperId" size="small" :bordered="false" type="primary">整卷做题档案</NTag>
+                <NTag v-if="viewObj.paperId" size="small" :bordered="false" type="primary">做题档案详情</NTag>
                 <NTag v-else-if="isCustomBlocksView" size="small" :bordered="false" type="warning">自定义组件工作台</NTag>
                 <NTag v-else size="small" :bordered="false" type="info">视图题集档案</NTag>
+                <NTag v-if="paperObj?.headline" size="small" :bordered="false" type="warning">{{ paperObj.headline }}</NTag>
               </div>
-              <div class="v-sub">查看你的首刷判卷成绩、我的作答、四要素讲评与解析；「重做整张卷」才是重新作答</div>
+              <div class="v-sub">查看你的首刷得分、作答记录、四要素判卷讲评与完整解析子模块；点「重做整张卷」或单题「二刷本题」才重新作答</div>
             </div>
             <NSpace>
-              <NButton size="small" secondary type="primary" @click="goPracticeAll">
+              <NButton size="small" type="primary" @click="goPracticeAll">
                 <template #icon><AppIcon name="Play" :size="13" /></template>重做 / 刷这张卷
               </NButton>
               <NButton size="small" secondary @click="router.push({ path: '/drill', query: viewObj.paperId ? { viewId: String(viewObj.id) } : {} })">错题复现</NButton>
-              <NButton size="small" @click="topMode = 'reports'; loadReports()">历史批改报告</NButton>
+              <NButton size="small" secondary :loading="reportGenerating" @click="generatePdf">导出 PDF 批改报告</NButton>
+              <NButton size="small" @click="topMode = 'reports'">历史报告</NButton>
             </NSpace>
           </div>
 
-          <!-- 成绩指标条（纯自定义组件工作台不显示卷面分） -->
+          <!-- 年份切换胶囊 -->
+          <div v-if="siblingItems.length > 1" class="year-switch-bar">
+            <span class="muted-sm" style="margin-right:4px">同科目年份：</span>
+            <button
+              v-for="s in siblingItems" :key="s.paperId"
+              class="yr-pill" :class="{ on: s.active }"
+              @click="switchPaperYear(s.viewKey)"
+            >{{ s.year }}</button>
+          </div>
+
           <div v-if="!isCustomBlocksView" class="v-kpi-bar">
             <div class="vk-score">
-              <span class="vk-label">我的卷面成绩</span>
-              <div><b class="vk-big">{{ summary.earned ?? 0 }}</b><span class="vk-full"> / {{ summary.fullScore || 0 }} 分</span></div>
+              <span class="vk-label">{{ summary.isPartial ? '已录题目得分 / 已录满分' : '我的卷面成绩' }}</span>
+              <div><b class="vk-big">{{ summary.earnedSum ?? summary.earned ?? 0 }}</b><span class="vk-full"> / {{ summary.recordedFull || summary.fullScore || 0 }} 分</span></div>
+              <span v-if="summary.isPartial" class="muted-sm" style="display:block; font-size:11px; margin-top:2px">原卷满分 {{ summary.fullScore }} 分</span>
             </div>
             <div class="vk-cell">
-              <div class="vk-label">得分率</div>
-              <div class="vk-val accent">{{ summary.rate ?? 0 }}%</div>
+              <div class="vk-label">已录题得分率</div>
+              <div class="vk-val accent">{{ summary.rateByRecorded ?? summary.rate ?? 0 }}%</div>
             </div>
             <div class="vk-cell">
               <div class="vk-label">题量构成</div>
-              <div class="vk-val-sm">共 {{ summary.count }} 题（选择 {{ summary.choiceCount }} · 填空 {{ summary.fillCount }} · 综合/解答 {{ summary.essayCount }}）</div>
+              <div class="vk-val-sm">已收录 {{ summary.count }} 题（选择 {{ summary.choiceCount }} · 填空 {{ summary.fillCount }} · 解答/综合 {{ summary.essayCount }}）</div>
+            </div>
+            <div class="vk-cell">
+              <div class="vk-label">四色掌握 / 超时</div>
+              <div class="vk-val-sm">对 {{ summary.rightCount }} · 部分 {{ summary.partCount }} · 错 {{ summary.wrongCount }}<span v-if="summary.overtimeMinutes" class="ot-tag">超时 {{ summary.overtimeMinutes }} 分钟</span></div>
             </div>
             <div class="vk-cell" v-if="totalStayText">
               <div class="vk-label">逐题累计停留</div>
-              <div class="vk-val-sm">⏱ {{ totalStayText }}<span v-if="overtimeMin()" class="ot-tag">超时 {{ overtimeMin() }} 分钟</span></div>
+              <div class="vk-val-sm">⏱ {{ totalStayText }}</div>
             </div>
           </div>
 
           <NTabs v-model:value="topMode" type="line" size="medium" class="v-mode-tabs">
-            <NTabPane name="archive" :tab="isCustomBlocksView ? '工作台总览' : '做题详情（首刷判卷档案）'" />
-            <NTabPane name="practice" tab="重做 / 整卷研习" />
-            <NTabPane name="drill" tab="复现模式" />
+            <NTabPane name="archive" :tab="isCustomBlocksView ? '工作台总览' : '做题详情（首刷档案 + 子模块）'" />
+            <NTabPane name="practice" tab="重做整张卷 / 整卷研习" />
             <NTabPane name="reports" tab="历史 PDF 报告" />
           </NTabs>
         </div>
 
         <!-- Tab 1：做题详情 -->
         <div v-show="topMode === 'archive'" class="v-archive-wrap">
-          <!-- 自由工作台组件视图（如「考前 20 天冲刺」6 类组件块实数据渲染） -->
           <div v-if="isCustomBlocksView" class="wb-blocks">
             <div class="wb-grid">
               <div
@@ -307,9 +420,7 @@ function renderBlock(b: any) {
                   <p v-if="b.text" class="wb-text">{{ b.text }}</p>
                 </template>
                 <p v-else-if="b.text && b.kind !== 'notice'" class="wb-text">{{ b.text }}</p>
-                <template v-else-if="b.kind === 'notice'">
-                  <p class="wb-notice">{{ b.text }}</p>
-                </template>
+                <p v-else-if="b.kind === 'notice'" class="wb-notice">{{ b.text }}</p>
                 <div v-if="b.kind === 'metrics' && b.items" class="wb-metrics">
                   <div v-for="(it, i) in b.items" :key="i" class="wb-metric">
                     <div class="wb-m-val">{{ metricVal(it.data) }}</div>
@@ -327,15 +438,21 @@ function renderBlock(b: any) {
                 </ul>
                 <table v-if="b.kind === 'table'" class="wb-table">
                   <thead><tr><th v-for="(c, i) in b.columns" :key="i">{{ colTitle(c) }}</th></tr></thead>
-                  <tbody>
-                    <tr v-for="(row, ri) in tableRows(b)" :key="ri"><td v-for="(cell, ci) in row" :key="ci">{{ cell }}</td></tr>
-                  </tbody>
+                  <tbody><tr v-for="(row, ri) in tableRows(b)" :key="ri"><td v-for="(cell, ci) in row" :key="ci">{{ cell }}</td></tr></tbody>
                 </table>
                 <div v-if="b.html" class="rich-body" v-html="b.html" />
               </div>
             </div>
-            <div v-if="items.length" class="muted-sm" style="margin:14px 0 8px">该视图挂载的 {{ items.length }} 道题（首刷判卷档案如下）：</div>
           </div>
+
+          <!-- 部分收录说明：解释「缺题」真相（满分 150 只录了部分错题而非数据丢失） -->
+          <NAlert v-if="summary.isPartial && !isCustomBlocksView" type="info" :bordered="false" class="partial-note">
+            <template #header>本卷在题库中已收录 {{ summary.count }} 道题（原卷满分 {{ summary.fullScore }} 分）</template>
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px">
+              <span>题库对这些年份原本只录入了部分错题/重点题（共 {{ summary.count }} 题，已录题分值合计 {{ summary.recordedFull }} 分），并非题目丢失。左侧答题卡格内显示的是<strong>真实原卷题号</strong>；可在题库管理中向该卷对应题库补录缺失原题。</span>
+              <NButton size="tiny" type="primary" secondary @click="goBankFill">去题库管理补录 / 查看题目</NButton>
+            </div>
+          </NAlert>
 
           <!-- 筛选栏 -->
           <div class="paper-card v-filter-bar">
@@ -354,25 +471,29 @@ function renderBlock(b: any) {
               <NButton size="small" quaternary @click="setExpandAll(false)">全部收起</NButton>
               <NTooltip>
                 <template #trigger>
-                  <NButton size="small" secondary type="primary" :loading="batchGen.running" @click="generateAllAi">一键生成解析</NButton>
+                  <NButton size="small" secondary type="primary" :loading="batchGen.running" @click="generateAllAi">
+                    一键解析<template v-if="batchGen.running"> ({{ batchGen.done }}/{{ batchGen.total }})</template>
+                  </NButton>
                 </template>
-                为当前筛选下还没有 AI 解析的题目批量提交生成任务
+                为当前筛选下尚未生成 AI 解析的题目批量提交后台编排任务
               </NTooltip>
               <NButton size="small" class="mobile-sheet-btn" @click="showSheetMobile = true">答题卡</NButton>
             </div>
           </div>
+          <NProgress v-if="batchGen.running" type="line" :percentage="batchGen.total ? Math.round(batchGen.done * 100 / batchGen.total) : 0" :show-indicator="false" style="margin:-8px 0 10px" />
 
           <div class="v-archive-grid">
-            <!-- 左侧四色答题卡（吸顶独立滚动） -->
+            <!-- 左侧四色答题卡 -->
             <aside class="v-sheet paper-card">
               <div class="vs-head">答题卡 <span>{{ filteredItems.length }}/{{ summary.count }}</span></div>
+              <div class="vs-sub-tip">格内为原卷题号 · 点击展开跳转</div>
               <div class="vs-summary">对 {{ summary.rightCount }} · 部分 {{ summary.partCount }} · 错 {{ summary.wrongCount }} · 未判 {{ summary.blankCount }}</div>
               <div class="vs-grid">
                 <NTooltip v-for="(q, idx) in filteredItems" :key="q.id">
                   <template #trigger>
-                    <button class="vs-cell" :class="[sheetCls(q), { cur: activeAnchorId === q.id }]" @click="scrollToQ(q)">{{ idx + 1 }}</button>
+                    <button class="vs-cell" :class="[sheetCls(q), { cur: activeAnchorId === q.id }]" @click="scrollToQ(q)">{{ sheetLabel(q, idx) }}</button>
                   </template>
-                  {{ q.qid }} · 得分 {{ q.answerRecord?.score ?? '—' }}/{{ q.maxScore }} · 点击定位
+                  {{ q.qid }} · {{ q.state === 'blank' ? '未判卷' : `得分 ${q.answerRecord?.score ?? 0}/${q.maxScore} 分` }} · 点击跳题
                 </NTooltip>
               </div>
               <div class="vs-legend">
@@ -381,21 +502,28 @@ function renderBlock(b: any) {
                 <span><i class="lg w" />错</span>
                 <span><i class="lg b" />未判</span>
               </div>
+              <div v-if="totalStayText" class="vs-time">累计停留：{{ totalStayText }}</div>
             </aside>
 
-            <!-- 做题详情题卡流 -->
+            <!-- 目录 dentry 卡片流：默认展开前 8 个 inode，其余按需懒读 -->
             <div class="v-cards">
               <template v-if="filteredItems.length">
                 <ArchiveQuestionCard
                   v-for="(q, idx) in filteredItems"
                   :key="q.id"
                   :item="q"
+                  :detail="inodeCache[q.id] || null"
+                  :loading-detail="!!inodeLoading[q.id]"
                   :seq="idx + 1"
-                  :expanded="isExpanded(q, idx)"
-                  @toggle="toggleCard(q, items.indexOf(q))"
-                  @refresh="load(true)"
+                  :expanded="isExpanded(q)"
+                  :view-id="viewObj.id"
+                  @toggle="toggleCard(q)"
+                  @need-inode="ensureInode(q.id)"
+                  @reload-inode="onReloadInode(q.id)"
+                  @patch-entry="(p: any) => patchEntry(q.id, p)"
+                  @tick-time="(sec: number) => onTickTime(q.id, sec)"
+                  @directory-dirty="refreshDirectorySoft"
                   @open-detail="openDetail"
-                  @practice-one="practiceOne"
                 />
               </template>
               <div v-else class="paper-card" style="padding:40px">
@@ -405,13 +533,13 @@ function renderBlock(b: any) {
           </div>
         </div>
 
-        <!-- Tab 2/3：重做/复现（显式切换后才进入答题器） -->
-        <div v-if="topMode === 'practice' || topMode === 'drill'" class="paper-card" style="padding:18px; margin-top:12px">
-          <div class="muted-sm" style="margin-bottom:10px">当前为重新作答模式。复现记录与首刷档案分开保存，只有你显式勾选「覆盖已有首刷档案」并提交时才改动首刷。</div>
+        <!-- Tab 2：重做整张卷 -->
+        <div v-if="topMode === 'practice'" class="paper-card" style="padding:18px; margin-top:12px">
+          <div class="muted-sm" style="margin-bottom:10px">当前为重新作答模式。复现与重刷记录与首刷档案分开保存，只有你显式勾选「覆盖已有首刷档案」时才改动首刷。</div>
           <PracticeWorkspace :view="viewObj" :heading="viewObj.name" />
         </div>
 
-        <!-- Tab 4：历史报告 -->
+        <!-- Tab 3：历史报告 -->
         <div v-if="topMode === 'reports'" class="paper-card" style="padding:20px; margin-top:12px">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px">
             <h3 style="margin:0">我的批改报告档案</h3>
@@ -436,7 +564,7 @@ function renderBlock(b: any) {
         <NDrawer v-model:show="showSheetMobile" placement="left" style="width:300px; max-width:calc(100vw - 90px)">
           <NDrawerContent title="答题卡导航" closable>
             <div class="vs-grid">
-              <button v-for="(q, idx) in filteredItems" :key="q.id" class="vs-cell" :class="sheetCls(q)" @click="scrollToQ(q)">{{ idx + 1 }}</button>
+              <button v-for="(q, idx) in filteredItems" :key="q.id" class="vs-cell" :class="sheetCls(q)" @click="scrollToQ(q)">{{ sheetLabel(q, idx) }}</button>
             </div>
           </NDrawerContent>
         </NDrawer>
@@ -449,15 +577,19 @@ function renderBlock(b: any) {
       </div>
     </NSpin>
 
-    <QuestionDetailDrawer v-model:show="showDetail" :question-id="detailId" @changed="load(true)" />
+    <QuestionDetailDrawer v-model:show="showDetail" :question-id="detailId" @changed="refreshDirectorySoft" />
   </div>
 </template>
 
 <style scoped>
 .v-head-card { padding: 20px 24px 0; margin-bottom: 14px; }
 .v-head-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: wrap; }
-.v-title-row { display: flex; align-items: center; gap: 10px; }
+.v-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .v-sub { font-size: 12.5px; color: var(--ink-muted); margin-top: 6px; }
+.year-switch-bar { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 12px; padding: 8px 10px; background: var(--paper-bg); border-radius: 9px; }
+.yr-pill { border: 1px solid var(--border-soft); background: var(--paper-card); color: var(--ink-secondary); font-size: 12px; border-radius: 99px; padding: 2px 10px; cursor: pointer; }
+.yr-pill:hover { color: var(--brand); border-color: var(--brand); }
+.yr-pill.on { background: var(--brand); color: #fff; border-color: var(--brand); font-weight: 600; }
 .v-kpi-bar { display: flex; align-items: center; gap: 28px; padding: 16px 0 6px; flex-wrap: wrap; }
 .vk-label { font-size: 12px; color: var(--ink-muted); margin-bottom: 4px; }
 .vk-big { font-size: 34px; font-family: var(--font-serif); color: var(--accent); line-height: 1; }
@@ -468,16 +600,14 @@ function renderBlock(b: any) {
 .ot-tag { margin-left: 10px; font-size: 11px; color: var(--accent); background: var(--accent-soft); padding: 2px 8px; border-radius: 99px; }
 .v-mode-tabs { margin-top: 8px; }
 
+.partial-note { margin-bottom: 12px; border-radius: 10px; font-size: 12.5px; }
 .v-filter-bar { padding: 10px 14px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .v-pills { display: flex; gap: 6px; flex-wrap: wrap; }
-.v-pill {
-  border: 1px solid transparent; background: var(--paper-bg-soft); color: var(--ink-secondary);
-  padding: 4px 11px; border-radius: 99px; font-size: 12.5px; cursor: pointer;
-}
+.v-pill { border: 1px solid transparent; background: var(--paper-bg-soft); color: var(--ink-secondary); padding: 4px 11px; border-radius: 99px; font-size: 12.5px; cursor: pointer; }
 .v-pill.on { background: var(--brand); color: #fff; }
 .v-filter-right { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 
-.v-archive-grid { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 16px; align-items: start; }
+.v-archive-grid { display: grid; grid-template-columns: 212px minmax(0, 1fr); gap: 16px; align-items: start; }
 @media (max-width: 1080px) {
   .v-archive-grid { grid-template-columns: minmax(0, 1fr); }
   .v-sheet { display: none; }
@@ -486,20 +616,20 @@ function renderBlock(b: any) {
 .mobile-sheet-btn { display: none; }
 .v-sheet { position: sticky; top: 76px; max-height: calc(100vh - 96px); overflow-y: auto; padding: 14px; }
 .vs-head { font-weight: 700; font-size: 13.5px; display: flex; justify-content: space-between; color: var(--ink-primary); }
+.vs-sub-tip { font-size: 10.5px; color: var(--ink-muted); margin-top: 2px; }
 .vs-summary { font-size: 11px; color: var(--ink-muted); margin: 6px 0 10px; }
 .vs-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
-.vs-cell {
-  height: 32px; border: none; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer;
-  background: var(--paper-bg-soft); color: var(--ink-secondary); transition: transform .12s;
-}
+.vs-cell { height: 32px; border: 1px solid transparent; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer; background: var(--paper-bg-soft); color: var(--ink-secondary); transition: transform .12s; }
 .vs-cell:hover { transform: scale(1.08); }
-.vs-cell.s-right { background: rgba(59, 155, 118, 0.2); color: #2c7d5d; }
-.vs-cell.s-part { background: rgba(212, 154, 42, 0.24); color: #9c6d0f; }
-.vs-cell.s-wrong { background: rgba(211, 84, 69, 0.2); color: #c44334; }
+.vs-cell.s-right { background: rgba(59, 155, 118, 0.22); color: #2c7d5d; }
+.vs-cell.s-part { background: rgba(212, 154, 42, 0.26); color: #9c6d0f; }
+.vs-cell.s-wrong { background: rgba(211, 84, 69, 0.22); color: #c44334; }
+.vs-cell.s-blank { background: var(--paper-bg-soft); border-color: var(--border-soft); }
 .vs-cell.cur { outline: 2px solid var(--brand); outline-offset: 1px; }
 .vs-legend { display: flex; justify-content: space-between; margin-top: 12px; font-size: 11px; color: var(--ink-secondary); }
 .lg { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 3px; }
 .lg.r { background: rgba(59,155,118,.6); } .lg.p { background: rgba(212,154,42,.7); } .lg.w { background: rgba(211,84,69,.6); } .lg.b { background: var(--ink-muted); }
+.vs-time { margin-top: 10px; font-size: 11px; color: var(--ink-muted); border-top: 1px dashed var(--border-soft); padding-top: 8px; }
 
 .wb-blocks { margin-bottom: 14px; }
 .wb-grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 12px; }
@@ -517,11 +647,9 @@ function renderBlock(b: any) {
 .wb-link-btn { border: none; cursor: pointer; padding: 7px 16px; background: var(--brand); color: #fff; border-radius: 99px; font-size: 13px; margin-right: 8px; }
 .wb-check { list-style: none; padding: 0; margin: 0; }
 .wb-check li { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px dashed var(--border-soft); font-size: 13.5px; color: var(--ink-primary); }
-.wb-check li.done span { text-decoration: line-through; color: var(--ink-muted); }
 .wb-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .wb-table th, .wb-table td { padding: 8px 10px; border-bottom: 1px solid var(--border-soft); text-align: left; color: var(--ink-primary); }
 .wb-table th { color: var(--ink-muted); font-weight: 600; }
-.wb-link-btn:hover { opacity: .9; }
 
 .rep-list { display: flex; flex-direction: column; gap: 10px; }
 .rep-row { display: flex; justify-content: space-between; align-items: center; padding: 12px 14px; border: 1px solid var(--border-soft); border-radius: 9px; }

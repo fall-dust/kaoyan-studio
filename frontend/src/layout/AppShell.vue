@@ -30,15 +30,18 @@ function readFavSubs(): number[] {
 window.addEventListener('studio-fav-subs-changed', ((e: CustomEvent) => { favSubIds.value = e.detail || readFavSubs() }) as EventListener)
 
 const baseRailItems = [
-  { to: '/', label: '首页', icon: 'Home' },
-  { to: '/bank-admin', label: '题库', icon: 'Database' },
-  { to: '/papers', label: '试卷', icon: 'BookOpen' },
-  { to: '/views', label: '视图', icon: 'Layers' },
-  { to: '/drill', label: '复现', icon: 'RotateCcw' },
-  { to: '/ai/chat', label: 'AI 对话', icon: 'MessageSquare' },
-  { to: '/ai/studio', label: 'AI 工坊', icon: 'Wand2' },
-  { to: '/knowledge', label: '笔记', icon: 'NotebookPen' },
-  { to: '/stats', label: '统计', icon: 'ChartColumn' },
+  { to: '/', label: '首页', icon: 'Home', key: 'home' },
+  { to: '/bank-admin', label: '题库', icon: 'Database', key: 'bank' },
+  { to: '/papers', label: '试卷', icon: 'BookOpen', key: 'papers' },
+  { to: '/my', label: '学习', icon: 'GraduationCap', key: 'my' },
+  { to: '/views', label: '视图', icon: 'Layers', key: 'views' },
+  { to: '/pool', label: '错题池', icon: 'BookMarked', key: 'pool' },
+  { to: '/drill', label: '复现', icon: 'RotateCcw', key: 'drill' },
+  { to: '/kpmap', label: '考点', icon: 'Target', key: 'kpmap' },
+  { to: '/stats', label: '统计', icon: 'ChartColumn', key: 'stats' },
+  { to: '/ai/chat', label: 'AI', icon: 'Sparkles', key: 'ai' },
+  { to: '/knowledge', label: '笔记', icon: 'NotebookPen', key: 'kb' },
+  { to: '/judge-log', label: '判卷', icon: 'ListChecks', key: 'judge' },
 ]
 
 function subScope(sid?: number | null): string | null {
@@ -105,31 +108,23 @@ const subsystemOptions = computed(() => {
   return list.map(s => ({ label: s.name, value: s.id }))
 })
 
-// 图标轨：选中具体子系统空间时按该空间菜单派生；总览态显示全局基础轨
+// 图标轨：固定精致的全局功能入口（不铺平铺年份菜单、不出现空心圆兜底图标），仅随当前空间带上 scope 参数
 const railItems = computed(() => {
   const sid = app.activeSubsystemId
-  if (!sid) return baseRailItems
-  const items: { to: string; label: string; icon: string }[] = [
-    { to: '/', label: '首页', icon: 'Home' },
-    { to: '/bank-admin', label: '题库', icon: 'Database' },
-  ]
-  const leaves = (app.flatMenus || []).filter(m => m.subsystemId === sid && !m.hidden && m.viewKey)
-  const seen = new Set<string>()
-  for (const m of leaves) {
-    const r = resolveMenuRoute(m.viewKey, m.subsystemId)
-    if (!r || seen.has(r)) continue
-    seen.add(r)
-    items.push({ to: r, label: (m.shortLabel || m.title || '').slice(0, 4), icon: m.icon || 'Menu' })
-    if (items.length >= 9) break
-  }
-  return items.length > 2 ? items : baseRailItems
+  const scope = subScope(sid)
+  return baseRailItems.map(item => {
+    if (scope && ['papers', 'pool', 'drill', 'kpmap', 'stats', 'judge'].includes(item.key)) {
+      return { ...item, to: `${item.to}?scope=${scope}` }
+    }
+    return { ...item }
+  })
 })
-
 function isRailActive(to: string) {
   const [p, qs] = to.split('?')
   if (p === '/') return route.path === '/'
   const pathMatch = route.path === p || route.path.startsWith(p + '/')
   if (!pathMatch) return false
+  if (p === '/ai/chat' && route.path.startsWith('/ai/')) return true
   if (!qs) return true
   const sp = new URLSearchParams(qs)
   const wantScope = sp.get('scope')
@@ -289,10 +284,10 @@ function handleMainClick() {
           <span class="top-title">{{ route.meta.title || '书斋' }}</span>
         </div>
         <div class="topbar-right">
-          <NInput v-model:value="searchKw" size="small" placeholder="搜题干 / qid / 章节…" clearable style="width: 210px" @keyup.enter="doSearch">
+          <NInput v-model:value="searchKw" size="small" placeholder="搜题干 / qid / 章节…" clearable class="top-search-input" style="width: 180px; flex-shrink: 0" @keyup.enter="doSearch">
             <template #prefix><AppIcon name="Search" :size="14" /></template>
           </NInput>
-          <NButton size="small" secondary type="primary" @click="router.push('/bank-admin')">
+          <NButton size="small" secondary type="primary" style="flex-shrink: 0; white-space: nowrap" @click="router.push('/bank-admin')">
             <template #icon><AppIcon name="Library" :size="14" /></template>
             题库管理
           </NButton>
@@ -349,15 +344,15 @@ function handleMainClick() {
 .shell { display: flex; height: 100vh; overflow: hidden; background: var(--paper-bg); }
 .icon-rail {
   width: 72px; flex: 0 0 72px; height: 100vh; background: var(--rail-bg); color: var(--rail-ink);
-  display: flex; flex-direction: column; align-items: center; padding: 12px 0 10px; z-index: 1200; position: relative;
+  display: flex; flex-direction: column; align-items: center; padding: 8px 0 8px; z-index: 1200; position: relative;
 }
-.rail-logo { margin-bottom: 14px; cursor: pointer; }
+.rail-logo { margin-bottom: 8px; cursor: pointer; }
 .seal {
   display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px;
   background: #b54534; color: #f8f1e4; border: 1.5px solid rgba(248,241,228,.8); outline: 2px solid #b54534;
   font-family: var(--font-serif); font-weight: 900; font-size: 22px; border-radius: 8px;
 }
-.rail-items { display: flex; flex-direction: column; gap: 4px; flex: 1; overflow-y: auto; width: 100%; align-items: center; padding: 0 4px; }
+.rail-items { display: flex; flex-direction: column; gap: 2px; flex: 1; overflow-y: auto; width: 100%; align-items: center; padding: 0 4px; }
 .rail-items::-webkit-scrollbar { display: none; }
 .rail-btn {
   width: 60px; padding: 8px 0 6px; border-radius: 10px; display: flex; flex-direction: column; align-items: center; gap: 3px;
@@ -366,14 +361,14 @@ function handleMainClick() {
 .rail-btn:hover { background: rgba(255,255,255,0.09); color: #fff; }
 .rail-btn.active { background: rgba(255,255,255,0.16); color: #fff; font-weight: 600; }
 .rail-label { font-size: 10.5px; letter-spacing: .5px; }
-.rail-bottom { display: flex; flex-direction: column; gap: 4px; align-items: center; }
+.rail-bottom { display: flex; flex-direction: column; gap: 2px; align-items: center; }
 
 .main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
 .topbar {
   height: 58px; flex: 0 0 58px; display: flex; align-items: center; justify-content: space-between; padding: 0 22px;
   background: var(--paper-card); border-bottom: 1px solid var(--border-soft); z-index: 900;
 }
-.topbar-left, .topbar-right { display: flex; align-items: center; gap: 10px; }
+.topbar-left, .topbar-right { flex-shrink: 0;  display: flex; align-items: center; gap: 10px; }
 .top-title { font-family: var(--font-serif); font-size: 16px; font-weight: 700; color: var(--ink-primary); margin-left: 4px; }
 .user-box { display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 4px 6px; border-radius: 8px; color: var(--ink-primary); }
 .user-box:hover { background: var(--paper-bg-soft); }
@@ -394,3 +389,7 @@ function handleMainClick() {
   .user-name, .top-title { display: none; }
 }
 </style>
+
+
+
+

@@ -28,11 +28,13 @@ const ICONS: Record<string, any> = {
 
 const props = withDefaults(defineProps<{ name?: string | null; size?: number | string }>(), { size: 18 })
 const comp = computed(() => {
-  const n = props.name || 'Circle'
-  return ICONS[n] || ICONS[n.charAt(0).toUpperCase() + n.slice(1)] || Circle
+  const n = props.name || 'Bookmark'
+  if (n === 'Circle' || n === 'circle') return Bookmark
+  return ICONS[n] || ICONS[n.charAt(0).toUpperCase() + n.slice(1)] || Bookmark
 })
 </script>
 
 <template>
   <component :is="comp" :size="Number(size)" :stroke-width="1.85" />
 </template>
+
