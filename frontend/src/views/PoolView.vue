@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NInput, NSelect, NTag, NButton, NSpin, NEmpty, NCheckbox, NPagination } from 'naive-ui'
 import { bankApi, questionApi } from '@/api'
@@ -37,6 +37,10 @@ async function load() {
 }
 function selectPool(id: number) { selectedBankId.value = id; page.value = 1; load() }
 onMounted(load)
+watch(() => route.query.scope, v => {
+  bookFilter.value = v === '408' ? '408' : v === 'math' ? 'math' : null
+  page.value = 1
+})
 
 const chapters = computed(() => {
   const s = new Set<string>()
@@ -70,7 +74,7 @@ function removeFromPool(q: any) {
         <h1 class="page-title">错题池 · 浏览与管理</h1>
         <div class="page-subtitle">错题池管理错题本身（筛选、移出、查看详情）；「错题复现」是进入答题器按四态刷题，两者互不混同</div>
       </div>
-      <NButton type="primary" @click="router.push({ path: '/drill', query: route.query.scope ? { scope: route.query.scope } : {} })">进入错题复现 →</NButton>
+      <NButton type="primary" @click="router.push({ path: '/drill', query: (bookFilter || route.query.scope) ? { scope: bookFilter || route.query.scope } : {} })">进入错题复现 →</NButton>
     </div>
 
     <div v-if="wrongBanks.length > 1" class="paper-card" style="padding:10px 14px; margin-bottom:12px; display:flex; gap:8px; flex-wrap:wrap">

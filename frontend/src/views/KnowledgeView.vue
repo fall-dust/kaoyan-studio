@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import {
   NButton, NEmpty, NInput, NModal, NForm, NFormItem, NSwitch, NSelect, NTag, NSpin, NSpace, useMessage, NPopconfirm, NDrawer, NDrawerContent,
 } from 'naive-ui'
@@ -9,6 +9,7 @@ import MarkdownView from '@/components/MarkdownView.vue'
 import AppIcon from '@/components/AppIcon.vue'
 
 const route = useRoute()
+const router = useRouter()
 const message = useMessage()
 
 const loading = ref(false)
@@ -25,10 +26,20 @@ const form = ref<{ id?: number; title: string; category: string; space_key: stri
   title: '', category: '我的笔记', space_key: 'kb', contentMd: '', pinned: false,
 })
 
-const selected = computed(() => list.value.find(d => d.id === selectedId.value) || null)
+const spaceFilter = computed(() => {
+  const s = String(route.query.space || '')
+  return s && s !== 'all' ? s : null
+})
+const spaceDocs = computed(() => {
+  if (!spaceFilter.value) return list.value
+  if (spaceFilter.value === '408') return list.value.filter(d => d.space_key === '408')
+  if (spaceFilter.value === 'math') return list.value.filter(d => d.space_key === 'math')
+  return list.value.filter(d => (d.space_key || 'kb') === spaceFilter.value)
+})
+const selected = computed(() => spaceDocs.value.find(d => d.id === selectedId.value) || spaceDocs.value[0] || null)
 const categories = computed(() => {
   const m = new Map<string, number>()
-  for (const d of list.value) {
+  for (const d of spaceDocs.value) {
     const c = d.category || '未分类'
     m.set(c, (m.get(c) || 0) + 1)
   }
@@ -36,7 +47,7 @@ const categories = computed(() => {
 })
 const filtered = computed(() => {
   const k = kw.value.trim().toLowerCase()
-  return list.value.filter(d => {
+  return spaceDocs.value.filter(d => {
     if (catFilter.value && (d.category || '未分类') !== catFilter.value) return false
     if (k && !(String(d.title).toLowerCase().includes(k) || String(d.content_md).toLowerCase().includes(k))) return false
     return true
@@ -63,7 +74,7 @@ async function load(keepId?: number) {
 }
 
 function startCreate() {
-  form.value = { title: '', category: catFilter.value || '我的笔记', space_key: String(route.query.space || 'kb'), contentMd: '', pinned: false }
+  form.value = { title: '', category: catFilter.value || '我的笔记', space_key: spaceFilter.value || 'kb', contentMd: '', pinned: false }
   editing.value = true
 }
 function startEdit(doc: any) {
@@ -107,7 +118,7 @@ function selectDoc(d: any) {
   mobileListOpen.value = false
 }
 
-watch(() => route.query.space, () => load(), { immediate: false })
+watch(() => route.query.space, () => { catFilter.value = null; selectedId.value = null }, { immediate: false })
 onMounted(() => load())
 </script>
 
@@ -136,7 +147,8 @@ onMounted(() => load())
             </NInput>
           </div>
           <div class="kb-cats-bar">
-            <span class="kb-all" :class="{ on: !catFilter }" @click="catFilter = null">全部分类 {{ list.length }}</span>
+            <span class="kb-all" :class="{ on: !catFilter }" @click="catFilter = null">{{ spaceFilter ? `${spaceFilter} 空间全部` : '全部分类' }} {{ spaceDocs.length }}</span>
+            <NButton v-if="spaceFilter" size="tiny" quaternary style="margin-left:6px" @click="router.replace({ path: '/knowledge' })">查看全部空间笔记</NButton>
           </div>
           <div class="kb-cat-tags">
             <NTag

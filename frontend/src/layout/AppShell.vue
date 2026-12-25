@@ -44,16 +44,67 @@ const baseRailItems = [
   { to: '/judge-log', label: '判卷', icon: 'ListChecks', key: 'judge' },
 ]
 
+function subCode(sid?: number | null): string | null {
+  if (!sid) return null
+  const s = app.subsystems.find((x: any) => x.id === sid)
+  return s ? String((s as any).code || '') : null
+}
 function subScope(sid?: number | null): string | null {
-  if (sid === 1) return '408'
-  if (sid === 4) return 'math'
+  const c = subCode(sid)
+  if (c === '408') return '408'
+  if (c === 'math') return 'math'
   return null
 }
+
+// 顶栏切换空间：同步内存状态 + 写入 URL（scope/space），使所有读 URL 的视图立即按新空间重载数据
+function onSpaceChange(sid: number | null) {
+  app.activeSubsystemId = sid ?? null
+  const code = subCode(sid)
+  const scope = subScope(sid)
+  const next: Record<string, any> = { ...route.query }
+  delete next.scope
+  delete next.space
+  let targetPath = route.path
+
+  if (!sid || !code) {
+    // 回到全部空间总览：清掉空间过滤，页面重载全量数据
+    message.info('已切换到全部空间（总览）')
+  } else if (scope) {
+    // 408 / 数学空间：写入 scope 供科目维度视图消费
+    next.scope = scope
+    if (targetPath === '/knowledge') next.space = code
+    // 单卷做题页与当前科目不一致时跳到该科试卷列表，避免错看另一科的卷子
+    if (targetPath.startsWith('/view/')) targetPath = '/papers'
+    message.success(`已进入「${(app.subsystems.find((x: any) => x.id === sid) as any)?.name || code}」空间`)
+  } else if (code === 'kb') {
+    targetPath = '/knowledge'
+    next.space = 'kb'
+    message.success('已进入「知识库」空间')
+  } else {
+    next.space = code
+    if (targetPath.startsWith('/view/')) targetPath = '/papers'
+    message.success(`已切换到「${(app.subsystems.find((x: any) => x.id === sid) as any)?.name || code}」空间，可在左上角菜单选择该空间功能`)
+  }
+  router.replace({ path: targetPath, query: next }).catch(() => {})
+  // 非科目 scope 的空间（如 eng / global）自动展开菜单树展示该空间专属功能入口
+  if (code && !scope && code !== 'kb') menuOpen.value = true
+}
+
+// 反向同步：当通过带 scope 的链接/浏览器前进后退进入页面时，顶栏空间选择器自动保持一致
+function syncSubFromUrlScope() {
+  const s = route.query.scope
+  if (s !== '408' && s !== 'math') return
+  if (subScope(app.activeSubsystemId) === s) return
+  const hit = app.subsystems.find((x: any) => (x as any).code === s)
+  if (hit) app.activeSubsystemId = hit.id
+}
+watch(() => route.query.scope, () => syncSubFromUrlScope())
 
 onMounted(async () => {
   const savedSid = Number(localStorage.getItem('studio_active_sub') || '0')
   await app.loadNav()
   if (savedSid && app.subsystems.some(s => s.id === savedSid)) app.activeSubsystemId = savedSid
+  syncSubFromUrlScope()
   app.loadBanks().catch(() => {})
   app.startUndoPolling()
   try {
@@ -112,10 +163,12 @@ const subsystemOptions = computed(() => {
 const railItems = computed(() => {
   const sid = app.activeSubsystemId
   const scope = subScope(sid)
+  const code = subCode(sid)
   return baseRailItems.map(item => {
-    if (scope && ['papers', 'pool', 'drill', 'kpmap', 'stats', 'judge'].includes(item.key)) {
+    if (scope && ['papers', 'my', 'pool', 'drill', 'kpmap', 'stats', 'judge'].includes(item.key)) {
       return { ...item, to: `${item.to}?scope=${scope}` }
     }
+    if (item.key === 'kb' && code && code !== 'global') return { ...item, to: `${item.to}?space=${code}` }
     return { ...item }
   })
 })
@@ -129,6 +182,8 @@ function isRailActive(to: string) {
   const sp = new URLSearchParams(qs)
   const wantScope = sp.get('scope')
   if (wantScope) return (route.query.scope || '') === wantScope
+  const wantSpace = sp.get('space')
+  if (wantSpace) return (route.query.space || '') === wantSpace
   return true
 }
 
@@ -279,7 +334,7 @@ function handleMainClick() {
             clearable
             size="small"
             style="width: 210px"
-            @update:value="(v: any) => { app.activeSubsystemId = v ?? null }"
+            @update:value="onSpaceChange"
           />
           <span class="top-title">{{ route.meta.title || '书斋' }}</span>
         </div>
@@ -307,7 +362,7 @@ function handleMainClick() {
           <div class="menu-pop-head">
             <span style="font-weight:600; color:var(--ink-primary)">{{ activeSubObj ? activeSubObj.name + ' · 空间菜单' : '全部空间导航（按空间分组）' }}</span>
             <div style="display:flex; align-items:center; gap:4px">
-              <NButton v-if="activeSubObj" size="tiny" quaternary @click="app.activeSubsystemId = null">回总览</NButton>
+              <NButton v-if="activeSubObj" size="tiny" quaternary @click="onSpaceChange(null)">回总览</NButton>
               <NButton size="tiny" quaternary circle @click="menuOpen = false"><template #icon><AppIcon name="X" :size="14" /></template></NButton>
             </div>
           </div>

@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { NSpin, NButton, NRadioGroup, NRadioButton, NEmpty, NTag } from 'naive-ui'
 import * as echarts from 'echarts'
 import { opsApi, studyApi } from '@/api'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
 
-const scope = ref<'all' | '408' | 'math'>('all')
+const route = useRoute()
+function parseScope(v: unknown): 'all' | '408' | 'math' { return v === '408' || v === 'math' ? v : 'all' }
+const scope = ref<'all' | '408' | 'math'>(parseScope(route.query.scope))
+watch(() => route.query.scope, v => { scope.value = parseScope(v) })
 const loading = ref(false)
 const d = ref<any>(null)
 const detailId = ref<number | null>(null)

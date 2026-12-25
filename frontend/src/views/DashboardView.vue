@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { NCard, NTag, NButton, NGrid, NGridItem, NSpin } from 'naive-ui'
 import { opsApi } from '@/api'
@@ -13,6 +13,22 @@ const loading = ref(true)
 const stats = ref<any>({})
 const today = ref<any>(null)
 
+import { useAppStore } from '@/stores/app'
+
+const app = useAppStore()
+const activeSub = computed(() => app.subsystems.find((s: any) => s.id === app.activeSubsystemId) || null)
+const spaceScope = computed(() => {
+  const code = String(activeSub.value?.code || '')
+  return code === '408' ? '408' : code === 'math' ? 'math' : ''
+})
+const spaceKpi = ref<any | null>(null)
+
+async function loadSpaceKpi() {
+  if (!spaceScope.value) { spaceKpi.value = null; return }
+  try { spaceKpi.value = (await opsApi.statsDashboard(spaceScope.value))?.kpi || {} } catch { spaceKpi.value = {} }
+}
+watch(() => app.activeSubsystemId, () => loadSpaceKpi(), { immediate: true })
+
 onMounted(async () => {
   try {
     const [s, t] = await Promise.all([opsApi.stats().catch(() => ({})), opsApi.dailyToday().catch(() => null)])
@@ -23,14 +39,18 @@ onMounted(async () => {
   }
 })
 
-const shortcuts = [
-  { label: '题库管理工作台', desc: '子题库分组、跨库挂载与题目全字段维护', icon: 'Database', to: '/bank-admin' },
-  { label: '试卷库', desc: '试卷卡片与同名题库一键直达', icon: 'BookOpen', to: '/papers' },
-  { label: '视图与挂载', desc: '整库/单题跨库挂载与取消回撤', icon: 'Layers', to: '/views' },
-  { label: '错题复现', desc: '四态复现、图片作答与 AI 复核', icon: 'RotateCcw', to: '/drill' },
-  { label: 'AI 工作台', desc: '流式对话、系统上下文感知', icon: 'MessageSquare', to: '/ai/chat' },
-  { label: 'AI 工坊', desc: '多模型提供商、提示词版本与任务', icon: 'Wand2', to: '/ai/studio' },
-]
+const shortcuts = computed(() => {
+  const q = spaceScope.value ? { scope: spaceScope.value } : {}
+  const sp = activeSub.value?.code && !spaceScope.value ? { space: activeSub.value.code } : {}
+  return [
+    { label: '题库管理工作台', desc: '子题库分组、跨库挂载与题目全字段维护', icon: 'Database', to: { path: '/bank-admin', query: q } },
+    { label: '试卷库', desc: '试卷卡片与同名题库一键直达', icon: 'BookOpen', to: { path: '/papers', query: { ...q, ...sp } } },
+    { label: '视图与挂载', desc: '整库/单题跨库挂载与取消回撤', icon: 'Layers', to: { path: '/views', query: q } },
+    { label: '错题复现', desc: '四态复现、图片作答与 AI 复核', icon: 'RotateCcw', to: { path: '/drill', query: q } },
+    { label: 'AI 工作台', desc: '流式对话、系统上下文感知', icon: 'MessageSquare', to: '/ai/chat' },
+    { label: 'AI 工坊', desc: '多模型提供商、提示词版本与任务', icon: 'Wand2', to: '/ai/studio' },
+  ]
+})
 
 const statCards = [
   { label: '题目总数', key: 'questionTotal', unit: '道' },
@@ -47,7 +67,11 @@ const statCards = [
     <div class="page-head">
       <div>
         <h1 class="page-title">{{ auth.user?.displayName || '研友' }}，今日宜温书</h1>
-        <div class="page-subtitle">题库与视图彻底解耦 · 所有数据实时来自后端运行时接口</div>
+        <div class="page-subtitle">
+          <NTag v-if="activeSub" size="small" type="primary" :bordered="false" style="margin-right:8px">当前空间：{{ activeSub.name }}</NTag>
+          <span v-else style="margin-right:8px">全部空间（总览）</span>
+          题库与视图彻底解耦 · 所有数据实时来自后端运行时接口
+        </div>
       </div>
       <NButton type="primary" @click="router.push('/bank-admin')">
         <template #icon><AppIcon name="Database" :size="16" /></template>
@@ -56,7 +80,15 @@ const statCards = [
     </div>
 
     <NSpin :show="loading">
-      <div class="stat-grid">
+      <div v-if="spaceKpi" class="stat-grid" style="margin-bottom: 16px">
+        <div class="paper-card stat-card"><div class="stat-num">{{ spaceKpi.q408 ?? spaceKpi.totalQ ?? 0 }}<span class="stat-unit">道</span></div><div class="stat-label">本空间题目数</div></div>
+        <div class="paper-card stat-card"><div class="stat-num">{{ spaceKpi.gradedQ ?? 0 }}<span class="stat-unit">道</span></div><div class="stat-label">本空间首刷已判</div></div>
+        <div class="paper-card stat-card"><div class="stat-num">{{ spaceKpi.okRate ?? 0 }}<span class="stat-unit">%</span></div><div class="stat-label">本空间判对率</div></div>
+        <div class="paper-card stat-card"><div class="stat-num">{{ spaceKpi.inPool ?? 0 }}<span class="stat-unit">道</span></div><div class="stat-label">错题池在池</div></div>
+        <div class="paper-card stat-card"><div class="stat-num">{{ spaceKpi.myNotes ?? 0 }}<span class="stat-unit">篇</span></div><div class="stat-label">题内个人笔记</div></div>
+        <div class="paper-card stat-card"><div class="stat-num">{{ spaceKpi.studyHours ?? 0 }}<span class="stat-unit">h</span></div><div class="stat-label">累计学习时长</div></div>
+      </div>
+      <div v-else class="stat-grid">
         <div v-for="c in statCards" :key="c.key" class="paper-card stat-card">
           <div class="stat-num">{{ stats[c.key] ?? '—' }}<span class="stat-unit">{{ c.unit }}</span></div>
           <div class="stat-label">{{ c.label }}</div>
@@ -67,7 +99,7 @@ const statCards = [
         <div class="paper-card" style="padding: 20px">
           <h3 class="sec-title">功能速览</h3>
           <div class="shortcut-grid">
-            <div v-for="s in shortcuts" :key="s.to" class="shortcut-card" @click="router.push(s.to)">
+            <div v-for="s in shortcuts" :key="s.label" class="shortcut-card" @click="router.push(s.to)">
               <div class="shortcut-icon"><AppIcon :name="s.icon" :size="20" /></div>
               <div>
                 <div class="shortcut-title">{{ s.label }}</div>

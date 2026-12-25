@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { NButton, NInput, NSelect, NSpace, NTag, NModal, NForm, NFormItem, NInputNumber, NSpin, NEmpty, useMessage } from 'naive-ui'
 import { paperApi, viewApi, bankApi } from '@/api'
 import type { PaperItem } from '@/types'
 import AppIcon from '@/components/AppIcon.vue'
 
+const route = useRoute()
 const router = useRouter()
 const message = useMessage()
 const loading = ref(false)
@@ -43,8 +44,14 @@ const catOptions = computed(() => {
   return cs.map(c => ({ label: c, value: c }))
 })
 
+const spaceScope = computed(() => {
+  const s = String(route.query.scope || '')
+  return s === '408' || s === 'math' ? s : null
+})
 const filteredPapers = computed(() => {
   return papers.value.filter(p => {
+    if (spaceScope.value && p.category !== spaceScope.value) return false
+    if (route.query.space === 'eng' && !/英|eng/i.test(p.category || p.title)) return false
     if (yearFilter.value && p.year !== yearFilter.value) return false
     if (catFilter.value && p.category !== catFilter.value) return false
     if (kw.value && !p.title.toLowerCase().includes(kw.value.toLowerCase())) return false

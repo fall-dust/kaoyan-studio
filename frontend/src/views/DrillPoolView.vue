@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { NSelect, NSpace, NTag, NSpin, useMessage } from 'naive-ui'
 import { bankApi, viewApi } from '@/api'
 import PracticeWorkspace from '@/components/PracticeWorkspace.vue'
 
+const route = useRoute()
 const message = useMessage()
 const loading = ref(true)
 const banks = ref<any[]>([])
@@ -12,24 +14,57 @@ const sourceType = ref<'bank' | 'view'>('bank')
 const selectedBankId = ref<number | null>(null)
 const selectedViewId = ref<number | null>(null)
 
+function applyDefaultSelection() {
+  const scope = String(route.query.scope || '')
+  if (sourceType.value === 'view') {
+    const filteredV = viewOptions.value
+    if (!filteredV.some(v => v.value === selectedViewId.value)) selectedViewId.value = filteredV[0]?.value || null
+    return
+  }
+  const filteredB = bankOptions.value
+  if (!filteredB.some(b => b.value === selectedBankId.value)) {
+    const wrong = filteredB.find(b => banks.value.find(x => x.id === b.value)?.kind === 'WRONG')
+    selectedBankId.value = (wrong || filteredB[0])?.value || null
+  }
+  if (!selectedBankId.value) {
+    const wrong = banks.value.find(b => b.kind === 'WRONG' && matchesScope(b.name, scope))
+    selectedBankId.value = wrong?.id || banks.value[0]?.id || null
+  }
+}
+function matchesScope(name: string, scope: string) {
+  if (!scope || scope === 'all') return true
+  if (scope === '408') return !/数学/.test(name)
+  if (scope === 'math') return /数学|math/i.test(name)
+  return true
+}
+
 onMounted(async () => {
   try {
     const [bs, vs] = await Promise.all([bankApi.list(), viewApi.list()])
     banks.value = bs.banks || []
     views.value = vs || []
-    const wrong = banks.value.find(b => b.kind === 'WRONG')
-    if (wrong) selectedBankId.value = wrong.id
-    else if (banks.value.length) selectedBankId.value = banks.value[0].id
+    applyDefaultSelection()
   } finally {
     loading.value = false
   }
 })
+watch(() => [route.query.scope, sourceType.value], () => applyDefaultSelection())
 
+const scopedViews = computed(() => {
+  const scope = String(route.query.scope || '')
+  if (scope === '408') return views.value.filter(v => v.subsystemId === 1 || v.subsystem_id === 1 || /408/.test(v.name))
+  if (scope === 'math') return views.value.filter(v => v.subsystemId === 4 || v.subsystem_id === 4 || /数学/.test(v.name))
+  return views.value
+})
 const currentBank = computed(() => banks.value.find(b => b.id === selectedBankId.value) || null)
 const currentView = computed(() => views.value.find(v => v.id === selectedViewId.value) || null)
 
-const bankOptions = computed(() => banks.value.map(b => ({ label: `${b.name}（${b.questionCount ?? 0} 题）`, value: b.id })))
-const viewOptions = computed(() => views.value.map(v => ({ label: `${v.name}（${v.questionCount ?? 0} 题）`, value: v.id })))
+const bankOptions = computed(() => {
+  const scope = String(route.query.scope || '')
+  const list = banks.value.filter(b => b.kind === 'WRONG' || matchesScope(b.name, scope))
+  return list.map(b => ({ label: `${b.name}（${b.questionCount ?? 0} 题）`, value: b.id }))
+})
+const viewOptions = computed(() => scopedViews.value.map(v => ({ label: `${v.name}（${v.questionCount ?? 0} 题）`, value: v.id })))
 
 const heading = computed(() => {
   if (sourceType.value === 'view') return currentView.value ? `${currentView.value.name} · 复现` : '视图复现'
