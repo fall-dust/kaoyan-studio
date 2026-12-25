@@ -1,0 +1,122 @@
+package com.kaoyan.studio.modules.subsystem;
+
+import com.kaoyan.studio.common.ApiResult;
+import com.kaoyan.studio.common.CurrentUser;
+import com.kaoyan.studio.modules.audit.AuditService;
+import com.kaoyan.studio.modules.subsystem.entity.MenuNode;
+import com.kaoyan.studio.modules.subsystem.entity.Subsystem;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
+import java.util.Map;
+
+@RestController
+public class SubsystemController {
+    private final SubsystemService service;
+    private final AuditService auditService;
+
+    public SubsystemController(SubsystemService service, AuditService auditService) {
+        this.service = service;
+        this.auditService = auditService;
+    }
+
+    @GetMapping({"/api/subsystems", "/api/subjects"})
+    public ApiResult<List<Subsystem>> list() {
+        return ApiResult.ok(service.listVisible(CurrentUser.uidOrNull()));
+    }
+
+    @GetMapping("/api/subsystems/all")
+    @PreAuthorize("hasAuthority('system:admin')")
+    public ApiResult<List<Subsystem>> all() {
+        return ApiResult.ok(service.listAllAdmin());
+    }
+
+    @PostMapping("/api/subsystems")
+    @PreAuthorize("hasAuthority('system:admin')")
+    public ApiResult<Subsystem> create(@RequestBody Subsystem body) {
+        body.setId(null);
+        Subsystem s = service.saveSubsystem(body);
+        auditService.record("subsystem.create", "subsystem", String.valueOf(s.getId()), Map.of("name", s.getName()));
+        return ApiResult.ok(s);
+    }
+
+    @PutMapping("/api/subsystems/{id}")
+    @PreAuthorize("hasAuthority('system:admin')")
+    public ApiResult<Subsystem> update(@PathVariable Long id, @RequestBody Subsystem body) {
+        body.setId(id);
+        return ApiResult.ok(service.saveSubsystem(body));
+    }
+
+    @PostMapping("/api/subsystems/reorder")
+    @PreAuthorize("hasAuthority('system:admin')")
+    public ApiResult<Void> reorder(@RequestBody Map<String, List<Long>> body) {
+        List<Long> ids = body.get("ids");
+        if (ids != null) {
+            int i = 0;
+            for (Long sid : ids) {
+                Subsystem s = new Subsystem();
+                s.setId(sid);
+                s.setSortOrder(i++);
+                service.updateById(s);
+            }
+        }
+        return ApiResult.ok();
+    }
+
+    @DeleteMapping("/api/subsystems/{id}")
+    @PreAuthorize("hasAuthority('system:admin')")
+    public ApiResult<Void> delete(@PathVariable Long id) {
+        service.deleteSubsystem(id);
+        auditService.record("subsystem.delete", "subsystem", String.valueOf(id), null);
+        return ApiResult.ok();
+    }
+
+    @GetMapping("/api/menus")
+    public ApiResult<Object> menus(@RequestParam(required = false) Long subsystemId,
+                                   @RequestParam(defaultValue = "false") boolean includeHidden) {
+        return ApiResult.ok(service.menuTree(subsystemId, includeHidden));
+    }
+
+    @GetMapping("/api/menus/flat")
+    public ApiResult<List<MenuNode>> flatMenus(@RequestParam(required = false) Long subsystemId) {
+        com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<MenuNode> q =
+                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<>();
+        if (subsystemId != null) q.eq(MenuNode::getSubsystemId, subsystemId);
+        q.orderByAsc(MenuNode::getSortOrder);
+        return ApiResult.ok(service.menuMapperList(q));
+    }
+
+    @PostMapping("/api/menus")
+    @PreAuthorize("hasAuthority('system:admin')")
+    public ApiResult<Void> saveMenu(@RequestBody MenuNode body) {
+        service.saveMenuNode(body);
+        auditService.record("menu.save", "menu", String.valueOf(body.getId()), Map.of("title", body.getTitle()));
+        return ApiResult.ok();
+    }
+
+    @PutMapping("/api/menus")
+    @PreAuthorize("hasAuthority('system:admin')")
+    public ApiResult<Void> updateMenu(@RequestBody MenuNode body) {
+        service.saveMenuNode(body);
+        return ApiResult.ok();
+    }
+
+    @PostMapping("/api/menus/reorder")
+    @PreAuthorize("hasAuthority('system:admin')")
+    public ApiResult<Void> reorderMenu(@RequestBody Map<String, Object> body) {
+        Long subId = Long.valueOf(String.valueOf(body.get("subsystemId")));
+        @SuppressWarnings("unchecked")
+        List<Object> rawIds = (List<Object>) body.get("ids");
+        service.reorderMenus(subId, rawIds.stream().map(o -> Long.valueOf(String.valueOf(o))).toList());
+        return ApiResult.ok();
+    }
+
+    @DeleteMapping("/api/menus/{id}")
+    @PreAuthorize("hasAuthority('system:admin')")
+    public ApiResult<Void> deleteMenu(@PathVariable Long id) {
+        service.deleteMenuNode(id);
+        auditService.record("menu.delete", "menu", String.valueOf(id), null);
+        return ApiResult.ok();
+    }
+}

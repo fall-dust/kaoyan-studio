@@ -1,0 +1,68 @@
+server:
+  port: ${KAOYAN_STUDIO_PORT:8789}
+  servlet:
+    session:
+      timeout: 12h
+      cookie:
+        name: KS_SESSION
+        http-only: true
+        same-site: lax
+  compression:
+    enabled: true
+
+spring:
+  application:
+    name: kaoyan-studio-backend
+  datasource:
+    url: jdbc:mysql://${KAOYAN_DB_HOST:127.0.0.1}:${KAOYAN_DB_PORT:3306}/${KAOYAN_DB_NAME:kaoyan}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&rewriteBatchedStatements=true
+    username: ${KAOYAN_DB_USER:kaoyan}
+    password: ${KAOYAN_DB_PASSWORD:}
+    hikari:
+      maximum-pool-size: 16
+      minimum-idle: 2
+      connection-timeout: 5000
+  flyway:
+    enabled: true
+    table: studio_flyway_schema_history
+    baseline-on-migrate: true
+    baseline-version: '0'
+    locations: classpath:db/migration
+  servlet:
+    multipart:
+      max-file-size: 48MB
+      max-request-size: 64MB
+  mvc:
+    async:
+      request-timeout: 600000
+  threads:
+    virtual:
+      enabled: true
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+    default-statement-timeout: 30
+  global-config:
+    banner: false
+    db-config:
+      id-type: auto
+      table-prefix: studio_
+
+logging:
+  level:
+    root: warn
+    com.kaoyan.studio: info
+  pattern:
+    console: "%d{HH:mm:ss} %-5level %logger{20} - %msg%n"
+
+kaoyan:
+  data-dir: ${KAOYAN_STUDIO_DATA_DIR:data}
+  upload-dir: ${KAOYAN_STUDIO_UPLOAD_DIR:data/uploads}
+  report-dir: ${KAOYAN_STUDIO_REPORT_DIR:报告}
+  report-eng-dir: ${KAOYAN_STUDIO_REPORT_ENG_DIR:报告/考研英语}
+  web-root: ${KAOYAN_STUDIO_WEB_ROOT:}
+  ai:
+    # 用于对称加密存储 AI API Key 的本机密钥（生产环境用环境变量注入）
+    secret: ${KAOYAN_STUDIO_AI_SECRET:kaoyan-studio-local-dev-secret-2026}
+  auth:
+    max-failed: 8
+    lock-minutes: 15

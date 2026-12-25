@@ -1,0 +1,194 @@
+[
+  {
+    "table": "agent_session",
+    "rows": 7
+  },
+  {
+    "table": "ai_answer",
+    "rows": 582
+  },
+  {
+    "table": "ai_answer_version",
+    "rows": 664
+  },
+  {
+    "table": "ai_prompt",
+    "rows": 4
+  },
+  {
+    "table": "ai_task",
+    "rows": 13
+  },
+  {
+    "table": "app_meta",
+    "rows": 32
+  },
+  {
+    "table": "audit_logs",
+    "rows": 1096
+  },
+  {
+    "table": "bank_op_log",
+    "rows": 77
+  },
+  {
+    "table": "card_module",
+    "rows": 8
+  },
+  {
+    "table": "card_module_field",
+    "rows": 15
+  },
+  {
+    "table": "daily_category",
+    "rows": 3
+  },
+  {
+    "table": "daily_line",
+    "rows": 228
+  },
+  {
+    "table": "daily_quote_day",
+    "rows": 10
+  },
+  {
+    "table": "data_module",
+    "rows": 1
+  },
+  {
+    "table": "data_module_field",
+    "rows": 10
+  },
+  {
+    "table": "data_module_record",
+    "rows": 1
+  },
+  {
+    "table": "documents",
+    "rows": 617
+  },
+  {
+    "table": "flyway_schema_history",
+    "rows": 21
+  },
+  {
+    "table": "kb_doc",
+    "rows": 2
+  },
+  {
+    "table": "menu_group",
+    "rows": 6
+  },
+  {
+    "table": "menu_item",
+    "rows": 46
+  },
+  {
+    "table": "paper",
+    "rows": 37
+  },
+  {
+    "table": "paper_score",
+    "rows": 37
+  },
+  {
+    "table": "permissions",
+    "rows": 11
+  },
+  {
+    "table": "pool_bank",
+    "rows": 44
+  },
+  {
+    "table": "pool_bank_group_map",
+    "rows": 36
+  },
+  {
+    "table": "pool_bank_item",
+    "rows": 1015
+  },
+  {
+    "table": "pool_group",
+    "rows": 2
+  },
+  {
+    "table": "profile",
+    "rows": 1
+  },
+  {
+    "table": "qtime_seg",
+    "rows": 8682
+  },
+  {
+    "table": "question",
+    "rows": 1015
+  },
+  {
+    "table": "question_answer",
+    "rows": 1015
+  },
+  {
+    "table": "question_time",
+    "rows": 649
+  },
+  {
+    "table": "reproduce_instance_progress",
+    "rows": 0
+  },
+  {
+    "table": "role_permissions",
+    "rows": 30
+  },
+  {
+    "table": "roles",
+    "rows": 4
+  },
+  {
+    "table": "state_entry",
+    "rows": 624
+  },
+  {
+    "table": "subsystem",
+    "rows": 4
+  },
+  {
+    "table": "tag",
+    "rows": 8
+  },
+  {
+    "table": "tag_category",
+    "rows": 4
+  },
+  {
+    "table": "tenant_claim",
+    "rows": 3
+  },
+  {
+    "table": "user_credentials",
+    "rows": 3
+  },
+  {
+    "table": "user_roles",
+    "rows": 3
+  },
+  {
+    "table": "users",
+    "rows": 3
+  },
+  {
+    "table": "view",
+    "rows": 36
+  },
+  {
+    "table": "view_bank_mount",
+    "rows": 1
+  },
+  {
+    "table": "view_class",
+    "rows": 6
+  },
+  {
+    "table": "view_tombstone",
+    "rows": 6
+  }
+]

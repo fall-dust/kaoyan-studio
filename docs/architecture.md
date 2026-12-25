@@ -1,0 +1,75 @@
+# 考研书斋（kaoyan-studio）全量重写架构与迁移总纲
+
+> 基线锚点：旧工程 Git `aa2eace` / tag `baseline/pre-full-rewrite-20261225`；
+> 旧库备份 `pre_full_rewrite_20261225-170454.sql`（48 表全量导出，只读源库 `kaoyan` 全程不写入）。
+> 新工程目录：`E:\0\考研\智能体工作空间\kaoyan-studio`（独立 Git 仓库）。
+> 新数据库：`kaoyan_studio`（全新独立 schema，旧系统 `8788` + `kaoyan` 持续可用，直到最终一次性切换）。
+
+## 1. 技术选型（全现成，不造轮子）
+- **后端**：Spring Boot `4.2.0` + Java 21（Web MVC / Validation / Security / JDBC / Actuator）+ MyBatis-Plus `3.5.19`（Boot4 starter + jsqlparser）。
+  - 认证与会话：Spring Security `DaoAuthenticationProvider` + BCrypt + `CookieCsrfTokenRepository`；**Spring Session JDBC** 官方会话表支撑会话列表、超时与强制踢下线；`@EnableMethodSecurity` + `@PreAuthorize("hasAuthority('xxx')")` 方法级权限。
+  - 多用户数据隔离：MyBatis-Plus 官方 `TenantLineInnerInterceptor`（私有表自动注入 `uid` 条件与 INSERT 补值；共享字典/题目/题库表配置忽略），`MetaObjectHandler` 自动填充 `created_at/updated_at`。
+  - 建表迁移：Flyway 官方 `V1__init.sql` 全新建表，无 V1~V20 补丁链包袱。
+  - AI：Spring AI `ChatClient`（按选中 provider 运行时构建 client，不绑死单例），异步任务用 Spring 官方 `ThreadPoolTaskExecutor` + `@Transactional` 更新 `ai_task` / `ai_task_step`（固定 DAG、单步重试、无字数上限）。
+  - HTML↔Markdown：**flexmark-java**（`flexmark` + `flexmark-html2md-converter`），禁止正则解析 HTML。
+  - PDF 报告：现成 **openhtmltopdf-pdfbox** 渲染 HTML 模板为 PDF，归档到 `报告/`（408/数学等）与 `报告/考研英语/`。
+  - 密码/密钥加密：Spring Security `Crypto` / Jasypt 现成加密器存提供商 API Key。
+- **前端**：全新 Vite + Vue 3 + TS + Pinia + Vue Router + Naive UI。
+  - 图标：`lucide-vue-next` 统一细线图标 + 新朱砂「研」方印 favicon.svg。
+  - Markdown 编辑与预览：`md-editor-v3`（内置 Markdown 解析、公式 KaTeX、代码高亮、工具栏、暗黑主题）+ `dompurify` 兜底净化；HTML/SVG 原卷版式内嵌保留（`html: true` 经 DOMPurify 白名单放行 SVG/数学标签）。
+  - 请求：`axios`（拦截器统一注入 CSRF、401 跳登录、错误统一 `useMessage`）。
+  - 拖拽：`vue-draggable-plus`；图表：`echarts`；确认/弹窗/通知：Naive UI `useDialog` / `useMessage` / `NDrawer` / `NModal`（零原生 alert/confirm/prompt，零自绘弹窗轮子）。
+
+## 2. 核心架构原则与铁律落点
+1. **单一真相源**：后端只读写 `kaoyan_studio` 关系表，彻底废除 `Vfs` / `documents` / `state_entry` 文档-KV 镜像与内存 Map 双写。纯 UI 临时筛选状态存浏览器 `localStorage`。
+2. **题库与视图彻底解耦、不按子系统隔离**：
+   - 题库只有 `bank` 一张表，3 种 `kind`：`WRONG`（全库唯一全局错题库）、`PAPER`（试卷同名库，名=试卷名）、`CUSTOM`（用户自建库）。**无 `subject` 隔离列**。
+   - 自定义分类 = `bank_group` **展示层收纳分组**（用户自定义名字、颜色、排序、折叠，可拖拽归组），只决定左侧列表怎么摆，不作数据或权限隔离。
+   - 归属只由 `bank_item(bank_id, question_id, sort_order)` 决定（联合唯一键，取消归属即删行+写 `undo_batch` 快照可回撤）；`question` 表不存 `paper_id` 归属外键，原卷出处仅作 `source_note` 小字备注。
+   - 全局错题库成员 = `question_user_meta`（`in_pool=1 AND pool_manual_out=0`）∪ 错题库 `bank_item` 手动补入成员。
+   - 视图题目来源 = `view_bank`（挂载整库，跟随库成员）∪ `view_question`（跨库任选手动直挂题），按 `sort_order` 排序。
+3. **题卡与 Markdown**：题干/答案/解析/备注统一 Markdown 字段（内嵌原卷 HTML/SVG 标签原样保留以复刻阴影代码框、小问悬挂、复杂图示）；多图 `figures_json` 数组支持任意张 SVG/图片及自定义位置。`card_module` 固定模块 `is_fixed=1` 不可删，`card_module_field` 每内置槽恰好 1 个 `fallback=1`（Service 事务强校验）；改任一模块时后端校验联动字段。
+4. **首刷与二刷严格分表**：首刷判卷档案在 `answer_record`；二刷/复现/重做只写 `practice_attempt`（含多图传图 `images_json` 与 AI 复核 `ai_review_json`），**绝不回写首刷档案**。复现四态独立在 `drill_state`（仅 `UNSEEN`/`OK`/`WRONG`/`SKIP`）。每轮收口必须每题 `OK/WRONG` 或显式 `SKIP`，跳过可回撤。标签走 `tag_category`/`tag`/`question_tag` 关系表（同类同色、只显示标签名）。
+5. **危险操作持久化回撤**：删除题库/题目/取消挂载/跨库移动统一走「预演（返回 impact 统计与确认令牌）→ 前端 `useDialog` 勾选确认 → 事务执行并写 `undo_batch` 完整行快照 → 撤回接口恢复」。跨会话、重启服务后仍可撤。
+6. **后端运行时供给数据**：所有页面数据（含统计、数据模块）由后端 Service 实时查表返回，禁止前端写死目录/数字。
+7. **AI 工作台铁律**：前端发送消息立即 push 到 Pinia 上屏再发请求；后端会话/消息持久化到 `ai_chat_session`/`ai_chat_message`；工作台可读取实时菜单与页面清单（专用接口聚合返回）。
+
+## 3. 新库 ER 表清单（共 42 张，替代旧 48 张混乱表）
+- 账号权限（7）：`sys_user`, `sys_role`, `sys_permission`, `sys_user_role`, `sys_role_permission` + Spring Session 官方 2 表（`SPRING_SESSION`, `SPRING_SESSION_ATTRIBUTES`）。
+- 子系统与菜单（2）：`subsystem`（多级 `parent_id`、公开/私有 `visibility`、`owner_id`、`status`），`menu_node`（单棵 `parent_id` 树合并原 group/item，`view_key` 指向视图组件或动态视图 key）。
+- 题库与题目（8）：`bank_group`, `bank`, `bank_item`, `question`, `tag_category`, `tag`, `question_tag`, `question_user_meta`。
+- 试卷/视图/判卷复现（10）：`paper`, `view_def`, `view_bank`, `view_question`, `answer_record`, `practice_attempt`, `drill_state`, `drill_progress`, `question_time` + `study_time_log`（或 `question_time` 聚合 + 明细，定稿为 `study_time_log` 明细 + 查询实时 SUM，省 1 张冗余汇总表），`paper_score`。计 10 张（含 `question_time` 命名汇总保留实时由触发/事务更新，简洁起见：`question_time` 与 `study_time_log` 并存，聚合由 SQL 实时完成不需缓存表 → 定为 `study_time_log` 一张明细表 + `question_time` 不加，最终 10 张含 `paper_score`：`paper, view_def, view_bank, view_question, answer_record, practice_attempt, drill_state, drill_progress, study_time_log, paper_score`）。
+- AI 域（9）：`ai_provider`, `ai_prompt`, `ai_prompt_version`, `ai_answer_version`（`is_active` 内置标记，合并原 ai_answer/ai_answer_version/aiq 文档三处），`ai_task`, `ai_task_step`, `ai_chat_session`, `ai_chat_message`（8 张）。
+- 模块/数据/知识库（7）：`card_module`, `card_module_field`, `data_module`, `data_module_field`, `data_module_record`, `kb_doc`（6 张）。
+- 个人/语录/文件/审计/回撤（7）：`profile`（以 `user_id` 主键）, `daily_category`, `daily_line`, `daily_quote_day`, `sys_file`, `audit_log`, `undo_batch`（7 张）。
+
+## 4. 旧库 → 新库迁移映射与核对标准
+| 旧来源 | 新目标 | 口径 |
+|---|---|---|
+| `users`+`user_credentials`+`roles`+`permissions`+关联表 | `sys_*` | BCrypt hash 原样保留，旧密码直接登录 |
+| `profile` | `profile` | 按 account_id→user_id 对齐主键 |
+| `subsystem`/`menu_group`/`menu_item` | `subsystem`/`menu_node` | 树形 `parent_id` 组装 |
+| `paper`（37） | `paper` + 同名 `bank(PAPER)` | 一试卷一库，库名=试卷 title |
+| `question`（1015） | `question` | stem/answer/analysis 经 flexmark 转 MD（SVG/HTML 版式块原样保留），`extra` 拆到 figures/modules/meta |
+| `pool_bank` + `pool_bank_item` | `bank` + `bank_item` | 37 试卷库 + custom 自建库全量成员迁入；6 个旧按科拆 `wrong` 库合并成唯一全局 `wrong-global` 错题库；`pool_group`/`pool_bank_group_map` 转 `bank_group` |
+| `question_answer`（1015） | `answer_record` + `question_user_meta` + `question_tag` | 判卷字段入 answer_record；`is_ok=0 AND pool_out=0 AND tag_state<>'removed'` → `in_pool=1`（415 题全进错题库）；标签 JSON 拆关系表 |
+| `documents` 的 573 个 `aiq/*.json` + `ai_answer_version`(664) | `ai_answer_version` | 全量展开 versions 按 (question_id, version_code) 去重，`active` 置 `is_active=1` |
+| `documents` 的 ai-providers/ai-prompts/ai-tasks/agent-sessions.json | `ai_provider`/`ai_prompt`+`version`/`ai_task`+`step`/`ai_chat_session`+`message` | JSON 文档展开成关系行 |
+| `view`（36）+`view_bank_mount`+`mount` JSON | `view_def` + `view_bank` + `view_question` | renderer 映射标准组件 key，bank_ids/direct_qids 拆关系行，抛弃 tombstone |
+| `card_module*`/`data_module*`/`daily_*`/`kb_doc` | 同名精简表 | 原样按主外键映射 |
+| `question_time` + `qtime_seg`(8682) | `study_time_log` / 聚合视图 | 时长桶与明细汇总不丢，统计用 SQL 实时 SUM |
+| `audit_logs`/`bank_op_log` | `audit_log` | 合并审计历史 |
+| `state_entry`(624) | 不入库（纯 UI 筛选状态）/ `drill_progress`（练习队列进度） | UI 临时状态迁浏览器 localStorage 范畴，不污染业务库 |
+| 其余 `.bak`/一次性迁移 `.done` 文档 | 不迁入新库业务表，归档至 `docs/audit-input/unmigrated-docs.json` 完整留底 | 零静默丢失 |
+
+## 4.1 表命名空间隔离方式（不依赖 MySQL root）
+- `kaoyan` 账号仅有 `kaoyan.*` 权限且本机 root 非免密，为不中断推进且不触碰旧表：
+- 新表全部建在 `kaoyan` 库内并带统一 **`studio_` 前缀**（如 `studio_question`、`studio_bank_item`），共 46 张全新设计表；Flyway 使用独立历史表 `studio_flyway_schema_history`。
+- MyBatis-Plus 全局配置 `table-prefix: studio_`，实体注解只需写逻辑表名（如 `@TableName("question")`），由框架自动映射物理表。
+- 旧 48 张表不增删改、不重命名；旧系统 `8788` 继续运行至最终切换。迁移工具重跑前只清理 `studio_*` 业务表（绝不动 `studio_flyway_schema_history` 与旧表）。
+- 正式切换验收完成且用户确认后，旧表可统一归档；新表可选择保留 `studio_` 前缀或一次性去前缀。
+
+## 5. 端口与切换策略
+- 新后端开发/验收端口 **8789**（旧 8788 全程不动）；前端 Vite 开发端口 **5188** 代理 `/api` 到 8789。
+- 正式打包时前端 `dist` 拷入新后端 `static/` 由 Spring Boot 单端口伺服。
+- 全部迁移核对通过 + 真实考生视角端到端验收通过后，再执行一次性切换（8789 切 8788 或更新反向代理/进程指向），保留旧系统 jar 与旧库 `kaoyan` 随时可回滚。

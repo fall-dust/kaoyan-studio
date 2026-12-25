@@ -1,0 +1,30 @@
+package com.kaoyan.studio.modules.audit;
+
+import com.kaoyan.studio.common.ApiResult;
+import com.kaoyan.studio.modules.audit.entity.AuditLog;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.Map;
+
+@RestController
+@RequestMapping("/api/audit")
+public class AuditController {
+    private final AuditService auditService;
+
+    public AuditController(AuditService auditService) {
+        this.auditService = auditService;
+    }
+
+    @GetMapping
+    public ApiResult<Map<String, Object>> list(@RequestParam(defaultValue = "1") long current,
+                                               @RequestParam(defaultValue = "30") long size,
+                                               @RequestParam(required = false) String action,
+                                               @RequestParam(required = false) String keyword) {
+        var p = auditService.pageQuery(current, size, action, keyword);
+        return ApiResult.ok(Map.of("records", p.getRecords(), "total", p.getTotal(), "current", p.getCurrent(), "size", p.getSize()));
+    }
+}

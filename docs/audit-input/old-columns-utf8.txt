@@ -1,0 +1,354 @@
+TABLE_NAME	COLUMN_NAME	COLUMN_TYPE
+agent_session	session_id	varchar(64)
+agent_session	uid	varchar(40)
+agent_session	title	varchar(200)
+agent_session	messages	json
+agent_session	draft	mediumtext
+agent_session	created_at	datetime(3)
+agent_session	updated_at	datetime(3)
+ai_answer	qid	varchar(80)
+ai_answer	active_version	varchar(64)
+ai_answer	updated_at	datetime(3)
+ai_answer_version	version_id	varchar(64)
+ai_answer_version	qid	varchar(80)
+ai_answer_version	label	varchar(64)
+ai_answer_version	model	varchar(80)
+ai_answer_version	scope	json
+ai_answer_version	blocks	json
+ai_answer_version	created_by	varchar(40)
+ai_answer_version	created_at	datetime(3)
+ai_prompt	slot_key	varchar(64)
+ai_prompt	content	mediumtext
+ai_prompt	versions	json
+ai_prompt	updated_at	datetime(3)
+ai_prompt	updated_by	varchar(40)
+card_module	card_module_key	varchar(64)
+card_module	slot	varchar(40)
+card_module	category	varchar(40)
+card_module	title	varchar(120)
+card_module	descr	text
+card_module	tone	varchar(40)
+card_module	color	varchar(40)
+card_module	ai_mode	varchar(24)
+card_module	is_fixed	tinyint
+card_module	enabled_by_default	tinyint
+card_module	is_multiple	tinyint
+card_module	sort_order	int
+card_module	preset_html	mediumtext
+card_module_field	card_module_key	varchar(64)
+card_module_field	field_key	varchar(60)
+card_module_field	label	varchar(120)
+card_module_field	field_rows	int
+card_module_field	placeholder	varchar(500)
+card_module_field	hint	varchar(500)
+card_module_field	wide	tinyint
+card_module_field	mono	tinyint
+card_module_field	required	tinyint
+card_module_field	fallback	tinyint
+card_module_field	sort_order	int
+data_module	module_key	varchar(64)
+data_module	title	varchar(120)
+data_module	short	varchar(60)
+data_module	descr	text
+data_module	icon	varchar(500)
+data_module	subject	varchar(16)
+data_module	id_prefix	varchar(40)
+data_module	title_field	varchar(60)
+data_module	list_conf	json
+data_module	sort_conf	json
+data_module	record_seq	bigint
+data_module	deleted_at	datetime(3)
+data_module	updated_at	datetime(3)
+data_module_field	module_key	varchar(64)
+data_module_field	field_key	varchar(60)
+data_module_field	label	varchar(120)
+data_module_field	field_type	varchar(20)
+data_module_field	required	tinyint
+data_module_field	max_len	int
+data_module_field	min_val	int
+data_module_field	is_unique	tinyint
+data_module_field	default_json	json
+data_module_field	group_label	varchar(60)
+data_module_field	hint	varchar(200)
+data_module_field	options	json
+data_module_field	sort_order	int
+data_module_record	module_key	varchar(64)
+data_module_record	record_id	varchar(64)
+data_module_record	body	json
+data_module_record	sort_order	bigint
+data_module_record	created_at	datetime(3)
+data_module_record	updated_at	datetime(3)
+kb_doc	id	varchar(64)
+kb_doc	space_key	varchar(40)
+kb_doc	owner_uid	varchar(64)
+kb_doc	title	varchar(160)
+kb_doc	category	varchar(60)
+kb_doc	content	mediumtext
+kb_doc	pinned	tinyint
+kb_doc	created_by	varchar(64)
+kb_doc	created_at	datetime(3)
+kb_doc	updated_at	datetime(3)
+menu_group	group_key	varchar(40)
+menu_group	label	varchar(80)
+menu_group	subject	varchar(16)
+menu_group	subjects	json
+menu_group	icon	varchar(500)
+menu_group	hidden	tinyint
+menu_group	sort_order	int
+menu_item	group_key	varchar(40)
+menu_item	item_key	varchar(60)
+menu_item	parent_key	varchar(60)
+menu_item	depth	int
+menu_item	label	varchar(120)
+menu_item	short_label	varchar(60)
+menu_item	view_key	varchar(80)
+menu_item	view_gone	tinyint
+menu_item	p1	varchar(60)
+menu_item	p2	varchar(60)
+menu_item	subject	varchar(16)
+menu_item	subjects	json
+menu_item	cross_from	varchar(16)
+menu_item	icon	varchar(500)
+menu_item	hint	varchar(200)
+menu_item	hidden	tinyint
+menu_item	collapsed	tinyint
+menu_item	papers	tinyint
+menu_item	folder	tinyint
+menu_item	sort_order	int
+paper	paper_id	varchar(64)
+paper	subject	varchar(16)
+paper	year	int
+paper	title	varchar(200)
+paper	headline	varchar(200)
+paper	full	decimal(7,2)
+paper	q_count	int
+paper	choice_count	int
+paper	scores	json
+paper	extra	json
+paper	created_at	datetime(3)
+paper	updated_at	datetime(3)
+paper_score	uid	varchar(40)
+paper_score	paper_id	varchar(64)
+paper_score	earned	decimal(7,2)
+paper_score	graded_at	datetime(3)
+paper_score	updated_at	datetime(3)
+permissions	code	varchar(48)
+permissions	grp	varchar(24)
+permissions	descr	varchar(160)
+pool_bank	bank_id	varchar(64)
+pool_bank	kind	varchar(16)
+pool_bank	subject	varchar(16)
+pool_bank	paper_id	varchar(64)
+pool_bank	name	varchar(80)
+pool_bank	descr	text
+pool_bank	color	varchar(24)
+pool_bank	builtin	tinyint
+pool_bank	sort_order	int
+pool_bank	created_at	datetime(3)
+pool_bank	updated_at	datetime(3)
+pool_bank_group_map	uid	varchar(40)
+pool_bank_group_map	bank_id	varchar(64)
+pool_bank_group_map	group_id	varchar(64)
+pool_bank_item	uid	varchar(40)
+pool_bank_item	bank_id	varchar(64)
+pool_bank_item	qid	varchar(80)
+pool_bank_item	sort_no	int
+pool_bank_item	excluded	tinyint(1)
+pool_bank_item	created_at	datetime(3)
+pool_group	group_id	varchar(64)
+pool_group	uid	varchar(40)
+pool_group	name	varchar(40)
+pool_group	collapsed	tinyint(1)
+pool_group	sort_order	int
+pool_group	created_at	datetime(3)
+pool_group	updated_at	datetime(3)
+profile	profile_id	varchar(40)
+profile	account_id	varchar(40)
+profile	name	varchar(80)
+profile	gender	varchar(16)
+profile	birthday	date
+profile	phone	varchar(40)
+profile	email	varchar(120)
+profile	city	varchar(60)
+profile	hometown	varchar(60)
+profile	school	varchar(120)
+profile	major	varchar(120)
+profile	degree	varchar(40)
+profile	grade	varchar(40)
+profile	target_school	varchar(120)
+profile	target_major	varchar(120)
+profile	target_region	varchar(60)
+profile	target_type	varchar(40)
+profile	target_code	varchar(40)
+profile	exam_name	varchar(120)
+profile	exam_date	date
+profile	prep_start	date
+profile	exam_room	varchar(120)
+profile	daily_goal_hours	decimal(4,1)
+profile	daily_goal_qs	int
+profile	subjects	json
+profile	extra	json
+profile	created_at	datetime(3)
+profile	updated_at	datetime(3)
+qtime_seg	uid	varchar(40)
+qtime_seg	seg_id	varchar(48)
+qtime_seg	seen_at	datetime(3)
+question	qid	varchar(80)
+question	paper_id	varchar(64)
+question	subject	varchar(16)
+question	year	int
+question	q_no	varchar(32)
+question	q_type	varchar(24)
+question	section	varchar(40)
+question	part	varchar(32)
+question	sub	varchar(32)
+question	chapter_id	varchar(80)
+question	book	varchar(80)
+question	max_score	decimal(6,2)
+question	stem	mediumtext
+question	stem_text	mediumtext
+question	opts	json
+question	answer	mediumtext
+question	analysis	mediumtext
+question	extra	json
+question	qrev	bigint
+question	created_at	datetime(3)
+question	updated_at	datetime(3)
+question_answer	uid	varchar(40)
+question_answer	qid	varchar(80)
+question_answer	got_score	decimal(6,2)
+question_answer	is_ok	tinyint
+question_answer	user_answer	mediumtext
+question_answer	user_ans_html	mediumtext
+question_answer	review	json
+question_answer	note	mediumtext
+question_answer	mine	json
+question_answer	loss	json
+question_answer	fix	json
+question_answer	solution	mediumtext
+question_answer	pool_state	varchar(16)
+question_answer	starred	tinyint
+question_answer	pool_out	tinyint
+question_answer	chapter_override	varchar(80)
+question_answer	tag_tags	json
+question_answer	tag_note	varchar(400)
+question_answer	tag_state	varchar(16)
+question_answer	legacy	json
+question_answer	updated_at	datetime(3)
+question_time	uid	varchar(40)
+question_time	bucket_key	varchar(64)
+question_time	total_seconds	int
+question_time	hit_count	int
+question_time	last_at	datetime(3)
+question_time	hist	json
+question_time	updated_at	datetime(3)
+roles	code	varchar(32)
+roles	name	varchar(48)
+roles	descr	varchar(160)
+roles	builtin	tinyint(1)
+subsystem	subsystem_key	varchar(40)
+subsystem	label	varchar(80)
+subsystem	short	varchar(40)
+subsystem	mark	varchar(40)
+subsystem	color	varchar(24)
+subsystem	descr	text
+subsystem	sort_order	int
+subsystem	builtin	tinyint
+subsystem	lifecycle	varchar(20)
+subsystem	settings	json
+tag	category_id	varchar(40)
+tag	tag_id	varchar(40)
+tag	name	varchar(80)
+tag	match_json	json
+tag	sort_order	int
+tag_category	category_id	varchar(40)
+tag_category	subject	varchar(16)
+tag_category	name	varchar(80)
+tag_category	role	varchar(24)
+tag_category	color	varchar(24)
+tag_category	sort_order	int
+view	view_key	varchar(80)
+view	label	varchar(120)
+view	short	varchar(60)
+view	icon	varchar(500)
+view	kind	varchar(24)
+view	subject	varchar(16)
+view	class_key	varchar(80)
+view	class_name	varchar(80)
+view	paper_id	varchar(40)
+view	category	varchar(40)
+view	mount	json
+view	render	json
+view	rev	int
+view	status	varchar(24)
+view	purpose	varchar(40)
+view	origin	varchar(40)
+view	ai_source	json
+view	descr	text
+view	blocks	json
+view	layout	json
+view	selector	json
+view	history	json
+view	is_protected	tinyint
+view	review_state	varchar(24)
+view	class_version	int
+view	created_by	varchar(40)
+view	created_at	datetime(3)
+view	updated_at	datetime(3)
+view_bank_mount	view_key	varchar(80)
+view_bank_mount	bank_ids	json
+view_bank_mount	direct_qids	json
+view_bank_mount	updated_at	datetime(3)
+algo	prefix
+bcrypt	{bcrypt
+bcrypt	{bcrypt
+bcrypt	{bcrypt
+TABLE_NAME	COUNT(*)
+agent_session	1
+ai_answer	1
+ai_answer_version	1
+ai_prompt	1
+ai_task	1
+app_meta	1
+audit_logs	1
+bank_op_log	1
+card_module	1
+card_module_field	1
+daily_category	1
+daily_line	1
+daily_quote_day	1
+data_module	1
+data_module_field	1
+data_module_record	1
+documents	1
+flyway_schema_history	1
+kb_doc	1
+menu_group	1
+menu_item	1
+paper	1
+paper_score	1
+permissions	1
+pool_bank	1
+pool_bank_group_map	1
+pool_bank_item	1
+pool_group	1
+profile	1
+qtime_seg	1
+question	1
+question_answer	1
+question_time	1
+reproduce_instance_progress	1
+role_permissions	1
+roles	1
+state_entry	1
+subsystem	1
+tag	1
+tag_category	1
+tenant_claim	1
+user_credentials	1
+user_roles	1
+users	1
+view	1
+view_bank_mount	1
+view_class	1
+view_tombstone	1

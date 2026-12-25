@@ -1,0 +1,22 @@
+== 开始全量迁移 ==
+已清空并重置自增 45 张业务新表（保留 Flyway 历史与新提示词槽位）
+账号/RBAC 完成：用户 3，角色 4
+子系统/菜单完成：子系统 5，菜单节点 52
+试卷迁移完成（全新自增ID+随机code，年份不作ID）：37 卷
+题目迁移完成：1015 道，提取原卷 SVG 为独立图片 49 个（无 AI 伪 SVG）
+题库迁移完成：题库总数 39（WRONG=1 全局唯一），成员关系 1015
+标签迁移完成：标签类别 4，标签 8，题签关联 48
+判卷/错题池完成：首刷档案 1015，用户题目元数据 1015（其中判错入池 415）
+视图与挂载完成：视图 38，整库挂载 1，直挂题 0，复现状态 0
+AI 域完成：提供商 1，AI 解析版本 605，任务 13，会话消息 56，未映射记录 28 条（见报告）
+运维与内容域完成：题卡模块 8（字段 15），数据模块 1（记录 1），知识库 2，每日一句分类 3 句子 228，审计 1096
+
+== 迁移后核对 ==
+题目总数：旧 1015 → 新 1015 [PASS]
+试卷总数：旧 37 → 新 37 [PASS]
+用户总数：旧 3 → 新 3 [PASS]
+首刷作答记录：旧 1015 → 新 1015 [PASS]
+试卷题库+自建题库：旧 38 → 新 38 [PASS]
+全局错题库唯一性：kind='WRONG' 数量 = 1 [PASS]
+
+FAILED: java.sql.SQLSyntaxErrorException: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near ')' at line 1

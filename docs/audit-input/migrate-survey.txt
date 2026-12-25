@@ -1,0 +1,244 @@
+q_type	COUNT(*)
+choice	757
+essay	220
+fill	38
+pool_state	pool_out	is_ok	COUNT(*)
+NULL	0	1	600
+NULL	0	0	415
+bank_id	kind	subject	paper_id	name
+pb-c-my2n6mvi113	custom		NULL	2027试卷
+pb-bp-06315fbd7d7ce708	paper	408	408-2009	2009 年 408 试卷
+pb-bp-e7f1442d3589cac8	paper	408	408-2027	2027 年 408 试卷
+pb-bp-be832ccf29f12c15	paper	408	408-custom_bank	自建题目集
+pb-bp-58b44710bd163eca	paper	408	408-2010	2010 年 408 试卷
+pb-bp-c14a26d5dd26965b	paper	408	408-2011	2011 年 408 试卷
+pb-bp-246e7668e4ec6201	paper	408	408-2012	2012 年 408 试卷
+pb-bp-303c0bca7a731e5a	paper	408	408-2013	2013 年 408 试卷
+pb-bp-f54f65110a2d6c00	paper	408	408-2014	2014 年 408 试卷
+pb-bp-9c9a9a58d86d7edf	paper	408	408-2015	2015 年 408 试卷
+pb-bp-8c68a5dcf8db32a7	paper	408	408-2016	2016 年 408 试卷
+pb-bp-0425f396b2bdbf2a	paper	408	408-2017	2017 年 408 试卷
+pb-bp-b68aa01ddf1b297c	paper	408	408-2018	2018 年 408 试卷
+pb-bp-3fecfc621123beeb	paper	408	408-2019	2019 年 408 试卷
+pb-bp-dfd6484393b9eec9	paper	408	408-2020	2020 年 408 试卷
+pb-bp-0429e34133791891	paper	408	408-2021	2021 年 408 试卷
+pb-bp-627eb7bde4752d43	paper	408	408-2022	2022 年 408 试卷
+pb-bp-f1823f280ec042be	paper	408	408-2023	2023 年 408 试卷
+pb-bp-f10e027199c43b8a	paper	408	408-2024	2024 年 408 试卷
+pb-bp-e4d6c6101a6abbef	paper	408	408-2025	2025 年 408 试卷
+pb-bp-f1f4dbfe5cdaece6	paper	408	408-2026	2026 年 408 试卷
+pb-bp-98811e44530dce99	paper	math	math-2010	2010 考研数学（二）
+pb-bp-e48b4a357e435458	paper	math	math-2011	2011 考研数学（二）
+pb-bp-778fb5a37dbadad5	paper	math	math-2012	2012 考研数学（二）
+pb-bp-ff53e7b94ae24957	paper	math	math-2013	2013 考研数学（二）
+pb-bp-cc9307085d66c62f	paper	math	math-2014	2014 考研数学（二）
+pb-bp-1a273fc9e14b3684	paper	math	math-2015	2015 考研数学（二）
+pb-bp-11418fae86256c28	paper	math	math-2016	2016 考研数学（二）
+pb-bp-d65854d752ce6984	paper	math	math-2017	2017 考研数学（二）
+pb-bp-ef6bf57003e73c6b	paper	math	math-2018	2018 考研数学（二）
+pb-bp-71dcde8368c32961	paper	math	math-2019	2019 考研数学（二）
+pb-bp-29b4f0485551d99a	paper	math	math-2020	2020 考研数学（二）
+pb-bp-dd56fe67700bc752	paper	math	math-2021	2021 考研数学（二）
+pb-bp-3ab95918e562d6ef	paper	math	math-2022	2022 考研数学（二）
+pb-bp-833897727ac2898a	paper	math	math-2023	2023 考研数学（二）
+pb-bp-126bcac0bbcc0a46	paper	math	math-2024	2024 考研数学（二）
+pb-bp-267967ce52d6d0af	paper	math	math-2025	2025 考研数学（二）
+pb-bp-682be5358631e465	paper	math	math-2026	2026 考研数学（二）
+pb-408-default	wrong	408	NULL	默认错题库
+pb-dsp-default	wrong	dsp	NULL	默认错题库
+pb-eng-default	wrong	eng	NULL	默认错题库
+pb-global-wrong	wrong		NULL	错题库
+pb-kb-default	wrong	kb	NULL	默认错题库
+pb-math-default	wrong	math	NULL	默认错题库
+view_key	kind	subject	paper_id	status
+view-408-paper-2009	mount	408	2009	published
+view-408-paper-2010	mount	408	2010	published
+view-408-paper-2011	mount	408	2011	published
+view-408-paper-2012	mount	408	2012	published
+view-408-paper-2013	mount	408	2013	published
+view-408-paper-2014	mount	408	2014	published
+view-408-paper-2015	mount	408	2015	published
+view-408-paper-2016	mount	408	2016	published
+view-408-paper-2017	mount	408	2017	published
+view-408-paper-2018	mount	408	2018	published
+view-408-paper-2019	mount	408	2019	published
+view-408-paper-2020	mount	408	2020	published
+view-408-paper-2021	mount	408	2021	published
+view-408-paper-2022	mount	408	2022	published
+view-408-paper-2023	mount	408	2023	published
+view-408-paper-2024	mount	408	2024	published
+view-408-paper-2025	mount	408	2025	published
+view-408-paper-2026	mount	408	2026	published
+view-math-paper-2010	mount	math	2010	published
+view-math-paper-2011	mount	math	2011	published
+view-math-paper-2012	mount	math	2012	published
+view-math-paper-2013	mount	math	2013	published
+view-math-paper-2014	mount	math	2014	published
+view-math-paper-2015	mount	math	2015	published
+view-math-paper-2016	mount	math	2016	published
+view-math-paper-2017	mount	math	2017	published
+view-math-paper-2018	mount	math	2018	published
+view-math-paper-2019	mount	math	2019	published
+view-math-paper-2020	mount	math	2020	published
+view-math-paper-2021	mount	math	2021	published
+view-math-paper-2022	mount	math	2022	published
+view-math-paper-2023	mount	math	2023	published
+view-math-paper-2024	mount	math	2024	published
+view-math-paper-2025	mount	math	2025	published
+view-math-paper-2026	mount	math	2026	published
+workspace-20	workspace	408		published
+key_id
+../../考研真题系统/data/ai-original-backfill.json
+../../考研真题系统/data/aiq/M-2010-填空11.json
+../../考研真题系统/data/aiq/M-2010-解答15.json
+../../考研真题系统/data/aiq/M-2010-解答19.json
+../../考研真题系统/data/aiq/M-2010-解答21.json
+../../考研真题系统/data/aiq/M-2010-解答22.json
+../../考研真题系统/data/aiq/M-2010-选择1.json
+../../考研真题系统/data/aiq/M-2010-选择4.json
+../../考研真题系统/data/aiq/M-2013-填空10.json
+../../考研真题系统/data/aiq/M-2013-填空14.json
+../../考研真题系统/data/aiq/M-2013-选择7.json
+daily-lines.json
+daily-quotes.json
+menus.json
+modules/card-modules.json
+modules/external-lecture/_backups/external-lecture-20261224-103125.json
+modules/external-lecture/data.json
+modules/external-lecture/module.json
+pool-banks.json
+profiles.json
+qtags.json
+qtime.json
+sys/tenant-claims.json
+tags.json
+u/u_gate/qtags.json
+u/u_gate/qtime.json
+u/u_gate/考研真题系统/data/unified-state.json
+u/u_mxwy9wt3/qtime.json
+u/u_mxwy9wt3/考研真题系统/data/unified-state.json
+u/u_mxzx3q0dxs/qtime.json
+u/u_mxzx3q0dxs/考研真题系统/data/unified-state.json
+view-tombstones.json
+views.json
+考研真题系统/data/agent-sessions.json
+考研真题系统/data/ai-config.json
+考研真题系统/data/ai-original-backfill.done
+考研真题系统/data/ai-prompts.json
+考研真题系统/data/ai-providers.json
+考研真题系统/data/ai-tasks.json
+考研真题系统/data/aiq/_keys-v2.done
+考研真题系统/data/aiq/2009-1.json
+考研真题系统/data/aiq/2009-10.json
+考研真题系统/data/aiq/2009-2.json
+考研真题系统/data/aiq/2009-20.json
+考研真题系统/data/aiq/2009-28.json
+考研真题系统/data/aiq/2009-3.json
+考研真题系统/data/aiq/2009-30.json
+考研真题系统/data/aiq/2009-32.json
+考研真题系统/data/aiq/2009-4.json
+考研真题系统/data/aiq/2009-47.json
+考研真题系统/data/aiq/2009-5.json
+考研真题系统/data/aiq/2009-6.json
+考研真题系统/data/aiq/2009-7.json
+考研真题系统/data/aiq/2010-1.json
+考研真题系统/data/aiq/2010-10.json
+考研真题系统/data/aiq/2010-11.json
+考研真题系统/data/aiq/2010-12.json
+考研真题系统/data/aiq/2010-13.json
+考研真题系统/data/aiq/2010-14.json
+考研真题系统/data/aiq/2010-15.json
+考研真题系统/data/aiq/2010-16.json
+考研真题系统/data/aiq/2010-17.json
+考研真题系统/data/aiq/2010-18.json
+考研真题系统/data/aiq/2010-19.json
+考研真题系统/data/aiq/2010-2.json
+考研真题系统/data/aiq/2010-20.json
+考研真题系统/data/aiq/2010-21.json
+考研真题系统/data/aiq/2010-22.json
+考研真题系统/data/aiq/2010-23.json
+考研真题系统/data/aiq/2010-24.json
+考研真题系统/data/aiq/2010-25.json
+考研真题系统/data/aiq/2010-26.json
+考研真题系统/data/aiq/2010-27.json
+考研真题系统/data/aiq/2010-28.json
+考研真题系统/data/aiq/2010-29.json
+考研真题系统/data/aiq/2010-3.json
+考研真题系统/data/aiq/2010-30.json
+考研真题系统/data/aiq/2010-31.json
+考研真题系统/data/aiq/2010-32.json
+考研真题系统/data/aiq/2010-33.json
+dk	LENGTH(body)
+../../考研真题系统/data/ai-original-backfill.j	1866340
+../../考研真题系统/data/aiq/M-2010-填空11.json	3785
+../../考研真题系统/data/aiq/M-2010-解答15.json	6104
+../../考研真题系统/data/aiq/M-2010-解答19.json	6576
+../../考研真题系统/data/aiq/M-2010-解答21.json	6547
+../../考研真题系统/data/aiq/M-2010-解答22.json	5688
+../../考研真题系统/data/aiq/M-2010-选择1.json	4937
+../../考研真题系统/data/aiq/M-2010-选择4.json	3902
+../../考研真题系统/data/aiq/M-2013-填空10.json	4240
+../../考研真题系统/data/aiq/M-2013-填空14.json	3520
+../../考研真题系统/data/aiq/M-2013-选择7.json	4181
+daily-lines.json	57407
+daily-quotes.json	21063
+menus.json	17128
+modules/card-modules.json	5269
+modules/external-lecture/_backups/extern	1041
+modules/external-lecture/data.json	1041
+modules/external-lecture/module.json	3209
+pool-banks.json	769
+profiles.json	622
+qtags.json	1642
+qtime.json	602791
+sys/tenant-claims.json	160
+tags.json	924
+u/u_gate/qtags.json	58
+u/u_gate/qtime.json	1373
+u/u_gate/考研真题系统/data/unified-state.json	92756
+u/u_mxwy9wt3/qtime.json	605011
+u/u_mxwy9wt3/考研真题系统/data/unified-state.j	5776881
+u/u_mxzx3q0dxs/qtime.json	89837
+u/u_mxzx3q0dxs/考研真题系统/data/unified-state	1991167
+view-tombstones.json	225
+views.json	59855
+考研真题系统/data/agent-sessions.json	27315
+考研真题系统/data/ai-config.json	198
+考研真题系统/data/ai-original-backfill.done	1866340
+考研真题系统/data/ai-prompts.json	27234
+考研真题系统/data/ai-providers.json	174
+考研真题系统/data/ai-tasks.json	58753
+考研真题系统/data/aiq/_keys-v2.done	2
+考研真题系统/data/aiq/2009-1.json	12653
+考研真题系统/data/aiq/2009-10.json	24789
+考研真题系统/data/aiq/2009-2.json	24999
+考研真题系统/data/aiq/2009-20.json	7793
+考研真题系统/data/aiq/2009-28.json	15573
+考研真题系统/data/aiq/2009-3.json	26519
+考研真题系统/data/aiq/2009-30.json	29463
+考研真题系统/data/aiq/2009-32.json	11026
+考研真题系统/data/aiq/2009-4.json	35956
+考研真题系统/data/aiq/2009-47.json	73142
+考研真题系统/data/aiq/2009-5.json	29637
+考研真题系统/data/aiq/2009-6.json	51869
+考研真题系统/data/aiq/2009-7.json	18841
+考研真题系统/data/aiq/2010-1.json	24837
+考研真题系统/data/aiq/2010-10.json	17786
+考研真题系统/data/aiq/2010-11.json	19713
+考研真题系统/data/aiq/2010-12.json	12201
+考研真题系统/data/aiq/2010-13.json	14187
+考研真题系统/data/aiq/2010-14.json	13418
+考研真题系统/data/aiq/2010-15.json	7991
+SUBSTRING(opts, 1, 300)
+["栈", "队列", "树", "图"]
+["起泡（冒泡）排序", "插入排序", "选择排序", "二路归并排序"]
+["指令操作码的译码结果", "指令和数据的寻址方式", "指令周期的不同阶段", "指令和数据所在的存储单元"]
+view_key	bank_ids	direct_qids
+view-408-paper-2009	["pb-bp-06315fbd7d7ce708"]	[]
+COUNT(*)
+1015
+group_id	uid	name
+pg-2fe1cd6047724932	u_mxwy9wt3	408 试卷
+pg-ad9857b7d3bf47cf	u_mxwy9wt3	数学试卷
+LEFT(password_hash, 15)
+{bcrypt}$2a$10$

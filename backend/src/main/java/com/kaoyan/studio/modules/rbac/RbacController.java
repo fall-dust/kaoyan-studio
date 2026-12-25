@@ -1,0 +1,106 @@
+package com.kaoyan.studio.modules.rbac;
+
+import com.kaoyan.studio.common.ApiResult;
+import com.kaoyan.studio.modules.audit.AuditService;
+import com.kaoyan.studio.modules.rbac.entity.SysPermission;
+import com.kaoyan.studio.modules.rbac.entity.SysRole;
+import com.kaoyan.studio.modules.rbac.entity.SysUser;
+import com.kaoyan.studio.modules.rbac.mapper.SysPermissionMapper;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
+import java.util.Map;
+
+@RestController
+public class RbacController {
+    private final RbacService rbacService;
+    private final SysPermissionMapper permMapper;
+    private final AuditService auditService;
+
+    public RbacController(RbacService rbacService, SysPermissionMapper permMapper, AuditService auditService) {
+        this.rbacService = rbacService;
+        this.permMapper = permMapper;
+        this.auditService = auditService;
+    }
+
+    @GetMapping("/api/users")
+    @PreAuthorize("hasAuthority('user:manage') or hasRole('OWNER') or hasAuthority('system:admin')")
+    public ApiResult<List<Map<String, Object>>> users() {
+        return ApiResult.ok(rbacService.listUsers());
+    }
+
+    @PostMapping("/api/users")
+    @PreAuthorize("hasAuthority('user:manage') or hasAuthority('system:admin')")
+    public ApiResult<SysUser> createUser(@RequestBody Map<String, Object> body) {
+        SysUser u = rbacService.createUser(body);
+        auditService.record("user.create", "user", u.getId(), Map.of("username", u.getUsername()));
+        return ApiResult.ok(u);
+    }
+
+    @PutMapping("/api/users/{id}")
+    @PreAuthorize("hasAuthority('user:manage') or hasAuthority('system:admin')")
+    public ApiResult<SysUser> updateUser(@PathVariable String id, @RequestBody Map<String, Object> body) {
+        SysUser u = rbacService.updateUser(id, body);
+        auditService.record("user.update", "user", id, body.keySet());
+        return ApiResult.ok(u);
+    }
+
+    @PostMapping("/api/users/{id}/reset-password")
+    @PreAuthorize("hasAuthority('user:manage') or hasAuthority('system:admin')")
+    public ApiResult<Void> resetPassword(@PathVariable String id, @RequestBody Map<String, Object> body) {
+        rbacService.resetPassword(id, String.valueOf(body.getOrDefault("password", body.getOrDefault("newPassword", ""))));
+        auditService.record("user.reset_password", "user", id, null);
+        return ApiResult.ok();
+    }
+
+    @PostMapping("/api/users/{id}/unlock")
+    @PreAuthorize("hasAuthority('user:manage') or hasAuthority('system:admin')")
+    public ApiResult<Void> unlock(@PathVariable String id) {
+        rbacService.unlockUser(id);
+        auditService.record("user.unlock", "user", id, null);
+        return ApiResult.ok();
+    }
+
+    @PostMapping("/api/users/{id}/kick")
+    @PreAuthorize("hasAuthority('user:manage') or hasAuthority('system:admin')")
+    public ApiResult<Void> kick(@PathVariable String id) {
+        rbacService.kickUser(id);
+        auditService.record("user.kick", "user", id, null);
+        return ApiResult.ok();
+    }
+
+    @GetMapping("/api/rbac")
+    public ApiResult<Map<String, Object>> rbac() {
+        return ApiResult.ok(Map.of("roles", rbacService.listRoles(), "permissions", permMapper.selectList(null)));
+    }
+
+    @GetMapping("/api/rbac/permissions")
+    public ApiResult<List<SysPermission>> permissions() {
+        return ApiResult.ok(permMapper.selectList(null));
+    }
+
+    @PostMapping("/api/rbac/roles")
+    @PreAuthorize("hasAuthority('system:admin')")
+    public ApiResult<SysRole> createRole(@RequestBody Map<String, Object> body) {
+        SysRole r = rbacService.saveRole(null, body);
+        auditService.record("role.create", "role", String.valueOf(r.getId()), body);
+        return ApiResult.ok(r);
+    }
+
+    @PutMapping("/api/rbac/roles/{id}")
+    @PreAuthorize("hasAuthority('system:admin')")
+    public ApiResult<SysRole> updateRole(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        SysRole r = rbacService.saveRole(id, body);
+        auditService.record("role.update", "role", String.valueOf(id), body);
+        return ApiResult.ok(r);
+    }
+
+    @DeleteMapping("/api/rbac/roles/{id}")
+    @PreAuthorize("hasAuthority('system:admin')")
+    public ApiResult<Void> deleteRole(@PathVariable Long id) {
+        rbacService.deleteRole(id);
+        auditService.record("role.delete", "role", String.valueOf(id), null);
+        return ApiResult.ok();
+    }
+}
