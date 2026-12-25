@@ -250,13 +250,14 @@ public class OpsController implements ApplicationRunner {
         String content = String.valueOf(body.getOrDefault("contentMd", body.getOrDefault("content_md", "")));
         String category = String.valueOf(body.getOrDefault("category", "默认分类"));
         boolean pinned = toBool(body.get("pinned"));
+        String spaceKey = String.valueOf(body.getOrDefault("space_key", body.getOrDefault("spaceKey", "default")));
         if (body.get("id") != null) {
-            jdbc.update("UPDATE studio_kb_doc SET title=?, category=?, content_md=?, pinned=?, updated_at=NOW(3) WHERE id=?",
-                    title, category, content, pinned ? 1 : 0, body.get("id"));
+            jdbc.update("UPDATE studio_kb_doc SET title=?, category=?, content_md=?, pinned=?, space_key=?, updated_at=NOW(3) WHERE id=?",
+                    title, category, content, pinned ? 1 : 0, spaceKey, body.get("id"));
             return ApiResult.ok(jdbc.queryForMap("SELECT * FROM studio_kb_doc WHERE id=?", body.get("id")));
         } else {
-            jdbc.update("INSERT INTO studio_kb_doc(space_key, uid, title, category, content_md, pinned) VALUES('default',?,?,?,?,?)",
-                    CurrentUser.uid(), title, category, content, pinned ? 1 : 0);
+            jdbc.update("INSERT INTO studio_kb_doc(space_key, uid, title, category, content_md, pinned) VALUES(?,?,?,?,?,?)",
+                    spaceKey, CurrentUser.uid(), title, category, content, pinned ? 1 : 0);
             Long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
             return ApiResult.ok(jdbc.queryForMap("SELECT * FROM studio_kb_doc WHERE id=?", id));
         }

@@ -14,10 +14,13 @@ const routes: RouteRecordRaw[] = [
       { path: 'views', name: 'views', component: () => import('@/views/ViewsManageView.vue'), meta: { title: '视图与挂载' } },
       { path: 'view/:viewKey', name: 'view-study', component: () => import('@/views/ViewStudyView.vue'), meta: { title: '视图研习' } },
       { path: 'drill', name: 'drill', component: () => import('@/views/DrillPoolView.vue'), meta: { title: '错题复现' } },
-      { path: 'pool', redirect: '/drill' },
-      { path: 'math-log', redirect: '/drill' },
-      { path: 'kpmap', name: 'kpmap', component: () => import('@/views/KpmapView.vue'), meta: { title: '题卡模块' } },
-      { path: 'my', name: 'my', component: () => import('@/views/ProfileView.vue'), meta: { title: '个人中心' } },
+      { path: 'pool', name: 'pool', component: () => import('@/views/PoolView.vue'), meta: { title: '错题池管理' } },
+      { path: 'math-log', name: 'math-log', component: () => import('@/views/JudgeLogView.vue'), meta: { title: '判分记录' } },
+      { path: 'judge-log', name: 'judge-log', component: () => import('@/views/JudgeLogView.vue'), meta: { title: '判分记录' } },
+      { path: 'kpmap', name: 'kpmap', component: () => import('@/views/KpIndexView.vue'), meta: { title: '考点索引' } },
+      { path: 'card-modules', name: 'card-modules', component: () => import('@/views/KpmapView.vue'), meta: { title: '题卡模块' } },
+      { path: 'my', name: 'my', component: () => import('@/views/MyCenterView.vue'), meta: { title: '学习中心' } },
+      { path: 'profile', name: 'profile', component: () => import('@/views/ProfileView.vue'), meta: { title: '个人资料' } },
       { path: 'knowledge', name: 'knowledge', component: () => import('@/views/KnowledgeView.vue'), meta: { title: '知识库' } },
       { path: 'ai/chat', name: 'ai-chat', component: () => import('@/views/AiChatView.vue'), meta: { title: 'AI 工作台' } },
       { path: 'ai/studio', name: 'ai-studio', component: () => import('@/views/AiStudioView.vue'), meta: { title: 'AI 工坊' } },
@@ -37,7 +40,27 @@ const router = createRouter({
   routes,
 })
 
+function legacyHashToPath(hash: string): string | null {
+  if (!hash || !hash.startsWith('#/')) return null
+  let raw = hash.slice(1)
+  let scope: string | null = null
+  if (raw.startsWith('/408/')) { scope = '408'; raw = raw.slice(4) }
+  else if (raw === '/408') { return '/papers' }
+  else if (raw.startsWith('/math/')) { scope = 'math'; raw = raw.slice(5) }
+  else if (raw === '/math') { return '/papers?scope=math' }
+  const map: Record<string, string> = {
+    '/bank-admin': '/bank-admin', '/my': '/my', '/stats': '/stats', '/drill': '/drill',
+    '/pool': '/pool', '/kpmap': '/kpmap', '/knowledge': '/knowledge', '/math-log': '/judge-log',
+  }
+  if (map[raw]) return map[raw] + (scope && raw !== '/bank-admin' && raw !== '/knowledge' ? `?scope=${scope}` : '')
+  return raw.startsWith('/') ? raw : '/' + raw
+}
+
 router.beforeEach(async (to) => {
+  if (to.path === '/' && window.location.hash && window.location.hash.startsWith('#/')) {
+    const mapped = legacyHashToPath(window.location.hash)
+    if (mapped && mapped !== '/') return mapped
+  }
   const auth = useAuthStore()
   document.title = `${String(to.meta.title || '考研书斋')} · 纸墨书斋`
   if (to.meta.public) {

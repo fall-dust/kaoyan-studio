@@ -79,6 +79,10 @@ export const studyApi = {
   attempts: (questionId: number) => apiGet<any[]>('/api/drill/attempts', { questionId }),
   logTime: (questionId: number, seconds: number) => apiPost('/api/study/time', { questionId, seconds }),
   reports: () => apiGet<any[]>('/api/reports'),
+  archive: (params: { viewKey?: string; viewId?: number }) => apiGet<any>('/api/study/archive', params),
+  judgeLog: (params?: any) => apiGet<any>('/api/study/judge-log', params),
+  kpIndex: (book: string) => apiGet<any>('/api/study/kp-index', { book }),
+  center: (scope = 'all') => apiGet<any>('/api/study/center', { scope }),
   generateReport: (data: any) => apiPost<{ url: string }>('/api/reports/generate', data),
 }
 
@@ -162,6 +166,8 @@ export const opsApi = {
   files: () => apiGet<any[]>('/api/files'),
   deleteFile: (id: number) => apiDelete(`/api/files/${id}`),
   stats: () => apiGet<any>('/api/stats/overview'),
+  statsDashboard: (scope = 'all') => apiGet<any>('/api/stats/dashboard', { scope }),
+  rescueLegacy: () => apiPost<any>('/api/ops/rescue-legacy'),
   users: () => apiGet<any[]>('/api/users'),
   createUser: (data: any) => apiPost('/api/users', data),
   updateUser: (uid: string, data: any) => apiPut(`/api/users/${uid}`, data),

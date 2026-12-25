@@ -1,23 +1,61 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { NTabs, NTabPane, NCard, NButton, NSpace, NTag, NModal, NForm, NFormItem, NInput, NInputNumber, NSelect, NSwitch, NEmpty, NTree, useMessage } from 'naive-ui'
+import { useRouter } from 'vue-router'
+import { NTabs, NTabPane, NCard, NButton, NSpace, NTag, NModal, NForm, NFormItem, NInput, NInputNumber, NSelect, NSwitch, NEmpty, NTree, NCheckbox, NColorPicker, useMessage } from 'naive-ui'
 import { sysApi, opsApi } from '@/api'
 import AppIcon from '@/components/AppIcon.vue'
 import { useDanger } from '@/composables/useDanger'
+import { useAuthStore } from '@/stores/auth'
+import { useAppStore } from '@/stores/app'
 
 const message = useMessage()
 const { plainConfirm } = useDanger()
-const activeTab = ref('sub')
+const router = useRouter()
+const auth = useAuthStore()
+const app = useAppStore()
+const isAdmin = computed(() => !!auth.isAdmin)
+const activeTab = ref(isAdmin.value ? 'sub' : 'mySpaces')
 
-// 子系统
+// 普通用户的「常用空间」勾选（只影响本人下拉切换器，与管理员平台治理分离）
+const FAV_KEY = 'studio_fav_subs'
+const favSubs = ref<number[]>(readFav())
+function readFav(): number[] {
+  try { const r = localStorage.getItem(FAV_KEY); return r ? JSON.parse(r) : [] } catch { return [] }
+}
+function toggleFav(id: number) {
+  if (favSubs.value.includes(id)) favSubs.value = favSubs.value.filter(x => x !== id)
+  else favSubs.value = [...favSubs.value, id]
+  localStorage.setItem(FAV_KEY, JSON.stringify(favSubs.value))
+  window.dispatchEvent(new CustomEvent('studio-fav-subs-changed', { detail: favSubs.value }))
+}
+function enterSpace(s: any) {
+  app.activeSubsystemId = s.id
+  localStorage.setItem('studio_active_sub', String(s.id))
+  router.push('/')
+}
+
+// 子系统（管理员治理）
 const subsystems = ref<any[]>([])
 const showSubModal = ref(false)
 const subForm = ref<any>({})
+const allSubs = ref<any[]>([])
 
-async function loadSubs() { subsystems.value = await sysApi.subsystems(true) }
+async function loadSubs() {
+  const list = isAdmin.value ? await sysApi.subsystems(true).catch(() => []) : await sysApi.subsystems(false).catch(() => [])
+  allSubs.value = list || []
+  subsystems.value = (list || []).filter((s: any) => s.enabled !== false)
+  if (isAdmin.value) await app.loadNav(true)
+}
+const adminSubs = computed(() => allSubs.value)
 
-function openNewSub() { subForm.value = { name: '', code: '', icon: 'Folder', color: '#224d48', descr: '', enabled: true, sortOrder: 10 }; showSubModal.value = true }
-function openEditSub(s: any) { subForm.value = { ...s, sortOrder: s.sortOrder || 0 }; showSubModal.value = true }
+function openNewSub() {
+  subForm.value = { name: '', code: '', shortName: '', icon: 'Folder', color: '#224d48', descr: '', visibility: 'PUBLIC', status: 'ACTIVE', sortOrder: (adminSubs.value.length + 1) * 10 }
+  showSubModal.value = true
+}
+function openEditSub(s: any) {
+  subForm.value = { ...s, shortName: s.shortName || '', color: s.color || '#224d48', visibility: s.visibility || 'PUBLIC', status: s.status || 'ACTIVE', sortOrder: s.sortOrder || 0 }
+  showSubModal.value = true
+}
 async function saveSub() {
   if (!subForm.value.name?.trim() || !subForm.value.code?.trim()) { message.warning('名称与编码不能为空'); return }
   if (subForm.value.id) await sysApi.updateSubsystem(subForm.value.id, subForm.value)
@@ -27,7 +65,7 @@ async function saveSub() {
   await loadSubs()
 }
 function deleteSub(s: any) {
-  plainConfirm('删除子系统空间？', `确定删除「${s.name}」吗？删除前请确认其子系统下菜单和挂载关系已妥善迁移，此操作不走题库回撤批次。`, async () => {
+  plainConfirm('删除子系统空间？', `确定删除「${s.name}」吗？删除会连带删除该空间下菜单配置。若只是不想让该空间继续写入数据，建议改为「归档只读」状态。`, async () => {
     await sysApi.deleteSubsystem(s.id)
     await loadSubs()
   }, '删除子系统')
@@ -59,11 +97,11 @@ const menuTreeForTable = computed(() => {
 })
 
 function openNewMenu(parent?: any) {
-  menuForm.value = { title: '', shortLabel: '', icon: 'Menu', viewKey: '', nodeType: parent ? 'MENU' : 'GROUP', subsystemId: selectedSubForMenu.value, parentId: parent?.id || null, sortOrder: (parent?.children?.length || 0) + 1, hidden: false }
+  menuForm.value = { title: '', shortLabel: '', icon: 'Menu', viewKey: '', nodeType: parent ? 'PAGE' : 'GROUP', subsystemId: selectedSubForMenu.value, parentId: parent?.id || null, sortOrder: (parent?.children?.length || 0) + 1, hidden: false }
   showMenuModal.value = true
 }
 function openEditMenu(m: any) {
-  menuForm.value = { id: m.id, title: m.title, shortLabel: m.shortLabel || '', icon: m.icon || 'Menu', viewKey: m.viewKey || '', nodeType: m.nodeType || 'MENU', subsystemId: m.subsystemId, parentId: m.parentId, sortOrder: m.sortOrder || 0, hidden: !!m.hidden }
+  menuForm.value = { id: m.id, title: m.title, shortLabel: m.shortLabel || '', icon: m.icon || 'Menu', viewKey: m.viewKey || '', nodeType: m.nodeType === 'GROUP' ? 'GROUP' : 'PAGE', subsystemId: m.subsystemId, parentId: m.parentId, sortOrder: m.sortOrder || 0, hidden: !!m.hidden }
   showMenuModal.value = true
 }
 async function saveMenu() {
@@ -141,8 +179,11 @@ async function loadAudit() {
 }
 
 onMounted(async () => {
-  await Promise.all([loadSubs(), loadUsers(), loadAudit()])
-  await loadMenus()
+  await loadSubs()
+  if (isAdmin.value) {
+    await Promise.all([loadUsers(), loadAudit()])
+    await loadMenus()
+  }
 })
 </script>
 
@@ -150,46 +191,67 @@ onMounted(async () => {
   <div class="page-wrap">
     <div class="page-head">
       <div>
-        <h1 class="page-title">系统治理与权限</h1>
-        <div class="page-subtitle">子系统容器治理 · 菜单树配置 · 用户与 RBAC 角色 · 审计追踪</div>
+        <h1 class="page-title">{{ isAdmin ? '系统治理与子系统管理' : '我的子系统空间' }}</h1>
+        <div class="page-subtitle">{{ isAdmin ? '管理员治理平台有哪些子系统与菜单挂载；普通用户在「我的常用空间」勾选自己常用的空间即可' : '勾选你想在顶栏空间切换器里看到的常用子系统，互不影响；点击「进入空间」可按空间浏览专属菜单' }}</div>
       </div>
     </div>
 
     <NCard class="paper-card" :bordered="false">
       <NTabs v-model:value="activeTab" type="line" animated>
-        <NTabPane name="sub" tab="子系统空间">
-          <NSpace style="margin-bottom:12px">
-            <NButton size="small" type="primary" @click="openNewSub">新建子系统</NButton>
-          </NSpace>
-          <div class="sub-grid">
-            <div v-for="s in subsystems" :key="s.id" class="paper-card" style="padding:14px">
-              <div style="display:flex; justify-content:space-between; align-items:center">
-                <strong>{{ s.name }}</strong>
-                <NTag size="tiny" :bordered="false" type="info">{{ s.code }}</NTag>
+        <NTabPane name="mySpaces" tab="我的常用空间">
+          <div class="my-space-grid">
+            <div v-for="s in allSubs" :key="s.id" class="paper-card msp-card">
+              <div class="msp-top" :style="{ background: s.color || 'var(--brand)' }">
+                <span class="msp-mark">{{ (s.shortName || s.name || '空').slice(0, 2) }}</span>
               </div>
-              <div class="muted-sm" style="margin:8px 0">{{ s.descr || '无描述' }}</div>
+              <div class="msp-body">
+                <div style="display:flex; justify-content:space-between; align-items:center">
+                  <strong>{{ s.name }}</strong>
+                  <NTag size="tiny" :bordered="false">{{ s.code }}</NTag>
+                </div>
+                <p class="muted-sm" style="margin:8px 0 14px; min-height:34px">{{ s.descr || '独立子系统空间' }}</p>
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px">
+                  <NCheckbox :checked="favSubs.length === 0 || favSubs.includes(s.id)" @update:checked="toggleFav(s.id)">
+                    显示在顶栏切换器
+                  </NCheckbox>
+                  <NButton size="small" type="primary" secondary @click="enterSpace(s)">进入空间 →</NButton>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p class="muted-sm" style="margin-top:12px">注：勾选状态保存在当前浏览器个人偏好中。若想恢复默认全部显示，把勾选清空再全部勾上即可。</p>
+        </NTabPane>
+
+        <NTabPane v-if="isAdmin" name="sub" tab="平台子系统治理（管理员）">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px">
+            <span class="muted-sm">双层治理规则：管理员管平台有哪些空间、主题色、生命周期（归档后只读不在切换器展示）；普通用户只管自己勾选常用空间。</span>
+            <NButton size="small" type="primary" @click="openNewSub">新建子系统</NButton>
+          </div>
+          <div class="sub-grid">
+            <div v-for="s in adminSubs" :key="s.id" class="paper-card" style="padding:14px; border-top:3px solid transparent" :style="{ borderTopColor: s.color || '#224d48' }">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:6px">
+                <strong>{{ s.name }}</strong>
+                <div>
+                  <NTag v-if="s.status === 'ARCHIVED'" size="tiny" :bordered="false" type="warning">已归档只读</NTag>
+                  <NTag size="tiny" :bordered="false" type="info">{{ s.code }}</NTag>
+                </div>
+              </div>
+              <div class="muted-sm" style="margin:6px 0">简称/印章：{{ s.shortName || '—' }} · 主题色 {{ s.color }} · 可见性 {{ s.visibility }}</div>
+              <div class="muted-sm" style="margin:0 0 10px">{{ s.descr || '无描述' }}</div>
               <NSpace size="small">
-                <NButton size="tiny" secondary @click="openEditSub(s)">编辑</NButton>
+                <NButton size="tiny" secondary @click="openEditSub(s)">编辑 / 归档</NButton>
                 <NButton size="tiny" quaternary type="error" @click="deleteSub(s)">删除</NButton>
               </NSpace>
             </div>
           </div>
         </NTabPane>
 
-        <NTabPane name="menu" tab="菜单树管理">
+        <NTabPane v-if="isAdmin" name="menu" tab="菜单树管理（管理员）">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px">
-            <NSelect v-model:value="selectedSubForMenu" style="width:240px" placeholder="选择子系统筛选菜单" clearable :options="subsystems.map(s => ({ label: s.name, value: s.id }))" />
+            <NSelect v-model:value="selectedSubForMenu" style="width:240px" placeholder="选择子系统筛选菜单" clearable :options="adminSubs.map(s => ({ label: s.name, value: s.id }))" />
             <NButton size="small" type="primary" @click="openNewMenu()">新建顶级菜单</NButton>
           </div>
 
-          <NTree
-            :data="menuTreeForTable"
-            :key="'mt-' + selectedSubForMenu"
-            block-line
-            selectable
-            :default-expand-all="true"
-            :render-label="({ option }: any) => ''"
-          />
           <div class="menu-list">
             <div v-for="m in menuTreeForTable" :key="m.id" class="menu-group-box">
               <div class="menu-row">
@@ -214,7 +276,7 @@ onMounted(async () => {
           </div>
         </NTabPane>
 
-        <NTabPane name="users" tab="用户与角色">
+        <NTabPane v-if="isAdmin" name="users" tab="用户与角色（管理员）">
           <NSpace style="margin-bottom:12px">
             <NButton size="small" type="primary" @click="openNewUser">新建用户</NButton>
           </NSpace>
@@ -242,7 +304,7 @@ onMounted(async () => {
           </div>
         </NTabPane>
 
-        <NTabPane name="audit" tab="审计日志">
+        <NTabPane v-if="isAdmin" name="audit" tab="审计日志（管理员）">
           <div style="display:flex; justify-content:space-between; margin-bottom:10px">
             <span class="muted-sm">共 {{ auditTotal }} 条审计记录（第 {{ auditPage }} 页）</span>
             <NSpace size="small">
@@ -267,7 +329,19 @@ onMounted(async () => {
       <NForm label-placement="top">
         <NFormItem label="子系统名称"><NInput v-model:value="subForm.name" /></NFormItem>
         <NFormItem label="唯一编码 code"><NInput v-model:value="subForm.code" :disabled="!!subForm.id" placeholder="如 ops / ai-lab" /></NFormItem>
-        <NFormItem label="图标"><NInput v-model:value="subForm.icon" /></NFormItem>
+        <NFormItem label="简称 / 印章字（1~2字）"><NInput v-model:value="subForm.shortName" /></NFormItem>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px">
+          <NFormItem label="主题色"><NColorPicker v-model:value="subForm.color" /></NFormItem>
+          <NFormItem label="图标"><NInput v-model:value="subForm.icon" /></NFormItem>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px">
+          <NFormItem label="生命周期状态（归档后不在切换器显示）">
+            <NSelect v-model:value="subForm.status" :options="[{label:'运行中 ACTIVE',value:'ACTIVE'},{label:'归档只读 ARCHIVED',value:'ARCHIVED'}]" />
+          </NFormItem>
+          <NFormItem label="可见范围">
+            <NSelect v-model:value="subForm.visibility" :options="[{label:'公共可见 PUBLIC',value:'PUBLIC'},{label:'仅自己可见 PRIVATE',value:'PRIVATE'}]" />
+          </NFormItem>
+        </div>
         <NFormItem label="排序号"><NInputNumber v-model:value="subForm.sortOrder" style="width:100%" /></NFormItem>
         <NFormItem label="描述"><NInput v-model:value="subForm.descr" type="textarea" rows="2" /></NFormItem>
       </NForm>
@@ -277,7 +351,7 @@ onMounted(async () => {
     <NModal v-model:show="showMenuModal" preset="card" :title="menuForm.id ? '编辑菜单节点' : '新建菜单节点'" style="width:500px" :bordered="false">
       <NForm label-placement="top">
         <NFormItem label="菜单标题"><NInput v-model:value="menuForm.title" /></NFormItem>
-        <NFormItem label="节点类型"><NSelect v-model:value="menuForm.nodeType" :options="[{label:'目录分组（GROUP）',value:'GROUP'},{label:'功能/视图项（MENU）',value:'MENU'}]" /></NFormItem>
+        <NFormItem label="节点类型"><NSelect v-model:value="menuForm.nodeType" :options="[{label:'目录分组（GROUP）',value:'GROUP'},{label:'功能/视图项（PAGE）',value:'PAGE'}]" /></NFormItem>
         <NFormItem label="viewKey（映射题库/视图/内置页）"><NInput v-model:value="menuForm.viewKey" placeholder="如 bank-admin 或 view-xxx" /></NFormItem>
         <NFormItem label="图标名称"><NInput v-model:value="menuForm.icon" /></NFormItem>
         <NFormItem label="排序号"><NInputNumber v-model:value="menuForm.sortOrder" style="width:100%" /></NFormItem>
@@ -304,7 +378,12 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.sub-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:12px; }
+.my-space-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:14px; }
+.msp-card { overflow:hidden; }
+.msp-top { padding:14px; color:#fff; display:flex; align-items:center; }
+.msp-mark { font-family:var(--font-serif); font-size:20px; font-weight:700; background:rgba(255,255,255,.2); padding:4px 10px; border-radius:8px; }
+.msp-body { padding:12px 14px; }
+.sub-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(280px, 1fr)); gap:12px; }
 .sys-table { width:100%; border-collapse:collapse; font-size:13px; }
 .sys-table th, .sys-table td { border:1px solid var(--border-soft); padding:8px 10px; text-align:left; }
 .sys-table th { background:var(--paper-bg-soft); color:var(--brand); }

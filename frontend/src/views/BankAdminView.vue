@@ -25,9 +25,8 @@ const groups = ref<BankGroup[]>([])
 const selectedBankId = ref<number | null>(null)
 const questions = ref<QuestionItem[]>([])
 
-// 左侧筛选与收纳
+// 左侧筛选与收纳（严格两级：用户自定义分类 → 题库，不设写死类型分类）
 const bankFilterKw = ref('')
-const kindFilter = ref<'ALL' | 'WRONG' | 'PAPER' | 'CUSTOM'>('ALL')
 const collapsedMap = ref<Record<number | 'ungrouped', boolean>>({})
 
 // 右侧筛选与分页
@@ -65,7 +64,6 @@ const currentBank = computed(() => banks.value.find(b => b.id === selectedBankId
 const groupSections = computed(() => {
   const kwLower = bankFilterKw.value.trim().toLowerCase()
   const matchBank = (b: Bank) => {
-    if (kindFilter.value !== 'ALL' && b.kind !== kindFilter.value) return false
     if (kwLower && !b.name.toLowerCase().includes(kwLower) && !(b.descr || '').toLowerCase().includes(kwLower)) return false
     return true
   }
@@ -75,9 +73,10 @@ const groupSections = computed(() => {
     color: g.color || '#224d48',
     group: g,
     banks: banks.value.filter(b => b.groupId === g.id && matchBank(b)),
-  })).filter(s => s.banks.length || !kwLower && kindFilter.value === 'ALL')
+    allCount: banks.value.filter(b => b.groupId === g.id).length,
+  })).filter(s => s.banks.length || !kwLower)
   const ungrouped = banks.value.filter(b => !b.groupId || !groups.value.some(g => g.id === b.groupId)).filter(matchBank)
-  list.push({ key: 'ungrouped', title: '未分组题库', color: '#7c8b88', group: null, banks: ungrouped })
+  list.push({ key: 'ungrouped', title: '未分类', color: '#7c8b88', group: null, banks: ungrouped, allCount: ungrouped.length })
   return list
 })
 
@@ -343,29 +342,32 @@ const viewOptions = computed(() => viewList.value.map(v => ({ label: `${v.name}�
     </div>
 
     <div class="bank-layout">
-      <!-- 左侧：题库分组收纳栏 -->
+      <!-- 左侧：严格两级「自定义分类 → 题库」收纳栏 -->
       <aside class="bank-sidebar paper-card">
         <div class="side-toolbar">
-          <NInput v-model:value="bankFilterKw" size="small" placeholder="搜索题库名…" clearable>
+          <NInput v-model:value="bankFilterKw" size="small" placeholder="搜索分类或题库名…" clearable>
             <template #prefix><AppIcon name="Search" :size="13" /></template>
           </NInput>
-          <div class="kind-pills">
-            <span v-for="p in [{k:'ALL',t:'全部'},{k:'WRONG',t:'错题库'},{k:'PAPER',t:'试卷库'},{k:'CUSTOM',t:'自建'}]" :key="p.k" class="kind-pill" :class="{ on: kindFilter === p.k }" @click="kindFilter = p.k as any">{{ p.t }}</span>
-          </div>
         </div>
 
         <NSpin :show="banksLoading" class="side-spin">
           <div class="side-scroll">
             <div v-for="sec in groupSections" :key="sec.key" class="group-block">
-              <div class="group-head" @click="sec.group ? toggleGroupCollapsed(sec.group) : (collapsedMap.ungrouped = !collapsedMap.ungrouped)">
+              <div class="group-head" :class="{ 'is-plain': !sec.group }" @click="sec.group ? toggleGroupCollapsed(sec.group) : (collapsedMap.ungrouped = !collapsedMap.ungrouped)">
                 <AppIcon :name="(sec.group ? (collapsedMap[sec.key] ?? !!sec.group.collapsed) : collapsedMap.ungrouped) ? 'ChevronRight' : 'ChevronDown'" :size="14" />
                 <span class="group-dot" :style="{ background: sec.color }" />
                 <span class="group-title">{{ sec.title }}</span>
-                <span class="group-cnt">{{ sec.banks.length }}</span>
-                <template v-if="sec.group">
-                  <button class="icon-mini" title="编辑分组" @click.stop="openEditGroup(sec.group)"><AppIcon name="Pencil" :size="12" /></button>
-                  <button class="icon-mini danger" title="解散分组（不删题库，可回撤）" @click.stop="deleteGroup(sec.group)"><AppIcon name="Trash2" :size="12" /></button>
-                </template>
+                <span class="group-cnt" :title="`该分类下 ${sec.allCount} 个题库`">{{ sec.allCount }}</span>
+                <NDropdown
+                  v-if="sec.group" trigger="click"
+                  :options="[
+                    { label: '重命名 / 换颜色', key: 'edit' },
+                    { label: '解散此分类（题库移入未分类，可回撤）', key: 'del' },
+                  ]"
+                  @select="(k: string) => k === 'edit' ? openEditGroup(sec.group!) : deleteGroup(sec.group!)"
+                >
+                  <button class="icon-mini group-more" title="分类操作" @click.stop><AppIcon name="MoreHorizontal" :size="13" /></button>
+                </NDropdown>
               </div>
 
               <template v-if="!(sec.group ? (collapsedMap[sec.key] ?? !!sec.group.collapsed) : collapsedMap.ungrouped)">
@@ -376,22 +378,24 @@ const viewOptions = computed(() => viewList.value.map(v => ({ label: `${v.name}�
                   :class="{ active: selectedBankId === b.id }"
                   @click="selectBank(b)"
                 >
-                  <span class="bank-color-bar" :style="{ background: b.color || 'var(--brand)' }" />
                   <div class="bank-item-main">
                     <div class="bank-item-name">{{ b.name }}</div>
-                    <div class="bank-item-meta">
-                      <span class="muted-sm">{{ b.questionCount ?? 0 }} 题</span>
-                      <span class="kind-mini" :class="b.kind.toLowerCase()">{{ b.kind === 'WRONG' ? '错题' : b.kind === 'PAPER' ? '试卷' : '自建' }}</span>
-                    </div>
                   </div>
-                  <NButton size="tiny" quaternary circle title="编辑题库" class="bank-op" @click.stop="openEditBank(b)">
-                    <template #icon><AppIcon name="Pencil" :size="12" /></template>
-                  </NButton>
-                  <NButton v-if="b.kind !== 'WRONG'" size="tiny" quaternary circle type="error" title="删除题库（可回撤）" class="bank-op" @click.stop="deleteBank(b)">
-                    <template #icon><AppIcon name="Trash2" :size="12" /></template>
-                  </NButton>
+                  <span class="bank-q-cnt">{{ b.questionCount ?? 0 }} 题</span>
+                  <NDropdown
+                    trigger="click"
+                    :options="[
+                      { label: '重命名 / 移到其它分类', key: 'edit' },
+                      ...(b.kind !== 'WRONG' ? [{ label: '删除题库（危险·可回撤）', key: 'del' }] : []),
+                    ]"
+                    @select="(k: string) => k === 'edit' ? openEditBank(b) : deleteBank(b)"
+                  >
+                    <NButton size="tiny" quaternary circle class="bank-op" title="题库操作" @click.stop>
+                      <template #icon><AppIcon name="MoreHorizontal" :size="13" /></template>
+                    </NButton>
+                  </NDropdown>
                 </div>
-                <div v-if="!sec.banks.length" class="muted-sm" style="padding:6px 10px">暂无匹配题库</div>
+                <div v-if="!sec.banks.length" class="muted-sm" style="padding:4px 32px">分类下还没有题库</div>
               </template>
             </div>
           </div>
@@ -591,7 +595,15 @@ const viewOptions = computed(() => viewList.value.map(v => ({ label: `${v.name}�
 .side-spin :deep(.n-spin-content) { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .side-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 8px; }
 .side-toolbar { padding: 12px 12px 8px; border-bottom: 1px solid var(--border-soft); }
-.kind-pills { display: flex; gap: 5px; margin-top: 8px; }
+.group-more { opacity: 0; transition: opacity .15s; margin-left: 2px; }
+.group-head:hover .group-more { opacity: 1; }
+.group-head.is-plain .group-title { color: var(--ink-muted); font-weight: 500; }
+.bank-q-cnt { font-size: 11.5px; color: var(--ink-muted); white-space: nowrap; flex-shrink: 0; }
+.bank-item { display: flex; align-items: center; gap: 6px; }
+.bank-item-main { flex: 1; min-width: 0; }
+.bank-op { opacity: 0; flex-shrink: 0; }
+.bank-item:hover .bank-op, .bank-item.active .bank-op { opacity: 1; }
+.kind-pills { display: none; }
 .kind-pill { font-size: 11.5px; padding: 2px 8px; border-radius: 6px; cursor: pointer; color: var(--ink-secondary); background: var(--paper-bg-soft); }
 .kind-pill.on { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
 .group-block { margin-bottom: 8px; }

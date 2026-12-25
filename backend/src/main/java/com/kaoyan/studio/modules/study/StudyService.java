@@ -70,7 +70,28 @@ public class StudyService {
 
         if (body.get("manualScore") != null) {
             score = clampScore(Double.parseDouble(String.valueOf(body.get("manualScore"))), maxScore);
-            note = "手动核定分数";
+            Integer hasRec = jdbc.queryForObject("SELECT COUNT(*) FROM studio_answer_record WHERE uid=? AND question_id=?", Integer.class, uid, questionId);
+            boolean okM = score >= maxScore - 0.0001;
+            if (hasRec != null && hasRec > 0) {
+                // 已有首刷档案的手动核定：仅改分数/对错标志与判卷时间，完整保留原四段讲评 note_md、作答与讲评详情
+                jdbc.update("UPDATE studio_answer_record SET got_score=?, max_score=?, is_ok=?, judged_at=NOW(3) WHERE uid=? AND question_id=?",
+                        score, maxScore, okM ? 1 : 0, uid, questionId);
+            } else {
+                jdbc.update("INSERT INTO studio_answer_record(uid, question_id, paper_id, got_score, max_score, is_ok, user_answer, user_ans_html, note_md, judged_at) VALUES(?,?,?,?,?,?,?,'',?,NOW(3))",
+                        uid, questionId, body.get("paperId") != null ? Long.valueOf(String.valueOf(body.get("paperId"))) : null,
+                        score, maxScore, okM ? 1 : 0, "", "手动核定分数：" + score + "/" + maxScore);
+            }
+            if (body.get("paperId") != null) {
+                refreshPaperScore(uid, Long.valueOf(String.valueOf(body.get("paperId"))));
+            } else {
+                Long pid = jdbc.queryForObject("SELECT paper_id FROM studio_answer_record WHERE uid=? AND question_id=?", Long.class, uid, questionId);
+                if (pid != null) refreshPaperScore(uid, pid);
+            }
+            if (!okM) upsertPool(uid, questionId, true, false);
+            Map<String, Object> mr = new LinkedHashMap<>();
+            mr.put("alreadyGraded", false); mr.put("score", score); mr.put("maxScore", maxScore);
+            mr.put("isOk", okM); mr.put("note", "手动核定改分（保留原讲评）"); mr.put("pdfReport", "");
+            return mr;
         } else if ("choice".equals(q.getQType())) {
             score = gradeChoice(userAnswer, q.getAnswerMd()) ? maxScore : 0.0;
         } else if ("fill".equals(q.getQType())) {

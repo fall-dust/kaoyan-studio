@@ -1,104 +1,268 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { NCard, NSpin, NSelect } from 'naive-ui'
-import { opsApi, questionApi, bankApi } from '@/api'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { NSpin, NButton, NRadioGroup, NRadioButton, NEmpty, NTag } from 'naive-ui'
+import * as echarts from 'echarts'
+import { opsApi, studyApi } from '@/api'
+import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
 
-const loading = ref(true)
-const overview = ref<any>({})
-const questions = ref<any[]>([])
-const banks = ref<any[]>([])
+const scope = ref<'all' | '408' | 'math'>('all')
+const loading = ref(false)
+const d = ref<any>(null)
+const detailId = ref<number | null>(null)
+const showDetail = ref(false)
 
-onMounted(async () => {
+const chartEls: Record<string, HTMLElement | null> = {}
+let charts: echarts.ECharts[] = []
+
+function setEl(key: string) {
+  return (el: any) => { chartEls[key] = el as HTMLElement | null }
+}
+
+function openQ(id: number) { detailId.value = id; showDetail.value = true }
+
+const kpis = computed(() => {
+  const k = d.value?.kpi || {}
+  return [
+    { label: '题库题目总数', val: k.totalQ ?? 0, sub: `408 题 ${k.q408 ?? 0} · 数学 ${k.qMath ?? 0}` },
+    { label: '首刷已判题数', val: k.gradedQ ?? 0, sub: `整体判对率 ${k.okRate ?? 0}%` },
+    { label: '错题库在池题数', val: k.inPool ?? 0, sub: '点击「错题闭环」查看掌握情况' },
+    { label: '累计学习时长', val: `${k.studyHours ?? 0}h`, sub: `${k.timedQ ?? 0} 道题有停留计时记录` },
+    { label: '题内个人笔记', val: k.myNotes ?? 0, sub: '已找回历史逐题笔记，可在做题详情查看' },
+    { label: '知识库文档', val: k.kbNotes ?? 0, sub: '含专题笔记、模板、核心档案与日志' },
+    { label: '加星收藏题', val: k.starred ?? 0, sub: '在学习中心「收藏」标签集中查看' },
+    { label: '题库均分得分率', val: (d.value?.bookRates || []).length ? avgBookRate() + '%' : '—', sub: '各科目模块得分率均值' },
+  ]
+})
+function avgBookRate() {
+  const br = d.value?.bookRates || []
+  if (!br.length) return 0
+  return Math.round(br.reduce((a: number, b: any) => a + Number(b.scoreRate || 0), 0) / br.length * 10) / 10
+}
+
+function renderCharts() {
+  charts.forEach(c => c.dispose())
+  charts = []
+  if (!d.value) return
+  const isDark = document.documentElement.classList.contains('dark') || document.body.classList.contains('dark')
+  const baseText = { color: isDark ? '#c7cdd3' : '#5d686b' }
+  const grid = { left: 50, right: 24, top: 42, bottom: 36, containLabel: true }
+
+  // 1. 各卷得分率柱线
+  const ps = d.value.paperScores || []
+  make('paper', {
+    tooltip: { trigger: 'axis' },
+    legend: { data: ['得分', '满分'], textStyle: baseText, top: 0 },
+    grid,
+    xAxis: { type: 'category', data: ps.map((p: any) => (p.year || p.title)), axisLabel: { rotate: 35, fontSize: 11, ...baseText } },
+    yAxis: { type: 'value', axisLabel: baseText },
+    series: [
+      { name: '得分', type: 'bar', data: ps.map((p: any) => p.earned), itemStyle: { color: '#3f7d74', borderRadius: [4, 4, 0, 0] } },
+      { name: '满分', type: 'line', data: ps.map((p: any) => p.fullScore), itemStyle: { color: '#b54534' }, lineStyle: { type: 'dashed' } },
+    ],
+  })
+  // 2. 科目模块得分率
+  const br = d.value.bookRates || []
+  make('book', {
+    tooltip: { trigger: 'axis' },
+    grid: { ...grid, left: 110 },
+    xAxis: { type: 'value', max: 100, axisLabel: { formatter: '{value}%', ...baseText } },
+    yAxis: { type: 'category', data: br.map((b: any) => b.label), axisLabel: baseText },
+    series: [
+      { name: '得分率', type: 'bar', barWidth: 22, data: br.map((b: any) => b.scoreRate), label: { show: true, position: 'right', formatter: '{c}%', color: isDark ? '#c7cdd3' : '#333' }, itemStyle: { color: '#224d48', borderRadius: [0, 6, 6, 0] } },
+    ],
+  })
+  // 3. 得分结构环图
+  const tr = d.value.typeRates || []
+  make('type', {
+    tooltip: { trigger: 'item', formatter: '{b}: 得分率 {d}%' },
+    legend: { bottom: 0, textStyle: baseText },
+    series: [{
+      type: 'pie', radius: ['45%', '70%'], center: ['50%', '45%'],
+      data: tr.map((t: any) => ({ name: t.qType === 'choice' ? '选择题' : t.qType === 'fill' ? '填空题' : '综合/解答题', value: t.scoreRate, itemStyle: { color: t.qType === 'choice' ? '#3f7d74' : t.qType === 'fill' ? '#d49a2a' : '#b54534' } })),
+      label: { formatter: '{b}\n{c}%', color: isDark ? '#ddd' : '#333' },
+    }],
+  })
+  // 4. 错题闭环漏斗
+  const f = d.value.funnel || {}
+  make('funnel', {
+    tooltip: { trigger: 'item' },
+    series: [{
+      type: 'funnel', left: '12%', width: '76%', top: 12, bottom: 12,
+      label: { show: true, position: 'inside', formatter: '{b}: {c}', fontSize: 12 },
+      data: [
+        { name: '首刷未判对', value: Number(f.firstWrong || 0), itemStyle: { color: '#b54534' } },
+        { name: '当前在错题池', value: Number(f.inPool || 0), itemStyle: { color: '#d49a2a' } },
+        { name: '已进入复现作答', value: Number(f.reviewed || 0), itemStyle: { color: '#5b8db8' } },
+        { name: '复现已判对', value: Number(f.drillOk || 0), itemStyle: { color: '#4aa381' } },
+        { name: '首刷错→复现对闭环', value: Number(f.closedLoop || 0), itemStyle: { color: '#2c7d5d' } },
+      ],
+    }],
+  })
+  // 5. 近 30 天判卷节奏
+  const dr = d.value.dailyRhythm || []
+  make('rhythm', {
+    tooltip: { trigger: 'axis' },
+    grid: { ...grid, left: 36, bottom: 40 },
+    xAxis: { type: 'category', data: dr.map((r: any) => r.date), axisLabel: { fontSize: 10, rotate: 40, ...baseText } },
+    yAxis: { type: 'value', minInterval: 1, axisLabel: baseText },
+    series: [
+      { name: '判卷数', type: 'bar', data: dr.map((r: any) => r.count), itemStyle: { color: '#3f7d74', borderRadius: [3, 3, 0, 0] } },
+      { name: '判对数', type: 'line', smooth: true, data: dr.map((r: any) => r.ok), itemStyle: { color: '#b54534' } },
+    ],
+  })
+  // 6. 失分归因
+  const lr = (d.value.lossReasons || []).filter((x: any) => x.value > 0)
+  make('loss', {
+    tooltip: { trigger: 'item' },
+    legend: { type: 'scroll', orient: 'vertical', right: 0, top: 'middle', textStyle: { fontSize: 11, ...baseText } },
+    series: [{
+      type: 'pie', radius: '64%', center: ['40%', '50%'],
+      data: lr.map((x: any, i: number) => ({ ...x, itemStyle: { color: ['#b54534', '#d49a2a', '#5b8db8', '#8a6fb0', '#4aa381', '#78909c'][i % 6] } })),
+      label: { show: false },
+    }],
+  })
+  // 7. 薄弱章节横向条
+  const wc = (d.value.weakChapters || []).slice().reverse()
+  make('weak', {
+    tooltip: { trigger: 'axis' },
+    grid: { left: 8, right: 36, top: 10, bottom: 24, containLabel: true },
+    xAxis: { type: 'value', minInterval: 1, axisLabel: baseText },
+    yAxis: { type: 'category', data: wc.map((w: any) => String(w.chapter).slice(0, 12)), axisLabel: { fontSize: 11, ...baseText } },
+    series: [{ type: 'bar', data: wc.map((w: any) => w.wrongCnt), itemStyle: { color: '#c46a58', borderRadius: [0, 4, 4, 0] }, label: { show: true, position: 'right', color: isDark ? '#ccc' : '#333' } }],
+  })
+}
+
+function make(key: string, opt: any) {
+  const el = chartEls[key]
+  if (!el) return
+  const c = echarts.init(el)
+  c.setOption(opt)
+  charts.push(c)
+}
+
+async function load() {
+  loading.value = true
   try {
-    const [ov, qs, bs] = await Promise.all([
-      opsApi.stats().catch(() => ({})),
-      questionApi.search().catch(() => []),
-      bankApi.list().catch(() => ({ banks: [] })),
-    ])
-    overview.value = ov || {}
-    questions.value = qs || []
-    banks.value = bs.banks || []
-  } finally {
-    loading.value = false
-  }
-})
-
-const byType = computed(() => {
-  const m: Record<string, number> = {}
-  for (const q of questions.value) { const k = q.qType || 'other'; m[k] = (m[k] || 0) + 1 }
-  return Object.entries(m).map(([k, v]) => ({ label: k === 'choice' ? '选择题' : k === 'fill' ? '填空题' : '主观/综合题', value: v }))
-})
-
-const chapterTop = computed(() => {
-  const m: Record<string, number> = {}
-  for (const q of questions.value) {
-    const ch = q.chapterName || '未标注章节'
-    m[ch] = (m[ch] || 0) + 1
-  }
-  return Object.entries(m).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count).slice(0, 12)
-})
-
-const maxChapter = computed(() => Math.max(1, ...chapterTop.value.map(x => x.count)))
-const studyHours = computed(() => ((overview.value.studySeconds || 0) / 3600).toFixed(1))
+    d.value = await opsApi.statsDashboard(scope.value)
+    setTimeout(renderCharts, 80)
+  } finally { loading.value = false }
+}
+function onResize() { charts.forEach(c => c.resize()) }
+watch(scope, load)
+onMounted(() => { load(); window.addEventListener('resize', onResize) })
+onUnmounted(() => { window.removeEventListener('resize', onResize); charts.forEach(c => c.dispose()) })
 </script>
 
 <template>
-  <div class="page-wrap">
+  <div class="page-wrap stats-page">
     <div class="page-head">
       <div>
-        <h1 class="page-title">统计看板</h1>
-        <div class="page-subtitle">全部数字与分布均由后端运行时 API 实时聚合供给，不打包任何冻结数据</div>
+        <h1 class="page-title">学习数据统计大盘</h1>
+        <div class="page-subtitle">全部指标来自后端实时数据库聚合（作答判分、错题闭环、逐题停留计时、失分讲评归因）</div>
       </div>
+      <NRadioGroup v-model:value="scope" size="small">
+        <NRadioButton value="all">全部科目</NRadioButton>
+        <NRadioButton value="408">只看 408</NRadioButton>
+        <NRadioButton value="math">只看数学二</NRadioButton>
+      </NRadioGroup>
     </div>
 
     <NSpin :show="loading">
-      <div class="kpis">
-        <div class="paper-card kpi" v-for="c in [
-          { label:'题目总量', val: overview.questionTotal, sub:'题库独立对象' },
-          { label:'题库总量', val: overview.bankTotal, sub:'含全局错题库与同名库' },
-          { label:'试卷份数', val: overview.paperTotal, sub:'code 随机编码标识' },
-          { label:'错题池规模', val: overview.poolTotal, sub:'in_pool 有效成员' },
-          { label:'首刷已判', val: overview.gradedTotal, sub:'首刷判卷档案' },
-          { label:'累计研习时长', val: studyHours + ' h', sub:'question_time 日志' },
-        ]" :key="c.label">
-          <div class="kpi-val">{{ c.val ?? '—' }}</div>
-          <div class="kpi-label">{{ c.label }}</div>
-          <div class="muted-sm" style="margin-top:2px">{{ c.sub }}</div>
+      <!-- KPI 网格 -->
+      <div class="st-kpis">
+        <div v-for="k in kpis" :key="k.label" class="paper-card st-kpi">
+          <div class="stk-lab">{{ k.label }}</div>
+          <div class="stk-val">{{ k.val }}</div>
+          <div class="stk-sub">{{ k.sub }}</div>
         </div>
       </div>
 
-      <div style="display:grid; grid-template-columns: 1fr 1.6fr; gap:16px; margin-top:16px">
-        <div class="paper-card" style="padding:20px">
-          <h3 style="margin:0 0 16px; font-family:var(--font-serif)">题型构成</h3>
-          <div v-for="t in byType" :key="t.label" style="margin-bottom:14px">
-            <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:4px">
-              <span>{{ t.label }}</span><strong>{{ t.value }}（{{ ((t.value / Math.max(1, questions.length)) * 100).toFixed(1) }}%）</strong>
-            </div>
-            <div class="bar-bg"><div class="bar-fill" :style="{ width: (t.value / Math.max(1, questions.length) * 100) + '%' }" /></div>
-          </div>
-          <div class="muted-sm" style="margin-top:18px">知识库文档 {{ overview.kbTotal ?? '—' }} 篇 · 题库展示分组 {{ overview.bankGroupTotal ?? '—' }} 个</div>
+      <!-- 图表面板 -->
+      <div class="st-grid">
+        <div class="paper-card st-panel span2">
+          <div class="stp-head"><h3>各套试卷得分走势</h3><span class="muted-sm">柱状为实得分，虚线为满分</span></div>
+          <div :ref="setEl('paper')" class="st-chart" />
         </div>
+        <div class="paper-card st-panel">
+          <div class="stp-head"><h3>科目模块得分率</h3><span class="muted-sm">408 四科 / 数学</span></div>
+          <div :ref="setEl('book')" class="st-chart" />
+        </div>
+        <div class="paper-card st-panel">
+          <div class="stp-head"><h3>题型得分结构</h3><span class="muted-sm">按题型得分率占比</span></div>
+          <div :ref="setEl('type')" class="st-chart" />
+        </div>
+        <div class="paper-card st-panel">
+          <div class="stp-head"><h3>错题闭环漏斗</h3><span class="muted-sm">首刷未对 → 入池 → 复现 → 答对闭环</span></div>
+          <div :ref="setEl('funnel')" class="st-chart" />
+        </div>
+        <div class="paper-card st-panel">
+          <div class="stp-head"><h3>失分归因分析</h3><span class="muted-sm">自动分析 806 条判卷讲评里的思路断点</span></div>
+          <div v-if="(d?.lossReasons || []).some((x: any) => x.value > 0)" :ref="setEl('loss')" class="st-chart" />
+          <NEmpty v-else description="暂未检测到失分讲评" style="padding:40px 0" />
+        </div>
+        <div class="paper-card st-panel span2">
+          <div class="stp-head"><h3>近 30 天作答判卷节奏</h3><span class="muted-sm">按判卷完成日期统计</span></div>
+          <div :ref="setEl('rhythm')" class="st-chart" />
+        </div>
+        <div class="paper-card st-panel span2">
+          <div class="stp-head"><h3>薄弱章节 / 来源 Top 12</h3><span class="muted-sm">按首刷失分题数聚合</span></div>
+          <div :ref="setEl('weak')" class="st-chart" style="height:340px" />
+        </div>
+      </div>
 
-        <div class="paper-card" style="padding:20px">
-          <h3 style="margin:0 0 16px; font-family:var(--font-serif)">题量最多章节 Top 12</h3>
-          <div v-for="c in chapterTop" :key="c.name" style="margin-bottom:10px">
-            <div style="display:flex; justify-content:space-between; font-size:12.5px; margin-bottom:3px">
-              <span class="muted">{{ c.name }}</span><strong>{{ c.count }} 题</strong>
+      <!-- 明细表格 -->
+      <div class="st-tables">
+        <div class="paper-card st-table-card">
+          <div class="stp-head"><h3>停留时长 Top 10 题目</h3><span class="muted-sm">点击直接看该题判卷详情</span></div>
+          <div class="tt-list">
+            <div v-for="(t, i) in d?.timeTop || []" :key="t.id" class="tt-row" @click="openQ(t.id)">
+              <span class="tt-rank">{{ i + 1 }}</span>
+              <div class="tt-body">
+                <b>{{ t.qid }}</b>
+                <span class="tt-prev">{{ String(t.preview || '').replace(/<[^>]+>|\$/g, '').slice(0, 50) }}…</span>
+              </div>
+              <NTag size="small" :bordered="false" type="warning">{{ Math.round(Number(t.seconds) / 60) }} 分钟</NTag>
             </div>
-            <div class="bar-bg"><div class="bar-fill" :style="{ width: (c.count / maxChapter * 100) + '%' }" /></div>
+          </div>
+        </div>
+        <div class="paper-card st-table-card">
+          <div class="stp-head"><h3>最近判卷动态</h3><span class="muted-sm">最新 15 条判分记录</span></div>
+          <div class="tt-list">
+            <div v-for="(r, i) in d?.recentJudge || []" :key="i" class="tt-row" @click="openQ(r.questionId)">
+              <NTag size="small" round :bordered="false" :type="r.isOk ? 'success' : 'error'">{{ r.isOk ? '对' : '错' }}</NTag>
+              <div class="tt-body"><b>{{ r.qid }}</b> <span class="tt-prev">{{ String(r.judgedAt || '').slice(5, 16).replace('T', ' ') }}</span></div>
+              <span class="tt-score">{{ r.score }} / {{ r.maxScore }}</span>
+            </div>
           </div>
         </div>
       </div>
     </NSpin>
+
+    <QuestionDetailDrawer v-model:show="showDetail" :question-id="detailId" />
   </div>
 </template>
 
 <style scoped>
-.kpis { display:grid; grid-template-columns:repeat(6, 1fr); gap:14px; }
-.kpi { padding:16px; }
-.kpi-val { font-size:26px; font-weight:700; color:var(--brand); font-variant-numeric:tabular-nums; }
-.kpi-label { font-size:13px; font-weight:600; color:var(--ink-primary); margin-top:4px; }
-.bar-bg { height:8px; border-radius:6px; background:var(--paper-bg-soft); overflow:hidden; }
-.bar-fill { height:100%; background:var(--brand); border-radius:6px; transition:width .4s ease; }
-@media (max-width: 1200px) { .kpis { grid-template-columns:repeat(3, 1fr); } }
+.st-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.st-kpi { padding: 14px 16px; }
+.stk-lab { font-size: 12px; color: var(--ink-muted); }
+.stk-val { font-size: 28px; font-weight: 700; font-family: var(--font-serif); color: var(--brand); margin: 4px 0; }
+.stk-sub { font-size: 11px; color: var(--ink-secondary); }
+.st-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+@media (max-width: 1400px) { .st-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 800px) { .st-grid { grid-template-columns: 1fr; } .st-panel.span2 { grid-column: span 1 !important; } }
+.st-panel { padding: 16px 18px; grid-column: span 2; }
+.stp-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; }
+.stp-head h3 { margin: 0; font-size: 15px; font-family: var(--font-serif); color: var(--ink-primary); }
+.st-chart { height: 280px; width: 100%; }
+.st-tables { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+@media (max-width: 900px) { .st-tables { grid-template-columns: 1fr; } }
+.st-table-card { padding: 16px 18px; }
+.tt-list { display: flex; flex-direction: column; gap: 6px; }
+.tt-row { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; background: var(--paper-bg); cursor: pointer; }
+.tt-row:hover { background: var(--paper-card-hover); }
+.tt-rank { width: 22px; font-weight: 700; color: var(--accent); font-family: var(--font-serif); text-align: center; }
+.tt-body { flex: 1; min-width: 0; font-size: 12.5px; color: var(--ink-primary); display: flex; gap: 8px; align-items: center; }
+.tt-prev { color: var(--ink-muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tt-score { font-weight: 700; font-size: 12.5px; color: var(--brand); }
 </style>

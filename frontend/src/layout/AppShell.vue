@@ -21,7 +21,15 @@ const menuOpen = ref(false)
 const searchKw = ref('')
 const viewKeySet = ref<Set<string>>(new Set())
 
-const railItems = [
+const FAV_KEY = 'studio_fav_subs'
+const favSubIds = ref<number[]>(readFavSubs())
+function readFavSubs(): number[] {
+  try { const raw = localStorage.getItem(FAV_KEY); if (raw) return JSON.parse(raw) } catch {}
+  return []
+}
+window.addEventListener('studio-fav-subs-changed', ((e: CustomEvent) => { favSubIds.value = e.detail || readFavSubs() }) as EventListener)
+
+const baseRailItems = [
   { to: '/', label: '首页', icon: 'Home' },
   { to: '/bank-admin', label: '题库', icon: 'Database' },
   { to: '/papers', label: '试卷', icon: 'BookOpen' },
@@ -33,8 +41,16 @@ const railItems = [
   { to: '/stats', label: '统计', icon: 'ChartColumn' },
 ]
 
+function subScope(sid?: number | null): string | null {
+  if (sid === 1) return '408'
+  if (sid === 4) return 'math'
+  return null
+}
+
 onMounted(async () => {
+  const savedSid = Number(localStorage.getItem('studio_active_sub') || '0')
   await app.loadNav()
+  if (savedSid && app.subsystems.some(s => s.id === savedSid)) app.activeSubsystemId = savedSid
   app.loadBanks().catch(() => {})
   app.startUndoPolling()
   try {
@@ -42,21 +58,27 @@ onMounted(async () => {
     viewKeySet.value = new Set(vs.map(v => v.viewKey))
   } catch {}
 })
+watch(() => app.activeSubsystemId, (sid) => {
+  if (sid) localStorage.setItem('studio_active_sub', String(sid))
+  else localStorage.removeItem('studio_active_sub')
+})
 watch(() => auth.user, (u) => {
   if (!u) app.stopUndoPolling()
 })
 
-function resolveMenuRoute(viewKey?: string | null) {
+function resolveMenuRoute(viewKey?: string | null, subsystemId?: number | null) {
   if (!viewKey) return null
+  const sc = subScope(subsystemId)
+  const scopePaths: Record<string, string> = {
+    drill: '/drill', pool: '/pool', 'math-log': '/judge-log', 'judge-log': '/judge-log',
+    kpmap: '/kpmap', my: '/my', stats: '/stats',
+  }
+  if (scopePaths[viewKey]) {
+    return scopePaths[viewKey] + (sc ? `?scope=${sc}` : '')
+  }
   const fixed: Record<string, string> = {
     'bank-admin': '/bank-admin',
-    drill: '/drill',
-    pool: '/drill',
-    'math-log': '/drill',
-    knowledge: '/knowledge',
-    kpmap: '/kpmap',
-    my: '/my',
-    stats: '/stats',
+    knowledge: subsystemId === 3 ? '/knowledge?space=kb' : '/knowledge',
   }
   if (fixed[viewKey]) return fixed[viewKey]
   if (viewKeySet.value.has(viewKey)) return `/view/${encodeURIComponent(viewKey)}`
@@ -64,49 +86,100 @@ function resolveMenuRoute(viewKey?: string | null) {
 }
 
 function goMenuNode(opt: TreeOption) {
+  const rawSubId = (opt as any).subsystemId ?? (opt as any).raw?.subsystemId ?? null
+  if ((opt as any).isGroupSpace) {
+    // 点击空间分组头则切换空间
+    return
+  }
   if (opt.children?.length && !opt.viewKey) return
-  const r = resolveMenuRoute(opt.viewKey as string)
+  const r = resolveMenuRoute(opt.viewKey as string, rawSubId)
   if (r) {
     router.push(r)
     menuOpen.value = false
   }
 }
 
-const subsystemOptions = computed(() => app.subsystems.map(s => ({ label: s.name, value: s.id })))
+const activeSubObj = computed(() => app.subsystems.find(s => s.id === app.activeSubsystemId) || null)
+const subsystemOptions = computed(() => {
+  const list = favSubIds.value.length ? app.subsystems.filter(s => favSubIds.value.includes(s.id)) : app.subsystems
+  return list.map(s => ({ label: s.name, value: s.id }))
+})
 
-// 根据当前激活子系统构建菜单树；同时提供常用后台功能入口
+// 图标轨：选中具体子系统空间时按该空间菜单派生；总览态显示全局基础轨
+const railItems = computed(() => {
+  const sid = app.activeSubsystemId
+  if (!sid) return baseRailItems
+  const items: { to: string; label: string; icon: string }[] = [
+    { to: '/', label: '首页', icon: 'Home' },
+    { to: '/bank-admin', label: '题库', icon: 'Database' },
+  ]
+  const leaves = (app.flatMenus || []).filter(m => m.subsystemId === sid && !m.hidden && m.viewKey)
+  const seen = new Set<string>()
+  for (const m of leaves) {
+    const r = resolveMenuRoute(m.viewKey, m.subsystemId)
+    if (!r || seen.has(r)) continue
+    seen.add(r)
+    items.push({ to: r, label: (m.shortLabel || m.title || '').slice(0, 4), icon: m.icon || 'Menu' })
+    if (items.length >= 9) break
+  }
+  return items.length > 2 ? items : baseRailItems
+})
+
+function isRailActive(to: string) {
+  const [p, qs] = to.split('?')
+  if (p === '/') return route.path === '/'
+  const pathMatch = route.path === p || route.path.startsWith(p + '/')
+  if (!pathMatch) return false
+  if (!qs) return true
+  const sp = new URLSearchParams(qs)
+  const wantScope = sp.get('scope')
+  if (wantScope) return (route.query.scope || '') === wantScope
+  return true
+}
+
+// 菜单抽屉：选中空间只显示该空间菜单；总览态按空间分组展示所有常用空间菜单（互不混淆）
 const drawerTree = computed<TreeOption[]>(() => {
   const sid = app.activeSubsystemId
-  let flat = app.flatMenus || []
-  if (sid) flat = flat.filter(m => m.subsystemId === sid || !m.subsystemId)
-  else if (app.subsystems.length) flat = flat.filter(m => m.subsystemId === app.subsystems[0].id || !m.subsystemId)
-
-  const map = new Map<number, TreeOption>()
-  const roots: TreeOption[] = []
-  for (const m of flat) {
-    if (m.hidden) continue
-    map.set(m.id, {
-      key: m.id,
-      label: m.title,
-      title: m.title,
-      icon: m.icon,
-      viewKey: m.viewKey,
-      nodeType: m.nodeType,
-      isLeaf: !(m.children?.length),
-      raw: m,
-    } as any)
-  }
-  for (const m of flat) {
-    if (m.hidden) continue
-    const node = map.get(m.id) as any
-    if (!node) continue
-    if (m.parentId && map.has(m.parentId)) {
-      const parent = map.get(m.parentId) as any
-      if (!parent.children) parent.children = []
-      parent.children.push(node)
-    } else {
-      roots.push(node)
+  const buildNodes = (flat: any[], rootsOnly: boolean): any[] => {
+    const map = new Map<number, TreeOption>()
+    const roots: TreeOption[] = []
+    for (const m of flat) {
+      if (m.hidden) continue
+      map.set(m.id, {
+        key: m.id, label: m.title, title: m.title, icon: m.icon,
+        viewKey: m.viewKey, nodeType: m.nodeType, subsystemId: m.subsystemId,
+        isLeaf: !(m.children?.length), raw: m,
+      } as any)
     }
+    for (const m of flat) {
+      if (m.hidden) continue
+      const node = map.get(m.id) as any
+      if (!node) continue
+      if (m.parentId && map.has(m.parentId)) {
+        const parent = map.get(m.parentId) as any
+        if (!parent.children) parent.children = []
+        parent.children.push(node)
+      } else {
+        roots.push(node)
+      }
+    }
+    return roots
+  }
+
+  if (sid) {
+    const flat = (app.flatMenus || []).filter(m => m.subsystemId === sid || !m.subsystemId)
+    return buildNodes(flat, true)
+  }
+  const visibleSubs = favSubIds.value.length ? app.subsystems.filter(s => favSubIds.value.includes(s.id)) : app.subsystems
+  const roots: TreeOption[] = []
+  for (const s of visibleSubs) {
+    const flat = (app.flatMenus || []).filter(m => m.subsystemId === s.id)
+    if (!flat.length) continue
+    const children = buildNodes(flat, true)
+    roots.push({
+      key: `space-${s.id}`, label: s.name, title: s.name, viewKey: null,
+      subsystemId: s.id, children, isLeaf: false, isGroupSpace: true,
+    } as any)
   }
   return roots
 })
@@ -123,7 +196,8 @@ async function doLogout() {
 }
 
 const userOptions = computed(() => [
-  { label: '个人中心', key: 'my' },
+  { label: '学习中心', key: 'my' },
+  { label: '个人资料', key: 'profile' },
   { label: '主题中心', key: 'theme' },
   { type: 'divider', key: 'd1' },
   { label: '退出登录', key: 'logout' },
@@ -131,7 +205,9 @@ const userOptions = computed(() => [
 
 function onUserSelect(key: string) {
   if (key === 'logout') doLogout()
-  else router.push(key === 'theme' ? '/theme' : '/my')
+  else if (key === 'theme') router.push('/theme')
+  else if (key === 'profile') router.push('/profile')
+  else router.push('/my')
 }
 
 function doSearch() {
@@ -155,7 +231,7 @@ function handleMainClick() {
       <div class="rail-items">
         <NTooltip v-for="item in railItems" :key="item.to" placement="right" :delay="200">
           <template #trigger>
-            <div class="rail-btn" :class="{ active: route.path === item.to || (item.to !== '/' && route.path.startsWith(item.to + '/')) }" @click="router.push(item.to)">
+            <div class="rail-btn" :class="{ active: isRailActive(item.to) }" @click="router.push(item.to)">
               <AppIcon :name="item.icon" :size="20" />
               <span class="rail-label">{{ item.label }}</span>
             </div>
@@ -204,10 +280,11 @@ function handleMainClick() {
           <n-select
             v-model:value="app.activeSubsystemId"
             :options="subsystemOptions"
-            placeholder="选择子系统空间"
+            placeholder="全部空间（总览）"
             clearable
             size="small"
             style="width: 210px"
+            @update:value="(v: any) => { app.activeSubsystemId = v ?? null }"
           />
           <span class="top-title">{{ route.meta.title || '书斋' }}</span>
         </div>
@@ -233,8 +310,11 @@ function handleMainClick() {
       <Transition name="fade">
         <div v-if="menuOpen" class="menu-pop">
           <div class="menu-pop-head">
-            <span style="font-weight:600; color:var(--ink-primary)">导航与空间菜单</span>
-            <NButton size="tiny" quaternary circle @click="menuOpen = false"><template #icon><AppIcon name="X" :size="14" /></template></NButton>
+            <span style="font-weight:600; color:var(--ink-primary)">{{ activeSubObj ? activeSubObj.name + ' · 空间菜单' : '全部空间导航（按空间分组）' }}</span>
+            <div style="display:flex; align-items:center; gap:4px">
+              <NButton v-if="activeSubObj" size="tiny" quaternary @click="app.activeSubsystemId = null">回总览</NButton>
+              <NButton size="tiny" quaternary circle @click="menuOpen = false"><template #icon><AppIcon name="X" :size="14" /></template></NButton>
+            </div>
           </div>
           <div class="menu-pop-quick">
             <div class="quick-item" @click="router.push('/bank-admin'); menuOpen = false">题库工作台</div>
