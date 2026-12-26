@@ -1,189 +1,282 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
-import { NTabs, NTabPane, NCard, NButton, NSpace, NTag, NModal, NForm, NFormItem, NInput, NInputNumber, NSelect, NSwitch, NEmpty, NTree, NCheckbox, NColorPicker, useMessage } from 'naive-ui'
-import { sysApi, opsApi } from '@/api'
-import AppIcon from '@/components/AppIcon.vue'
-import { useDanger } from '@/composables/useDanger'
-import { useAuthStore } from '@/stores/auth'
+import { NTabs, NTabPane, NCard, NButton, NSpace, NTag, NModal, NForm, NFormItem, NInput, NSelect, NSwitch, NSpin, NCheckbox, NCheckboxGroup, NAlert, useMessage } from 'naive-ui'
+import { opsApi, sysApi } from '@/api'
 import { useAppStore } from '@/stores/app'
+import { useDanger } from '@/composables/useDanger'
+import OpsLogsPanel from '@/components/OpsLogsPanel.vue'
 
 const message = useMessage()
-const { plainConfirm } = useDanger()
-const router = useRouter()
-const auth = useAuthStore()
 const app = useAppStore()
-const isAdmin = computed(() => !!auth.isAdmin)
-const activeTab = ref(isAdmin.value ? 'sub' : 'mySpaces')
+const { plainConfirm } = useDanger()
 
-// 普通用户的「常用空间」勾选（只影响本人下拉切换器，与管理员平台治理分离）
-const FAV_KEY = 'studio_fav_subs'
-const favSubs = ref<number[]>(readFav())
-function readFav(): number[] {
-  try { const r = localStorage.getItem(FAV_KEY); return r ? JSON.parse(r) : [] } catch { return [] }
-}
-function toggleFav(id: number) {
-  if (favSubs.value.includes(id)) favSubs.value = favSubs.value.filter(x => x !== id)
-  else favSubs.value = [...favSubs.value, id]
-  localStorage.setItem(FAV_KEY, JSON.stringify(favSubs.value))
-  window.dispatchEvent(new CustomEvent('studio-fav-subs-changed', { detail: favSubs.value }))
-}
-function enterSpace(s: any) {
-  app.activeSubsystemId = s.id
-  localStorage.setItem('studio_active_sub', String(s.id))
-  router.push('/')
-}
-
-// 子系统（管理员治理）
+const activeTab = ref('users')
+const loading = ref(false)
+const users = ref<any[]>([])
+const roles = ref<any[]>([])
+const permissions = ref<any[]>([])
+const menuNodes = ref<any[]>([])
 const subsystems = ref<any[]>([])
+
+async function loadUsers() { users.value = (await opsApi.users()) || [] }
+async function loadRbac() {
+  try {
+    const r: any = await opsApi.rbac()
+    roles.value = r?.roles || []
+    permissions.value = r?.permissions || []
+  } catch {}
+}
+async function loadStructure() {
+  const [subs, ms] = await Promise.all([sysApi.subsystems(true).catch(() => []), sysApi.menusFlat().catch(() => sysApi.menus())])
+  subsystems.value = subs || []
+  menuNodes.value = ms || []
+}
+
+async function loadAll() {
+  loading.value = true
+  try { await Promise.all([loadUsers(), loadRbac(), loadStructure()]) }
+  finally { loading.value = false }
+}
+onMounted(loadAll)
+
+// ================= 用户治理 =================
+const showUserModal = ref(false)
+const userForm = ref<any>({ uid: null, username: '', displayName: '', password: '', enabled: true, roleIds: [] as number[] })
+
+const roleOptions = computed(() => roles.value.map(r => ({ label: `${r.name}（${r.code}）`, value: r.id })))
+function roleNameOf(code: string) { return roles.value.find(r => r.code === code)?.name || code }
+
+function openNewUser() {
+  const learnerId = roles.value.find(r => r.code === 'LEARNER')?.id
+  userForm.value = { uid: null, username: '', displayName: '', password: '', enabled: true, roleIds: learnerId ? [learnerId] : [] }
+  showUserModal.value = true
+}
+function uidOf(u: any) { return u.id || u.uid }
+function isUserEnabled(u: any) { return u.status ? u.status === 'ACTIVE' : u.enabled !== false }
+function openEditUser(u: any) {
+  userForm.value = {
+    uid: uidOf(u), username: u.username, displayName: u.displayName || u.display_name || u.username,
+    password: '', enabled: isUserEnabled(u), roleIds: Array.isArray(u.roleIds) ? u.roleIds : [],
+  }
+  showUserModal.value = true
+}
+async function saveUser() {
+  if (!userForm.value.username?.trim()) { message.warning('请填写登录账号'); return }
+  if (!userForm.value.uid && (userForm.value.password || '').length < 6) { message.warning('新建用户密码至少 6 位'); return }
+  if (userForm.value.uid) {
+    const body: any = { displayName: userForm.value.displayName, status: userForm.value.enabled ? 'ACTIVE' : 'DISABLED', roleIds: userForm.value.roleIds }
+    if (userForm.value.password) {
+      if (userForm.value.password.length < 6) { message.warning('新密码至少 6 位'); return }
+    }
+    await opsApi.updateUser(userForm.value.uid, body)
+    if (userForm.value.password) await opsApi.resetUserPassword(userForm.value.uid, userForm.value.password)
+    message.success('用户信息与角色绑定已更新')
+  } else {
+    await opsApi.createUser({
+      username: userForm.value.username.trim(),
+      displayName: userForm.value.displayName || userForm.value.username.trim(),
+      password: userForm.value.password,
+      roleIds: userForm.value.roleIds,
+    })
+    message.success('新用户已创建并绑定角色')
+  }
+  showUserModal.value = false
+  await loadUsers()
+}
+async function toggleUserEnabled(u: any) {
+  const next = !isUserEnabled(u)
+  await opsApi.updateUser(uidOf(u), { status: next ? 'ACTIVE' : 'DISABLED' })
+  u.status = next ? 'ACTIVE' : 'DISABLED'
+  message.success(next ? `已启用账号 ${u.username}` : `已停用账号 ${u.username}`)
+}
+function resetPwd(u: any) {
+  plainConfirm('重置用户密码？', `确定将账号「${u.username}」的密码重置为系统随机生成的临时密码吗？`, async () => {
+    const tempPwd = 'Ky@' + Math.random().toString(36).slice(2, 8) + 'A1'
+    await opsApi.resetUserPassword(uidOf(u), tempPwd)
+    message.success(`临时密码已重置为：${tempPwd}（请立即转告用户）`, { duration: 12000 })
+  }, '重置密码')
+}
+function kickUser(u: any) {
+  plainConfirm('踢下线该用户？', `确定强制账号「${u.username}」的所有登录会话立即下线吗？对方后续请求将被拒绝（401），需重新登录。`, async () => {
+    await opsApi.kickUser(uidOf(u))
+    message.success(`已强制用户 ${u.username} 下线`)
+  }, '强制下线')
+}
+
+// ================= 角色与权限矩阵 =================
+const showRoleModal = ref(false)
+const roleForm = ref<any>({ id: null, code: '', name: '', descr: '', permissionCodes: [] as string[] })
+const permSaving = ref(false)
+
+const permGroups = computed(() => {
+  const groups = new Map<string, any[]>()
+  for (const p of permissions.value) {
+    const g = String(p.code || '').includes(':') ? String(p.code).split(':')[0] : '其他'
+    if (!groups.has(g)) groups.set(g, [])
+    groups.get(g)!.push(p)
+  }
+  return [...groups.entries()].map(([g, list]) => ({ group: g, list }))
+})
+
+function openRoleModal(r?: any) {
+  if (r) {
+    roleForm.value = { id: r.id, code: r.code, name: r.name, descr: r.descr || '', permissionCodes: [...(r.permissionCodes || [])] }
+  } else {
+    roleForm.value = { id: null, code: '', name: '', descr: '', permissionCodes: ['study:self'] }
+  }
+  showRoleModal.value = true
+}
+async function saveRole() {
+  if (!roleForm.value.name?.trim()) { message.warning('角色名称不能为空'); return }
+  permSaving.value = true
+  try {
+    if (roleForm.value.id) {
+      await opsApi.updateRole(roleForm.value.id, { name: roleForm.value.name.trim(), descr: roleForm.value.descr, permissionCodes: roleForm.value.permissionCodes })
+    } else {
+      if (!roleForm.value.code?.trim()) { message.warning('角色编码不能为空，如 REVIEWER'); permSaving.value = false; return }
+      await opsApi.createRole({ code: roleForm.value.code.trim().toUpperCase(), name: roleForm.value.name.trim(), descr: roleForm.value.descr, permissionCodes: roleForm.value.permissionCodes })
+    }
+    showRoleModal.value = false
+    message.success('角色与权限矩阵已保存（用户下次鉴权或刷新后生效）')
+    await loadRbac()
+  } catch (e: any) { message.error(e?.message || '角色保存失败') } finally { permSaving.value = false }
+}
+function deleteRole(r: any) {
+  if (r.builtin || r.code === 'OWNER') { message.warning('内置核心角色受保护，不建议直接删除'); return }
+  plainConfirm('删除自定义角色？', `确定删除角色「${r.name}」（${r.code}）吗？已绑定该角色的用户将失去对应权限。`, async () => {
+    await opsApi.deleteRole(r.id)
+    message.success('角色已删除')
+    await loadRbac()
+  }, '删除角色')
+}
+
+// ================= 子系统与菜单（含上移下移） =================
 const showSubModal = ref(false)
 const subForm = ref<any>({})
-const allSubs = ref<any[]>([])
-
-async function loadSubs() {
-  const list = isAdmin.value ? await sysApi.subsystems(true).catch(() => []) : await sysApi.subsystems(false).catch(() => [])
-  allSubs.value = list || []
-  subsystems.value = (list || []).filter((s: any) => s.enabled !== false)
-  if (isAdmin.value) await app.loadNav(true)
+const subSaving = ref(false)
+const subTogglingId = ref<number | null>(null)
+function isSubEnabled(s: any): boolean {
+  if (!s) return true
+  if (typeof s.enabled === 'boolean') return s.enabled
+  const st = s.status
+  return st == null || (st !== 'DISABLED' && st !== 'ARCHIVED')
 }
-const adminSubs = computed(() => allSubs.value)
-
-function openNewSub() {
-  subForm.value = { name: '', code: '', shortName: '', icon: 'Folder', color: '#224d48', descr: '', visibility: 'PUBLIC', status: 'ACTIVE', sortOrder: (adminSubs.value.length + 1) * 10 }
-  showSubModal.value = true
-}
-function openEditSub(s: any) {
-  subForm.value = { ...s, shortName: s.shortName || '', color: s.color || '#224d48', visibility: s.visibility || 'PUBLIC', status: s.status || 'ACTIVE', sortOrder: s.sortOrder || 0 }
+function openSub(s?: any) {
+  subForm.value = s
+    ? { ...s, enabled: isSubEnabled(s) }
+    : { code: '', name: '', icon: 'BookOpen', kind: 'CUSTOM', enabled: true, sortOrder: subsystems.value.length + 1 }
   showSubModal.value = true
 }
 async function saveSub() {
-  if (!subForm.value.name?.trim() || !subForm.value.code?.trim()) { message.warning('名称与编码不能为空'); return }
-  if (subForm.value.id) await sysApi.updateSubsystem(subForm.value.id, subForm.value)
-  else await sysApi.createSubsystem(subForm.value)
-  message.success('子系统已保存')
-  showSubModal.value = false
-  await loadSubs()
+  if (subSaving.value) return
+  if (!subForm.value.name?.trim()) { message.warning('子系统名称不能为空'); return }
+  const enabled = !!subForm.value.enabled
+  const payload = { ...subForm.value, enabled, status: enabled ? 'ACTIVE' : 'DISABLED' }
+  subSaving.value = true
+  try {
+    if (payload.id) await sysApi.updateSubsystem(payload.id, payload)
+    else await sysApi.createSubsystem(payload)
+    showSubModal.value = false
+    message.success(enabled ? `子系统「${payload.name}」已保存并启用` : `子系统「${payload.name}」已保存并停用`)
+    await loadStructure()
+    await app.loadNav(true)
+  } catch (e: any) {
+    message.error(e?.message || '子系统保存失败')
+  } finally {
+    subSaving.value = false
+  }
 }
-function deleteSub(s: any) {
-  plainConfirm('删除子系统空间？', `确定删除「${s.name}」吗？删除会连带删除该空间下菜单配置。若只是不想让该空间继续写入数据，建议改为「归档只读」状态。`, async () => {
-    await sysApi.deleteSubsystem(s.id)
-    await loadSubs()
-  }, '删除子系统')
+async function toggleSubEnabled(s: any, next: boolean) {
+  if (subTogglingId.value != null) return
+  subTogglingId.value = s.id
+  try {
+    await sysApi.updateSubsystem(s.id, { enabled: next, status: next ? 'ACTIVE' : 'DISABLED' })
+    s.enabled = next
+    s.status = next ? 'ACTIVE' : 'DISABLED'
+    message.success(next ? `已启用空间「${s.name}」` : `已停用空间「${s.name}」（数据与菜单保留，可随时恢复）`)
+    await loadStructure()
+    await app.loadNav(true)
+  } catch (e: any) {
+    message.error(e?.message || '切换启用状态失败')
+    await loadStructure()
+  } finally {
+    subTogglingId.value = null
+  }
 }
 
-// 菜单
-const flatMenus = ref<any[]>([])
 const showMenuModal = ref(false)
 const menuForm = ref<any>({})
-const selectedSubForMenu = ref<number | null>(null)
-
-async function loadMenus() {
-  flatMenus.value = await sysApi.menusFlat()
-  if (!selectedSubForMenu.value && subsystems.value.length) selectedSubForMenu.value = subsystems.value[0].id
-}
-
-const menuTreeForTable = computed(() => {
-  const filtered = flatMenus.value.filter(m => !selectedSubForMenu.value || m.subsystemId === selectedSubForMenu.value)
-  const map = new Map<number, any>()
-  const roots: any[] = []
-  filtered.forEach(m => map.set(m.id, { ...m, children: [] }))
-  filtered.forEach(m => {
-    const node = map.get(m.id)
-    if (m.parentId && map.has(m.parentId)) map.get(m.parentId).children.push(node)
-    else roots.push(node)
-  })
-  const clean = (ns: any[]): any[] => ns.map(n => { const c = { ...n }; if (c.children?.length) c.children = clean(c.children); else delete c.children; return c })
-  return clean(roots)
-})
-
-function openNewMenu(parent?: any) {
-  menuForm.value = { title: '', shortLabel: '', icon: 'Menu', viewKey: '', nodeType: parent ? 'PAGE' : 'GROUP', subsystemId: selectedSubForMenu.value, parentId: parent?.id || null, sortOrder: (parent?.children?.length || 0) + 1, hidden: false }
-  showMenuModal.value = true
-}
-function openEditMenu(m: any) {
-  menuForm.value = { id: m.id, title: m.title, shortLabel: m.shortLabel || '', icon: m.icon || 'Menu', viewKey: m.viewKey || '', nodeType: m.nodeType === 'GROUP' ? 'GROUP' : 'PAGE', subsystemId: m.subsystemId, parentId: m.parentId, sortOrder: m.sortOrder || 0, hidden: !!m.hidden }
+function openMenu(m?: any) {
+  menuForm.value = m ? { ...m } : { subsystemId: app.subsystems[0]?.id || 1, parentId: null, title: '', shortLabel: '', icon: 'BookOpen', viewKey: '', nodeType: 'PAGE', hidden: false, sortOrder: 0 }
   showMenuModal.value = true
 }
 async function saveMenu() {
   if (!menuForm.value.title?.trim()) { message.warning('菜单标题不能为空'); return }
-  await sysApi.createMenu({ ...menuForm.value, viewKey: menuForm.value.viewKey || null, shortLabel: menuForm.value.shortLabel || null })
-  message.success('菜单已保存')
+  const body = { ...menuForm.value, sortOrder: Number(menuForm.value.sortOrder || 0), hidden: !!menuForm.value.hidden }
+  if (body.id) await sysApi.updateMenu(body.id, body)
+  else await sysApi.createMenu(body)
   showMenuModal.value = false
-  await loadMenus()
+  message.success('菜单节点已保存')
+  await loadStructure()
+  await app.loadNav(true)
 }
 function deleteMenu(m: any) {
-  plainConfirm('删除菜单节点？', `确定删除菜单「${m.title}」及其子节点吗？`, async () => {
+  plainConfirm('删除菜单节点？', `确定删除菜单「${m.title}」吗？（危险操作：若有子菜单请先处理子节点，删除后可通过底部撤回恢复）`, async () => {
     await sysApi.deleteMenu(m.id)
-    await loadMenus()
+    message.success('菜单节点已删除')
+    await appStoreRefreshAndReload()
   }, '删除菜单')
 }
-
-// 用户与角色
-const users = ref<any[]>([])
-const rbacData = ref<any>({ roles: [], permissions: [] })
-const showUserModal = ref(false)
-const userForm = ref<any>({ username: '', password: '', displayName: '', roleIds: [] })
-const showResetPwdModal = ref(false)
-const resetPwdVal = ref('')
-const resetTargetUid = ref('')
-
-async function loadUsers() {
-  users.value = await opsApi.users().catch(() => [])
-  rbacData.value = await opsApi.rbac().catch(() => ({ roles: [], permissions: [] }))
+async function appStoreRefreshAndReload() {
+  await app.loadNav(true)
+  await loadStructure()
 }
 
-function openNewUser() {
-  userForm.value = { username: '', password: '', displayName: '', roleIds: [], status: 'ACTIVE' }
-  showUserModal.value = true
+async function moveSubsystem(idx: number, delta: number) {
+  const target = idx + delta
+  if (target < 0 || target >= subsystems.value.length) return
+  const arr = [...subsystems.value]
+  const tmp = arr[idx]; arr[idx] = arr[target]; arr[target] = tmp
+  subsystems.value = arr
+  await sysApi.reorderSubsystem(arr.map(s => s.id))
+  await loadStructure()
+  await app.loadNav(true)
+  message.success('子系统顺序已持久化保存')
 }
-function openEditUser(u: any) {
-  userForm.value = { username: u.username, displayName: u.displayName || '', status: u.status || 'ACTIVE', roleIds: u.roleIds || (u.roles || []).map((r: any) => r.id) }
-  showUserModal.value = true
-  editingUserUid.value = u.id || u.uid
-}
-const editingUserUid = ref<string | null>(null)
 
-async function saveUser() {
-  if (editingUserUid.value) {
-    await opsApi.updateUser(editingUserUid.value, { displayName: userForm.value.displayName, status: userForm.value.status, roleIds: userForm.value.roleIds })
-    message.success('用户资料与角色已更新')
-  } else {
-    if (!userForm.value.username || !userForm.value.password) { message.warning('请填写用户名和初始密码'); return }
-    await opsApi.createUser(userForm.value)
-    message.success('新用户已创建')
+function siblingMenusOf(m: any): any[] {
+  const pid = m.parentId ?? m.parent_id ?? null
+  return menuNodes.value
+    .filter(x => (x.parentId ?? x.parent_id ?? null) === pid)
+    .sort((a, b) => (Number(a.sortOrder ?? a.sort_order ?? 0) - Number(b.sortOrder ?? b.sort_order ?? 0)) || a.id - b.id)
+}
+async function moveMenu(m: any, delta: number) {
+  const sibs = siblingMenusOf(m)
+  const idx = sibs.findIndex(s => s.id === m.id)
+  const target = idx + delta
+  if (idx < 0 || target < 0 || target >= sibs.length) return
+  const ordered = [...sibs]
+  const tmp = ordered[idx]; ordered[idx] = ordered[target]; ordered[target] = tmp
+  await sysApi.reorderMenu({ subsystemId: m.subsystemId ?? m.subsystem_id, ids: ordered.map(s => s.id) })
+  await loadStructure()
+  await app.loadNav(true)
+  message.success('菜单顺序已持久化保存')
+}
+function menuSortInfo(m: any) {
+  const sibs = siblingMenusOf(m)
+  return { index: sibs.findIndex(s => s.id === m.id), count: sibs.length }
+}
+const menuTreeForTable = computed(() => {
+  const map = new Map<number, any>()
+  const roots: any[] = []
+  for (const m of menuNodes.value) map.set(m.id, { ...m, children: [] })
+  for (const m of menuNodes.value) {
+    const node = map.get(m.id)
+    const pid = m.parentId ?? m.parent_id
+    if (pid && map.has(pid)) map.get(pid).children.push(node)
+    else roots.push(node)
   }
-  showUserModal.value = false
-  editingUserUid.value = null
-  await loadUsers()
-}
-function openResetPwd(u: any) {
-  resetTargetUid.value = u.id || u.uid
-  resetPwdVal.value = ''
-  showResetPwdModal.value = true
-}
-async function doResetPwd() {
-  if (resetPwdVal.value.length < 4) { message.warning('新密码长度至少 4 位'); return }
-  await opsApi.resetUserPassword(resetTargetUid.value, resetPwdVal.value)
-  showResetPwdModal.value = false
-  message.success('密码已重置')
-}
-
-// 审计
-const auditRecords = ref<any[]>([])
-const auditTotal = ref(0)
-const auditPage = ref(1)
-async function loadAudit() {
-  const r = await opsApi.audit({ current: auditPage.value, size: 25 })
-  auditRecords.value = r?.records || []
-  auditTotal.value = r?.total || 0
-}
-
-onMounted(async () => {
-  await loadSubs()
-  if (isAdmin.value) {
-    await Promise.all([loadUsers(), loadAudit()])
-    await loadMenus()
-  }
+  return roots
 })
 </script>
 
@@ -191,204 +284,222 @@ onMounted(async () => {
   <div class="page-wrap">
     <div class="page-head">
       <div>
-        <h1 class="page-title">{{ isAdmin ? '系统治理与子系统管理' : '我的子系统空间' }}</h1>
-        <div class="page-subtitle">{{ isAdmin ? '管理员治理平台有哪些子系统与菜单挂载；普通用户在「我的常用空间」勾选自己常用的空间即可' : '勾选你想在顶栏空间切换器里看到的常用子系统，互不影响；点击「进入空间」可按空间浏览专属菜单' }}</div>
+        <h1 class="page-title">系统治理</h1>
+        <div class="page-subtitle">用户账号与踢下线 · RBAC 角色权限矩阵 · 子系统与菜单排序持久化 · 审计筛选与运行日志</div>
       </div>
+      <NSpace>
+        <NButton secondary quaternary @click="loadAll">刷新全部</NButton>
+        <NButton v-if="activeTab === 'users'" type="primary" @click="openNewUser">新建用户</NButton>
+        <NButton v-if="activeTab === 'roles'" type="primary" @click="openRoleModal()">新建角色</NButton>
+      </NSpace>
     </div>
 
-    <NCard class="paper-card" :bordered="false">
-      <NTabs v-model:value="activeTab" type="line" animated>
-        <NTabPane name="mySpaces" tab="我的常用空间">
-          <div class="my-space-grid">
-            <div v-for="s in allSubs" :key="s.id" class="paper-card msp-card">
-              <div class="msp-top" :style="{ background: s.color || 'var(--brand)' }">
-                <span class="msp-mark">{{ (s.shortName || s.name || '空').slice(0, 2) }}</span>
-              </div>
-              <div class="msp-body">
+    <NSpin :show="loading">
+      <NCard class="paper-card" :bordered="false">
+        <NTabs v-model:value="activeTab" type="line" animated>
+          <NTabPane name="users" tab="用户与角色">
+            <div style="overflow-x:auto">
+              <table class="sys-table">
+                <thead><tr><th>用户</th><th>角色</th><th>启用状态</th><th>子系统权限</th><th style="width:320px">操作</th></tr></thead>
+                <tbody>
+                  <tr v-for="u in users" :key="uidOf(u)">
+                    <td><strong>{{ u.username }}</strong><div class="muted-sm">{{ u.displayName || u.display_name }}</div></td>
+                    <td>
+                      <NSpace :size="4">
+                        <NTag v-for="rc in (u.roles || [])" :key="rc" size="tiny" :bordered="false" :type="(rc.code || rc) === 'OWNER' ? 'warning' : 'info'">{{ roleNameOf(String(rc.code || rc)) }}</NTag>
+                      </NSpace>
+                    </td>
+                    <td><NSwitch :value="isUserEnabled(u)" size="small" @update:value="toggleUserEnabled(u)" /></td>
+                    <td><NTag size="tiny" :bordered="false" type="info">{{ Array.isArray(u.allowedSubsystemIds) ? u.allowedSubsystemIds.length + ' 个子系统' : '全部' }}</NTag></td>
+                    <td>
+                      <NSpace :size="4">
+                        <NButton size="tiny" secondary @click="openEditUser(u)">编辑角色</NButton>
+                        <NButton size="tiny" @click="resetPwd(u)">重置密码</NButton>
+                        <NButton size="tiny" type="warning" secondary :disabled="u.username === 'owner'" @click="kickUser(u)">踢下线</NButton>
+                      </NSpace>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </NTabPane>
+
+          <!-- 角色权限矩阵 -->
+          <NTabPane name="roles" tab="角色权限矩阵">
+            <NAlert type="info" :bordered="false" style="margin-bottom:14px">
+              权限矩阵按角色维护权限码（permissionCodes），保存后立即清除旧绑定并按新列表写入。内置核心角色（OWNER 等）建议只读核对，新增自定义角色可用于精细岗位分工。
+            </NAlert>
+            <div style="display:grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap:14px">
+              <div v-for="r in roles" :key="r.id" class="role-card">
                 <div style="display:flex; justify-content:space-between; align-items:center">
-                  <strong>{{ s.name }}</strong>
-                  <NTag size="tiny" :bordered="false">{{ s.code }}</NTag>
+                  <div>
+                    <strong style="font-size:15px">{{ r.name }}</strong>
+                    <NTag size="tiny" :bordered="false" style="margin-left:6px">{{ r.code }}</NTag>
+                  </div>
+                  <NTag v-if="r.builtin" size="tiny" type="warning" :bordered="false">内置角色</NTag>
                 </div>
-                <p class="muted-sm" style="margin:8px 0 14px; min-height:34px">{{ s.descr || '独立子系统空间' }}</p>
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px">
-                  <NCheckbox :checked="favSubs.length === 0 || favSubs.includes(s.id)" @update:checked="toggleFav(s.id)">
-                    显示在顶栏切换器
-                  </NCheckbox>
-                  <NButton size="small" type="primary" secondary @click="enterSpace(s)">进入空间 →</NButton>
+                <div class="muted-sm" style="margin:6px 0 8px">{{ r.descr || '—' }}</div>
+                <div style="display:flex; flex-wrap:wrap; gap:5px; min-height:48px">
+                  <NTag v-for="pc in (r.permissionCodes || []).slice(0, 10)" :key="pc" size="tiny" type="info" :bordered="false">{{ pc }}</NTag>
+                  <NTag v-if="(r.permissionCodes || []).length > 10" size="tiny" :bordered="false">+{{ r.permissionCodes.length - 10 }} 项</NTag>
                 </div>
-              </div>
-            </div>
-          </div>
-          <p class="muted-sm" style="margin-top:12px">注：勾选状态保存在当前浏览器个人偏好中。若想恢复默认全部显示，把勾选清空再全部勾上即可。</p>
-        </NTabPane>
-
-        <NTabPane v-if="isAdmin" name="sub" tab="平台子系统治理（管理员）">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px">
-            <span class="muted-sm">双层治理规则：管理员管平台有哪些空间、主题色、生命周期（归档后只读不在切换器展示）；普通用户只管自己勾选常用空间。</span>
-            <NButton size="small" type="primary" @click="openNewSub">新建子系统</NButton>
-          </div>
-          <div class="sub-grid">
-            <div v-for="s in adminSubs" :key="s.id" class="paper-card" style="padding:14px; border-top:3px solid transparent" :style="{ borderTopColor: s.color || '#224d48' }">
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:6px">
-                <strong>{{ s.name }}</strong>
-                <div>
-                  <NTag v-if="s.status === 'ARCHIVED'" size="tiny" :bordered="false" type="warning">已归档只读</NTag>
-                  <NTag size="tiny" :bordered="false" type="info">{{ s.code }}</NTag>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-top:10px">
+                  <span class="muted-sm">共 {{ (r.permissionCodes || []).length }} 个权限码</span>
+                  <NSpace size="small">
+                    <NButton size="tiny" type="primary" secondary @click="openRoleModal(r)">编辑权限矩阵</NButton>
+                    <NButton size="tiny" type="error" quaternary :disabled="!!r.builtin || r.code === 'OWNER'" @click="deleteRole(r)">删除</NButton>
+                  </NSpace>
                 </div>
               </div>
-              <div class="muted-sm" style="margin:6px 0">简称/印章：{{ s.shortName || '—' }} · 主题色 {{ s.color }} · 可见性 {{ s.visibility }}</div>
-              <div class="muted-sm" style="margin:0 0 10px">{{ s.descr || '无描述' }}</div>
-              <NSpace size="small">
-                <NButton size="tiny" secondary @click="openEditSub(s)">编辑 / 归档</NButton>
-                <NButton size="tiny" quaternary type="error" @click="deleteSub(s)">删除</NButton>
-              </NSpace>
             </div>
-          </div>
-        </NTabPane>
+          </NTabPane>
 
-        <NTabPane v-if="isAdmin" name="menu" tab="菜单树管理（管理员）">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px">
-            <NSelect v-model:value="selectedSubForMenu" style="width:240px" placeholder="选择子系统筛选菜单" clearable :options="adminSubs.map(s => ({ label: s.name, value: s.id }))" />
-            <NButton size="small" type="primary" @click="openNewMenu()">新建顶级菜单</NButton>
-          </div>
-
-          <div class="menu-list">
-            <div v-for="m in menuTreeForTable" :key="m.id" class="menu-group-box">
-              <div class="menu-row">
-                <strong>{{ m.title }}</strong>
-                <NTag size="tiny" :bordered="false">{{ m.nodeType }}</NTag>
-                <span class="muted-sm">{{ m.viewKey || '目录' }}</span>
-                <div style="flex:1" />
-                <NButton size="tiny" quaternary @click="openNewMenu(m)">+ 子菜单</NButton>
-                <NButton size="tiny" quaternary @click="openEditMenu(m)">编辑</NButton>
-                <NButton size="tiny" quaternary type="error" @click="deleteMenu(m)">删除</NButton>
-              </div>
-              <div v-for="c in m.children || []" :key="c.id" class="menu-row sub-row">
-                <span>└ {{ c.title }}</span>
-                <NTag size="tiny" :bordered="false" type="info">{{ c.nodeType }}</NTag>
-                <span class="muted-sm">{{ c.viewKey || '目录' }}</span>
-                <div style="flex:1" />
-                <NButton size="tiny" quaternary @click="openEditMenu(c)">编辑</NButton>
-                <NButton size="tiny" quaternary type="error" @click="deleteMenu(c)">删除</NButton>
-              </div>
-            </div>
-            <NEmpty v-if="!menuTreeForTable.length" description="暂无菜单节点" size="small" />
-          </div>
-        </NTabPane>
-
-        <NTabPane v-if="isAdmin" name="users" tab="用户与角色（管理员）">
-          <NSpace style="margin-bottom:12px">
-            <NButton size="small" type="primary" @click="openNewUser">新建用户</NButton>
-          </NSpace>
-          <table class="sys-table">
-            <thead><tr><th>用户名</th><th>显示名</th><th>状态</th><th>角色</th><th style="width:240px">操作</th></tr></thead>
-            <tbody>
-              <tr v-for="u in users" :key="u.id || u.uid">
-                <td>{{ u.username }}</td>
-                <td>{{ u.displayName }}</td>
-                <td><NTag size="tiny" :type="u.status === 'ACTIVE' ? 'success' : 'warning'" :bordered="false">{{ u.status }}</NTag></td>
-                <td><span class="muted-sm">{{ (u.roles || []).map((r: any) => r.name || r.code || r).join(', ') || '—' }}</span></td>
-                <td>
-                  <NButton size="tiny" quaternary @click="openEditUser(u)">编辑角色/资料</NButton>
-                  <NButton size="tiny" quaternary type="warning" @click="openResetPwd(u)">重置密码</NButton>
-                  <NButton size="tiny" quaternary @click="opsApi.unlockUser(u.id || u.uid).then(() => message.success('已解锁'))">解锁</NButton>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-          <div style="margin-top:18px">
-            <strong style="font-size:13px">系统角色（{{ rbacData.roles?.length || 0 }} 个）</strong>
-            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px">
-              <NTag v-for="r in rbacData.roles || []" :key="r.id" size="small" :bordered="false">{{ r.name || r.code }}（{{ r.code }}）</NTag>
-            </div>
-          </div>
-        </NTabPane>
-
-        <NTabPane v-if="isAdmin" name="audit" tab="审计日志（管理员）">
-          <div style="display:flex; justify-content:space-between; margin-bottom:10px">
-            <span class="muted-sm">共 {{ auditTotal }} 条审计记录（第 {{ auditPage }} 页）</span>
-            <NSpace size="small">
-              <NButton size="tiny" :disabled="auditPage <= 1" @click="auditPage--; loadAudit()">上一页</NButton>
-              <NButton size="tiny" :disabled="auditRecords.length < 25" @click="auditPage++; loadAudit()">下一页</NButton>
-            </NSpace>
-          </div>
-          <div style="max-height:60vh; overflow-y:auto">
-            <div v-for="a in auditRecords" :key="a.id" style="padding:8px 10px; border-bottom:1px solid var(--border-soft); font-size:12px; display:flex; justify-content:space-between; gap:10px">
+          <!-- 子系统与菜单 -->
+          <NTabPane name="structure" tab="子系统与菜单">
+            <div style="display:grid; grid-template-columns: 1fr 1.8fr; gap:20px">
               <div>
-                <NTag size="tiny" :bordered="false" type="info">{{ a.action }}</NTag>
-                <span class="muted-sm" style="margin-left:8px">{{ a.targetType }} / {{ a.targetId }}</span>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px">
+                  <strong>子系统列表（可上移下移排序）</strong>
+                  <NButton size="tiny" type="primary" secondary @click="openSub()">新建子系统</NButton>
+                </div>
+                <div v-for="(s, idx) in subsystems" :key="s.id" class="sub-row" :style="isSubEnabled(s) ? '' : 'opacity:0.72'">
+                  <div>
+                    <NSpace :size="6" align="center">
+                      <strong>{{ s.name }}</strong>
+                      <NTag size="tiny" :type="isSubEnabled(s) ? 'success' : 'default'" :bordered="false">{{ isSubEnabled(s) ? '已启用' : '已停用' }}</NTag>
+                    </NSpace>
+                    <div class="muted-sm">{{ s.code }} · 排序 {{ s.sortOrder || s.sort_order || 0 }}</div>
+                  </div>
+                  <NSpace :size="8" align="center">
+                    <span style="display:inline-flex;align-items:center;gap:4px" :title="'启用后出现在左侧空间切换器；停用后暂时隐藏该空间（数据保留）'">
+                      <small class="muted-sm">启用</small>
+                      <NSwitch size="small" :value="isSubEnabled(s)" :loading="subTogglingId === s.id" @update:value="(v: boolean) => toggleSubEnabled(s, v)" />
+                    </span>
+                    <NButton size="tiny" quaternary :disabled="idx === 0" @click="moveSubsystem(idx, -1)">上移</NButton>
+                    <NButton size="tiny" quaternary :disabled="idx === subsystems.length - 1" @click="moveSubsystem(idx, 1)">下移</NButton>
+                    <NButton size="tiny" quaternary @click="openSub(s)">编辑</NButton>
+                  </NSpace>
+                </div>
               </div>
-              <span class="muted-sm">{{ a.createdAt || a.created_at }}</span>
+
+              <div>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px">
+                  <strong>菜单节点树（同级可上移下移）</strong>
+                  <NButton size="tiny" type="primary" secondary @click="openMenu()">新建菜单节点</NButton>
+                </div>
+                <div style="max-height:56vh; overflow-y:auto">
+                  <div v-for="root in menuTreeForTable" :key="root.id" style="padding:7px 0; border-bottom:1px solid var(--border-soft)">
+                    <div style="display:flex; justify-content:space-between; align-items:center; font-size:13px">
+                      <span><strong>{{ root.title }}</strong> <span class="muted-sm">{{ root.viewKey || root.view_key || 'GROUP' }} · sort={{ root.sortOrder ?? root.sort_order }}</span></span>
+                      <NSpace :size="4">
+                        <NButton size="tiny" quaternary :disabled="menuSortInfo(root).index <= 0" @click="moveMenu(root, -1)">上移</NButton>
+                        <NButton size="tiny" quaternary :disabled="menuSortInfo(root).index >= menuSortInfo(root).count - 1" @click="moveMenu(root, 1)">下移</NButton>
+                        <NButton size="tiny" quaternary @click="openMenu(root)">编辑</NButton>
+                        <NButton size="tiny" quaternary type="error" @click="deleteMenu(root)">删除</NButton>
+                      </NSpace>
+                    </div>
+                    <div v-for="ch in root.children || []" :key="ch.id" style="display:flex; justify-content:space-between; align-items:center; font-size:12.5px; padding-left:22px; margin-top:6px">
+                      <span class="muted">└ {{ ch.title }} <span class="muted-sm">({{ ch.viewKey || ch.view_key || '' }})</span></span>
+                      <NSpace :size="4">
+                        <NButton size="tiny" quaternary :disabled="menuSortInfo(ch).index <= 0" @click="moveMenu(ch, -1)">上移</NButton>
+                        <NButton size="tiny" quaternary :disabled="menuSortInfo(ch).index >= menuSortInfo(ch).count - 1" @click="moveMenu(ch, 1)">下移</NButton>
+                        <NButton size="tiny" quaternary @click="openMenu(ch)">编辑</NButton>
+                        <NButton size="tiny" quaternary type="error" @click="deleteMenu(ch)">删除</NButton>
+                      </NSpace>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
-          </div>
-        </NTabPane>
-      </NTabs>
-    </NCard>
+          </NTabPane>
 
-    <NModal v-model:show="showSubModal" preset="card" :title="subForm.id ? '编辑子系统' : '新建子系统'" style="width:480px" :bordered="false">
-      <NForm label-placement="top">
-        <NFormItem label="子系统名称"><NInput v-model:value="subForm.name" /></NFormItem>
-        <NFormItem label="唯一编码 code"><NInput v-model:value="subForm.code" :disabled="!!subForm.id" placeholder="如 ops / ai-lab" /></NFormItem>
-        <NFormItem label="简称 / 印章字（1~2字）"><NInput v-model:value="subForm.shortName" /></NFormItem>
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px">
-          <NFormItem label="主题色"><NColorPicker v-model:value="subForm.color" /></NFormItem>
-          <NFormItem label="图标"><NInput v-model:value="subForm.icon" /></NFormItem>
-        </div>
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px">
-          <NFormItem label="生命周期状态（归档后不在切换器显示）">
-            <NSelect v-model:value="subForm.status" :options="[{label:'运行中 ACTIVE',value:'ACTIVE'},{label:'归档只读 ARCHIVED',value:'ARCHIVED'}]" />
-          </NFormItem>
-          <NFormItem label="可见范围">
-            <NSelect v-model:value="subForm.visibility" :options="[{label:'公共可见 PUBLIC',value:'PUBLIC'},{label:'仅自己可见 PRIVATE',value:'PRIVATE'}]" />
-          </NFormItem>
-        </div>
-        <NFormItem label="排序号"><NInputNumber v-model:value="subForm.sortOrder" style="width:100%" /></NFormItem>
-        <NFormItem label="描述"><NInput v-model:value="subForm.descr" type="textarea" rows="2" /></NFormItem>
-      </NForm>
-      <template #footer><NSpace justify="end"><NButton @click="showSubModal = false">取消</NButton><NButton type="primary" @click="saveSub">保存</NButton></NSpace></template>
-    </NModal>
+          <!-- 审计与运行日志（与 /logs 独立页复用同一组件） -->
+          <NTabPane name="logs" tab="审计与运行日志">
+            <OpsLogsPanel initial-tab="audit" />
+          </NTabPane>
+        </NTabs>
+      </NCard>
+    </NSpin>
 
-    <NModal v-model:show="showMenuModal" preset="card" :title="menuForm.id ? '编辑菜单节点' : '新建菜单节点'" style="width:500px" :bordered="false">
+    <!-- 用户编辑弹窗 -->
+    <NModal v-model:show="showUserModal" preset="card" :title="userForm.uid ? '编辑用户与角色' : '新建用户'" style="width:min(500px,92vw)" :bordered="false">
       <NForm label-placement="top">
-        <NFormItem label="菜单标题"><NInput v-model:value="menuForm.title" /></NFormItem>
-        <NFormItem label="节点类型"><NSelect v-model:value="menuForm.nodeType" :options="[{label:'目录分组（GROUP）',value:'GROUP'},{label:'功能/视图项（PAGE）',value:'PAGE'}]" /></NFormItem>
-        <NFormItem label="viewKey（映射题库/视图/内置页）"><NInput v-model:value="menuForm.viewKey" placeholder="如 bank-admin 或 view-xxx" /></NFormItem>
-        <NFormItem label="图标名称"><NInput v-model:value="menuForm.icon" /></NFormItem>
-        <NFormItem label="排序号"><NInputNumber v-model:value="menuForm.sortOrder" style="width:100%" /></NFormItem>
-        <NFormItem label="是否隐藏"><NSwitch v-model:value="menuForm.hidden" /></NFormItem>
-      </NForm>
-      <template #footer><NSpace justify="end"><NButton @click="showMenuModal = false">取消</NButton><NButton type="primary" @click="saveMenu">保存</NButton></NSpace></template>
-    </NModal>
-
-    <NModal v-model:show="showUserModal" preset="card" :title="editingUserUid ? '编辑用户' : '新建用户'" style="width:460px" :bordered="false">
-      <NForm label-placement="top">
-        <NFormItem label="用户名"><NInput v-model:value="userForm.username" :disabled="!!editingUserUid" /></NFormItem>
-        <NFormItem v-if="!editingUserUid" label="初始密码"><NInput v-model:value="userForm.password" type="password" show-password-on="click" /></NFormItem>
-        <NFormItem label="显示名称"><NInput v-model:value="userForm.displayName" /></NFormItem>
-        <NFormItem label="分配角色"><NSelect v-model:value="userForm.roleIds" multiple :options="(rbacData.roles || []).map((r: any) => ({ label: r.name || r.code, value: r.id }))" /></NFormItem>
+        <NFormItem label="登录账号"><NInput v-model:value="userForm.username" :disabled="!!userForm.uid" placeholder="字母数字下划线" /></NFormItem>
+        <NFormItem label="显示昵称"><NInput v-model:value="userForm.displayName" /></NFormItem>
+        <NFormItem :label="userForm.uid ? '重置密码（留空不改，至少 6 位）' : '初始密码（至少 6 位）'"><NInput v-model:value="userForm.password" type="password" show-password-on="click" placeholder="不少于 6 位" /></NFormItem>
+        <NFormItem label="绑定角色（保存后立即写入用户角色关系表）"><NSelect v-model:value="userForm.roleIds" multiple :options="roleOptions" placeholder="选择角色，可多选" /></NFormItem>
+        <NFormItem label="账号启用"><NSwitch v-model:value="userForm.enabled" /></NFormItem>
       </NForm>
       <template #footer><NSpace justify="end"><NButton @click="showUserModal = false">取消</NButton><NButton type="primary" @click="saveUser">保存</NButton></NSpace></template>
     </NModal>
 
-    <NModal v-model:show="showResetPwdModal" preset="card" title="重置用户密码" style="width:380px" :bordered="false">
-      <NInput v-model:value="resetPwdVal" type="password" show-password-on="click" placeholder="输入新密码（至少 4 位）" />
-      <template #footer><NSpace justify="end"><NButton @click="showResetPwdModal = false">取消</NButton><NButton type="primary" @click="doResetPwd">重置密码</NButton></NSpace></template>
+    <!-- 角色权限编辑弹窗 -->
+    <NModal v-model:show="showRoleModal" preset="card" :title="roleForm.id ? `编辑角色权限矩阵 — ${roleForm.name}` : '新建角色与权限矩阵'" style="width:min(760px,94vw)" :bordered="false">
+      <NForm label-placement="top">
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px">
+          <NFormItem label="角色编码（英文大写）"><NInput v-model:value="roleForm.code" :disabled="!!roleForm.id" placeholder="如 CONTENT_EDITOR" /></NFormItem>
+          <NFormItem label="角色显示名称"><NInput v-model:value="roleForm.name" /></NFormItem>
+        </div>
+        <NFormItem label="角色说明"><NInput v-model:value="roleForm.descr" /></NFormItem>
+        <NFormItem :label="`权限勾选（已选 ${roleForm.permissionCodes.length} / ${permissions.length}）`">
+          <div style="width:100%">
+            <NSpace size="small" style="margin-bottom:8px">
+              <NButton size="tiny" secondary @click="roleForm.permissionCodes = permissions.map(p => p.code)">全选</NButton>
+              <NButton size="tiny" quaternary @click="roleForm.permissionCodes = []">清空</NButton>
+            </NSpace>
+            <NCheckboxGroup v-model:value="roleForm.permissionCodes" style="max-height:44vh; overflow-y:auto">
+              <div v-for="g in permGroups" :key="g.group" style="margin-bottom:10px; padding:8px 10px; background:var(--paper-bg-soft); border-radius:8px">
+                <div class="muted-sm" style="font-weight:600; margin-bottom:6px">{{ g.group }} 域</div>
+                <div style="display:grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap:4px">
+                  <NCheckbox v-for="p in g.list" :key="p.code" :value="p.code">
+                    <span style="font-size:12.5px">{{ p.code }}<span v-if="p.name" class="muted-sm"> · {{ p.name }}</span></span>
+                  </NCheckbox>
+                </div>
+              </div>
+            </NCheckboxGroup>
+          </div>
+        </NFormItem>
+      </NForm>
+      <template #footer><NSpace justify="end"><NButton @click="showRoleModal = false">取消</NButton><NButton type="primary" :loading="permSaving" @click="saveRole">保存角色与权限</NButton></NSpace></template>
+    </NModal>
+
+    <!-- 子系统弹窗 -->
+    <NModal v-model:show="showSubModal" preset="card" :title="subForm.id ? '编辑子系统' : '新建子系统'" style="width:420px" :bordered="false">
+      <NForm label-placement="top">
+        <NFormItem label="编码 code"><NInput v-model:value="subForm.code" :disabled="!!subForm.id" placeholder="如 math2" /></NFormItem>
+        <NFormItem label="名称"><NInput v-model:value="subForm.name" /></NFormItem>
+        <NFormItem label="图标名"><NInput v-model:value="subForm.icon" /></NFormItem>
+        <NFormItem label="是否启用">
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <NSwitch v-model:value="subForm.enabled" />
+            <span class="muted-sm">停用后该空间从左侧空间切换器与总览分组中隐藏（菜单与题库数据保留，重新启用即恢复显示）。</span>
+          </div>
+        </NFormItem>
+      </NForm>
+      <template #footer><NSpace justify="end"><NButton @click="showSubModal = false">取消</NButton><NButton type="primary" :loading="subSaving" @click="saveSub">保存</NButton></NSpace></template>
+    </NModal>
+
+    <!-- 菜单弹窗 -->
+    <NModal v-model:show="showMenuModal" preset="card" :title="menuForm.id ? '编辑菜单节点' : '新建菜单节点'" style="width:500px" :bordered="false">
+      <NForm label-placement="top">
+        <NFormItem label="所属子系统"><NSelect v-model:value="menuForm.subsystemId" :options="subsystems.map(s => ({ label: s.name, value: s.id }))" /></NFormItem>
+        <NFormItem label="菜单标题"><NInput v-model:value="menuForm.title" /></NFormItem>
+        <NFormItem label="viewKey（内置页如 card-modules / logs / bank-admin，或视图 viewKey）"><NInput v-model:value="menuForm.viewKey" placeholder="如 card-modules" /></NFormItem>
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px">
+          <NFormItem label="节点类型"><NSelect v-model:value="menuForm.nodeType" :options="[{label:'页面 PAGE',value:'PAGE'},{label:'分组 GROUP',value:'GROUP'}]" /></NFormItem>
+          <NFormItem label="排序值 sortOrder"><NInput v-model:value="menuForm.sortOrder" /></NFormItem>
+        </div>
+        <NFormItem label="在侧边栏隐藏"><NSwitch v-model:value="menuForm.hidden" /></NFormItem>
+      </NForm>
+      <template #footer><NSpace justify="end"><NButton @click="showMenuModal = false">取消</NButton><NButton type="primary" @click="saveMenu">保存菜单</NButton></NSpace></template>
     </NModal>
   </div>
 </template>
 
 <style scoped>
-.my-space-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:14px; }
-.msp-card { overflow:hidden; }
-.msp-top { padding:14px; color:#fff; display:flex; align-items:center; }
-.msp-mark { font-family:var(--font-serif); font-size:20px; font-weight:700; background:rgba(255,255,255,.2); padding:4px 10px; border-radius:8px; }
-.msp-body { padding:12px 14px; }
-.sub-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(280px, 1fr)); gap:12px; }
-.sys-table { width:100%; border-collapse:collapse; font-size:13px; }
-.sys-table th, .sys-table td { border:1px solid var(--border-soft); padding:8px 10px; text-align:left; }
-.sys-table th { background:var(--paper-bg-soft); color:var(--brand); }
-.menu-list { display:flex; flex-direction:column; gap:10px; margin-top:10px; }
-.menu-group-box { border:1px solid var(--border-soft); border-radius:8px; overflow:hidden; }
-.menu-row { display:flex; align-items:center; gap:10px; padding:8px 12px; font-size:13px; }
-.sub-row { background:var(--paper-bg-soft); border-top:1px solid var(--border-soft); font-size:12.5px; }
+.sys-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.sys-table th, .sys-table td { border-bottom: 1px solid var(--border-soft); padding: 9px 10px; text-align: left; }
+.sys-table th { background: var(--paper-bg-soft); color: var(--brand); font-weight: 600; }
+.role-card { padding: 14px 16px; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--paper-card); }
+.sub-row { display: flex; justify-content: space-between; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--border-soft); font-size: 13px; }
 </style>

@@ -8,6 +8,9 @@ import com.kaoyan.studio.modules.ai.entity.AiProvider;
 import com.kaoyan.studio.modules.ai.mapper.AiProviderMapper;
 import com.kaoyan.studio.modules.bank.entity.Question;
 import com.kaoyan.studio.modules.bank.mapper.QuestionMapper;
+import com.kaoyan.studio.modules.undo.UndoService;
+import com.fasterxml.jackson.databind.JsonNode;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -27,11 +30,13 @@ public class AiService {
     private final ObjectMapper objectMapper;
     private final Executor taskExecutor;
     private final QuestionMapper questionMapper;
+    private final UndoService undoService;
 
     public AiService(AiProviderMapper providerMapper, CryptoUtil crypto, AiEngine engine,
                      PromptService promptService, JdbcTemplate jdbc, ObjectMapper objectMapper,
                      @Autowired(required = false) Executor taskExecutor, QuestionMapper questionMapper,
-                     AiServiceProviderHolder holder) {
+                     AiServiceProviderHolder holder, UndoService undoService) {
+        this.undoService = undoService;
         this.providerMapper = providerMapper;
         this.crypto = crypto;
         this.engine = engine;
@@ -45,8 +50,23 @@ public class AiService {
 
     // ---------------- 提供商 CRUD / 切换 ----------------
 
+    private void checkProviderOwnership(AiProvider p) {
+        if (p == null) throw new BizException(404, "提供商不存在");
+        if (p.getUid() != null && !p.getUid().equals(CurrentUser.uidOrNull()) && !hasAuthority("system:admin")) {
+            throw new BizException(403, "无权修改或删除其他用户私有配置的提供商");
+        }
+    }
+
+    private boolean hasAuthority(String code) {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        return auth != null && auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals(code));
+    }
+
     public List<AiProvider> listProviders() {
-        List<AiProvider> list = providerMapper.selectList(new LambdaQueryWrapper<AiProvider>().orderByAsc(AiProvider::getSortOrder, AiProvider::getId));
+        String uid = CurrentUser.uidOrNull();
+        LambdaQueryWrapper<AiProvider> qw = new LambdaQueryWrapper<AiProvider>().orderByAsc(AiProvider::getSortOrder, AiProvider::getId);
+        if (uid != null) qw.and(w -> w.isNull(AiProvider::getUid).or().eq(AiProvider::getUid, uid));
+        List<AiProvider> list = providerMapper.selectList(qw);
         for (AiProvider p : list) p.setApiKeyMasked(crypto.mask(crypto.decrypt(p.getApiKeyCipher())));
         return list;
     }
@@ -66,7 +86,7 @@ public class AiService {
             providerMapper.insert(body);
         } else {
             AiProvider old = providerMapper.selectById(body.getId());
-            if (old == null) throw new BizException(404, "提供商不存在");
+            checkProviderOwnership(old);
             body.setApiKeyCipher((body.getApiKeyInput() != null && !body.getApiKeyInput().isBlank())
                     ? crypto.encrypt(body.getApiKeyInput().trim()) : old.getApiKeyCipher());
             body.setIsActive(old.getIsActive());
@@ -81,11 +101,12 @@ public class AiService {
     @Transactional
     public void activateProvider(long id) {
         AiProvider p = providerMapper.selectById(id);
-        if (p == null) throw new BizException(404, "提供商不存在");
+        checkProviderOwnership(p);
         if (!Boolean.TRUE.equals(p.getEnabled())) {
             p.setEnabled(true);
         }
-        jdbc.update("UPDATE studio_ai_provider SET is_active = 0");
+        if (p.getUid() == null) jdbc.update("UPDATE studio_ai_provider SET is_active = 0 WHERE uid IS NULL");
+        else jdbc.update("UPDATE studio_ai_provider SET is_active = 0 WHERE uid = ?", p.getUid());
         p.setIsActive(true);
         providerMapper.updateById(p);
     }
@@ -93,20 +114,63 @@ public class AiService {
     @Transactional
     public void toggleProvider(long id, boolean enabled) {
         AiProvider p = providerMapper.selectById(id);
-        if (p == null) throw new BizException(404, "提供商不存在");
+        checkProviderOwnership(p);
         p.setEnabled(enabled);
         if (!enabled) p.setIsActive(false);
         providerMapper.updateById(p);
     }
 
     public void deleteProvider(long id) {
-        // 支持单家删除与改名，不做只增不减限制
+        // 支持单家删除与改名，不做只增不减限制；私有提供商仅本人或管理员可删
+        AiProvider p = providerMapper.selectById(id);
+        if (p != null) checkProviderOwnership(p);
         providerMapper.deleteById(id);
     }
 
+    public Map<String, Object> testProvider(Map<String, Object> body) {
+        long start = System.currentTimeMillis();
+        Long pid = body.get("providerId") != null && !String.valueOf(body.get("providerId")).isBlank()
+                ? Long.valueOf(String.valueOf(body.get("providerId"))) : null;
+        AiProvider saved = pid != null ? providerMapper.selectById(pid) : null;
+        if (saved != null) checkProviderOwnership(saved);
+        String baseUrl = strOr(body.get("baseUrl"), saved != null ? saved.getBaseUrl() : null);
+        String model = strOr(body.get("model"), saved != null ? saved.getModel() : null);
+        String apiKey = strOr(body.get("apiKey"), body.get("apiKeyInput") != null ? String.valueOf(body.get("apiKeyInput")) : null);
+        if ((apiKey == null || apiKey.isBlank()) && saved != null) apiKey = crypto.decrypt(saved.getApiKeyCipher());
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("model", model);
+        res.put("baseUrl", baseUrl);
+        if (pid != null) res.put("providerId", pid);
+        try {
+            if (baseUrl == null || baseUrl.isBlank() || model == null || model.isBlank() || apiKey == null || apiKey.isBlank()) {
+                throw new BizException("测试参数不完整：需要 baseUrl、model 以及可用的 API Key");
+            }
+            AiEngine.ProviderConfig cfg = new AiEngine.ProviderConfig(pid, saved != null ? saved.getName() : "draft", baseUrl, apiKey.trim(), model.trim());
+            String reply = engine.callTextWithConfig(cfg, "你是模型接口连通性测试助手，仅回复“连接正常”。", "请只回复：连接正常", 32);
+            res.put("ok", true);
+            res.put("reply", reply != null ? reply.trim() : "");
+        } catch (Exception e) {
+            String msg = String.valueOf(e.getMessage());
+            if (apiKey != null && !apiKey.isBlank()) msg = msg.replace(apiKey, "***");
+            res.put("ok", false);
+            res.put("error", msg);
+        }
+        res.put("latencyMs", System.currentTimeMillis() - start);
+        return res;
+    }
+
+    private String strOr(Object v, String fallback) {
+        if (v == null) return fallback;
+        String s = String.valueOf(v).trim();
+        return s.isEmpty() ? fallback : s;
+    }
+
     public AiEngine.ProviderConfig activeProvider() {
-        List<AiProvider> list = providerMapper.selectList(new LambdaQueryWrapper<AiProvider>()
-                .eq(AiProvider::getEnabled, true).orderByDesc(AiProvider::getIsActive, AiProvider::getSortOrder).last("LIMIT 1"));
+        String uid = CurrentUser.uidOrNull();
+        LambdaQueryWrapper<AiProvider> pq = new LambdaQueryWrapper<AiProvider>().eq(AiProvider::getEnabled, true);
+        if (uid != null) pq.and(w -> w.isNull(AiProvider::getUid).or().eq(AiProvider::getUid, uid));
+        else pq.isNull(AiProvider::getUid);
+        List<AiProvider> list = providerMapper.selectList(pq.orderByDesc(AiProvider::getIsActive, AiProvider::getSortOrder).last("LIMIT 1"));
         if (list.isEmpty()) return null;
         AiProvider p = list.get(0);
         return new AiEngine.ProviderConfig(p.getId(), p.getName(), p.getBaseUrl(), crypto.decrypt(p.getApiKeyCipher()), p.getModel());
@@ -149,26 +213,105 @@ public class AiService {
 
     @Transactional
     public void applyVersionToQuestion(long questionId, long versionId) {
+        applyVersionToQuestion(questionId, versionId, null, true, true);
+    }
+
+    /**
+     * 版本回填（支持按模块勾选 indices）：非破坏合并到 modules_json，绝不修改题干 stem_md。
+     */
+    @Transactional
+    public Map<String, Object> applyVersionToQuestion(long questionId, long versionId, List<Integer> indices, boolean syncAnalysis, boolean setActive) {
         Map<String, Object> ver = versionDetail(versionId);
+        Object rowQid = ver.get("question_id");
+        if (rowQid != null && Long.parseLong(String.valueOf(rowQid)) != questionId) {
+            throw new BizException("版本不属于该题目");
+        }
         @SuppressWarnings("unchecked")
-        List<Map<String, Object>> blocks = (List<Map<String, Object>>) ver.get("blocks");
-        StringBuilder analysis = new StringBuilder();
-        Map<String, Object> modules = new LinkedHashMap<>();
-        for (Map<String, Object> b : blocks) {
-            String type = String.valueOf(b.getOrDefault("type", "markdown"));
-            String title = b.get("title") != null ? String.valueOf(b.get("title")) : "";
-            String md = String.valueOf(b.getOrDefault("md", b.getOrDefault("content", "")));
-            if ("image".equals(type) && b.get("url") != null) {
-                String img = "![]( " + b.get("url") + " )".replace(" ", "");
-                analysis.append("\n\n").append(img).append("\n\n");
-                if (!title.isBlank()) modules.put("ai_" + title, img);
-            } else {
-                analysis.append("## ").append(title.isBlank() ? "讲解" : title).append("\n\n").append(md).append("\n\n");
-                if (!title.isBlank()) modules.put("ai_" + title, md);
+        List<Map<String, Object>> allBlocks = (List<Map<String, Object>>) ver.get("blocks");
+        List<Map<String, Object>> selected = new ArrayList<>();
+        if (indices == null) selected.addAll(allBlocks);
+        else {
+            for (Integer idx : indices) {
+                if (idx != null && idx >= 0 && idx < allBlocks.size()) selected.add(allBlocks.get(idx));
             }
         }
-        jdbc.update("UPDATE studio_question SET analysis_md = ?, modules_json = ?, qrev = qrev + 1 WHERE id = ?",
-                analysis.toString(), writeJson(modules), questionId);
+        if (selected.isEmpty()) throw new BizException("请至少勾选一个要回填的模块");
+
+        List<Map<String, Object>> qRows = jdbc.queryForList("SELECT analysis_md, modules_json FROM studio_question WHERE id=?", questionId);
+        if (qRows.isEmpty()) throw new BizException(404, "题目不存在");
+        String existingModulesRaw = qRows.get(0).get("modules_json") != null ? String.valueOf(qRows.get(0).get("modules_json")) : "";
+
+        LinkedHashMap<String, Map<String, Object>> merged = new LinkedHashMap<>();
+        Set<String> originalTitles = new HashSet<>();
+        if (!existingModulesRaw.isBlank()) {
+            try {
+                JsonNode root = objectMapper.readTree(existingModulesRaw);
+                if (root.isArray()) {
+                    for (JsonNode m : root) {
+                        String t2 = m.path("title").asText("").trim();
+                        if (t2.isEmpty()) continue;
+                        originalTitles.add(t2);
+                        Map<String, Object> item = new LinkedHashMap<>();
+                        item.put("title", t2);
+                        if (m.hasNonNull("html") && !m.path("html").asText().isEmpty()) item.put("html", m.path("html").asText());
+                        String c = m.hasNonNull("content") ? m.path("content").asText() : m.path("md").asText("");
+                        item.put("content", c);
+                        merged.put(t2, item);
+                    }
+                } else if (root.isObject()) {
+                    var it = root.fields();
+                    while (it.hasNext()) {
+                        var en = it.next();
+                        String t2 = en.getKey().replaceFirst("^ai_", "");
+                        originalTitles.add(t2);
+                        Map<String, Object> item = new LinkedHashMap<>();
+                        item.put("title", t2);
+                        item.put("content", en.getValue().asText(""));
+                        merged.put(t2, item);
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+
+        StringBuilder analysis = new StringBuilder();
+        int applied = 0;
+        for (Map<String, Object> b : selected) {
+            String type = String.valueOf(b.getOrDefault("type", "markdown"));
+            String title = b.get("title") != null ? String.valueOf(b.get("title")) : "解析";
+            if (title.isBlank()) title = "解析";
+            String md;
+            if ("image".equals(type) && b.get("url") != null) md = "![](" + b.get("url") + ")";
+            else md = String.valueOf(b.getOrDefault("content", b.getOrDefault("md", b.getOrDefault("html", ""))));
+            if (md.equals("null") || md.isBlank()) continue;
+            String key = originalTitles.contains(title) ? title + "·AI" : title;
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("title", key);
+            item.put("content", md);
+            merged.put(key, item);
+            analysis.append("## ").append(key).append("\n\n").append(md).append("\n\n");
+            applied++;
+        }
+        List<Map<String, Object>> moduleList = new ArrayList<>(merged.values());
+        boolean writeAnalysis = syncAnalysis || (qRows.get(0).get("analysis_md") == null || String.valueOf(qRows.get(0).get("analysis_md")).isBlank());
+        String newAnalysis = writeAnalysis ? analysis.toString() : String.valueOf(qRows.get(0).get("analysis_md") == null ? "" : qRows.get(0).get("analysis_md"));
+        jdbc.update("UPDATE studio_question SET analysis_md=?, modules_json=CAST(? AS JSON), qrev=qrev+1 WHERE id=?",
+                newAnalysis, writeJson(moduleList), questionId);
+        if (setActive) activateVersion(questionId, versionId);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("appliedModules", applied);
+        out.put("totalModulesAfter", moduleList.size());
+        out.put("analysisUpdated", writeAnalysis);
+        out.put("versionId", versionId);
+        return out;
+    }
+
+    @Transactional
+    public Map<String, Object> deleteVersion(long versionId) {
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT id, question_id, label FROM studio_ai_answer_version WHERE id=?", versionId);
+        if (rows.isEmpty()) throw new BizException(404, "版本不存在");
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("versionId", versionId);
+        return undoService.executeDirect("AI_VERSION_DELETE", payload);
     }
 
     // ---------------- 固定 DAG 分步生成任务（每步一次模型调用，可单步重试） ----------------
@@ -192,11 +335,49 @@ public class AiService {
         return taskDetail(tid);
     }
 
+    private final java.util.Set<Long> runningTasks = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private boolean hasAuth(String authority) {
+        var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        return auth != null && auth.getAuthorities().stream().anyMatch(a -> authority.equals(a.getAuthority()));
+    }
+
+    private Map<String, Object> checkTaskAccess(long taskId) {
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM studio_ai_task WHERE id=?", taskId);
+        if (rows.isEmpty()) throw new BizException(404, "任务不存在");
+        Map<String, Object> t = rows.get(0);
+        String uid = CurrentUser.uidOrNull();
+        if (!hasAuth("system:admin") && (t.get("uid") == null || !String.valueOf(t.get("uid")).equals(uid))) {
+            throw new BizException(403, "无权操作其他用户的 AI 任务");
+        }
+        return t;
+    }
+
+    public Map<String, Object> cancelTask(long taskId) {
+        checkTaskAccess(taskId);
+        jdbc.update("UPDATE studio_ai_task SET state='CANCELLED', finished_at=NOW(3) WHERE id=? AND state IN ('RUNNING','PENDING')", taskId);
+        jdbc.update("UPDATE studio_ai_task_step SET state='CANCELLED' WHERE task_id=? AND state IN ('PENDING','RUNNING')", taskId);
+        return taskDetail(taskId);
+    }
+
+    public void deleteTask(long taskId) {
+        checkTaskAccess(taskId);
+        jdbc.update("UPDATE studio_ai_task SET state='CANCELLED' WHERE id=? AND state IN ('RUNNING','PENDING')", taskId);
+        jdbc.update("DELETE FROM studio_ai_task_step WHERE task_id=?", taskId);
+        jdbc.update("DELETE FROM studio_ai_task WHERE id=?", taskId);
+    }
+
     public void runTaskAsync(long taskId) {
-        taskExecutor.execute(() -> runPendingSteps(taskId, false));
+        if (!runningTasks.add(taskId)) return;
+        taskExecutor.execute(() -> {
+            try { runPendingSteps(taskId, false); }
+            finally { runningTasks.remove(taskId); }
+        });
     }
 
     public void retryStep(long taskId, String stepKey) {
+        checkTaskAccess(taskId);
+        if (runningTasks.contains(taskId)) throw new BizException(409, "任务正在执行中，请等待完成或先取消任务");
         jdbc.update("UPDATE studio_ai_task_step SET state='PENDING' WHERE task_id=? AND step_key=?", taskId, stepKey);
         jdbc.update("UPDATE studio_ai_task SET state='RUNNING' WHERE id=?", taskId);
         runTaskAsync(taskId);
@@ -206,6 +387,7 @@ public class AiService {
         List<Map<String, Object>> taskRows = jdbc.queryForList("SELECT * FROM studio_ai_task WHERE id=?", taskId);
         if (taskRows.isEmpty()) return;
         Map<String, Object> task = taskRows.get(0);
+        if ("CANCELLED".equals(String.valueOf(task.get("state")))) return;
         Long qid = task.get("question_id") == null ? null : ((Number) task.get("question_id")).longValue();
         String stem = qid != null ? String.valueOf(jdbc.queryForObject("SELECT stem_md FROM studio_question WHERE id=?", String.class, qid)) : "";
         String answer = qid != null ? String.valueOf(jdbc.queryForObject("SELECT COALESCE(answer_md,'') FROM studio_question WHERE id=?", String.class, qid)) : "";
@@ -215,6 +397,8 @@ public class AiService {
         for (Map<String, Object> step : steps) {
             String state = String.valueOf(step.get("state"));
             if (!"PENDING".equals(state)) continue;
+            String curState = String.valueOf(jdbc.queryForObject("SELECT state FROM studio_ai_task WHERE id=?", String.class, taskId));
+            if (!"RUNNING".equals(curState)) return; // 已被取消则立即停止后续模型调用
             long sid = ((Number) step.get("id")).longValue();
             jdbc.update("UPDATE studio_ai_task_step SET state='RUNNING', started_at=NOW(3) WHERE id=?", sid);
             String promptText = "题目题干：\n" + stem + "\n\n参考答案：\n" + answer + "\n\n请生成本题「" + step.get("title") + "」模块内容。";
@@ -225,15 +409,16 @@ public class AiService {
             } catch (Exception e) {
                 jdbc.update("UPDATE studio_ai_task_step SET state='FAILED', prompt_text=?, output_text=? WHERE id=?",
                         promptText, "生成失败：" + e.getMessage(), sid);
-                jdbc.update("UPDATE studio_ai_task SET state='FAILED', detail_json=? WHERE id=?",
-                        writeJson(Map.of("error", String.valueOf(e.getMessage()), "failedStep", step.get("title"))), taskId);
+                jdbc.update("UPDATE studio_ai_task SET state='FAILED', detail_json=? WHERE id=?", writeJson(Map.of("error", String.valueOf(e.getMessage()), "failedStep", step.get("title"))), taskId);
                 return;
             }
         }
+        String endState = String.valueOf(jdbc.queryForObject("SELECT state FROM studio_ai_task WHERE id=?", String.class, taskId));
+        if (!"RUNNING".equals(endState)) return;
         // 全部步骤成功 → 组装块序列生成新版本
         List<Map<String, Object>> done = jdbc.queryForList("SELECT title, output_text FROM studio_ai_task_step WHERE task_id=? AND state='SUCCESS' ORDER BY step_order", taskId);
         int total = steps.size();
-        jdbc.update("UPDATE studio_ai_task SET finished_steps=?, state=? WHERE id=?",
+        jdbc.update("UPDATE studio_ai_task SET finished_steps=?, state=?, finished_at=NOW(3) WHERE id=?",
                 done.size(), done.size() >= total ? "SUCCESS" : "FAILED", taskId);
         if (qid != null && done.size() >= total) {
             List<Map<String, Object>> blocks = new ArrayList<>();
@@ -241,7 +426,7 @@ public class AiService {
                 Map<String, Object> b = new LinkedHashMap<>();
                 b.put("type", "markdown");
                 b.put("title", d.get("title"));
-                b.put("md", String.valueOf(d.get("output_text")));
+                b.put("content", String.valueOf(d.get("output_text")));
                 blocks.add(b);
             }
             saveVersion(qid, "AI 生成 " + LocalDateTime.now().toString().substring(0, 16), blocks, true);
@@ -249,7 +434,10 @@ public class AiService {
     }
 
     public List<Map<String, Object>> listTasks(int limit) {
-        List<Map<String, Object>> list = jdbc.queryForList("SELECT * FROM studio_ai_task ORDER BY id DESC LIMIT " + Math.min(Math.max(limit, 1), 200));
+        String uid = CurrentUser.uidOrNull();
+        List<Map<String, Object>> list = hasAuth("system:admin")
+                ? jdbc.queryForList("SELECT * FROM studio_ai_task ORDER BY id DESC LIMIT " + Math.min(Math.max(limit, 1), 200))
+                : jdbc.queryForList("SELECT * FROM studio_ai_task WHERE uid=? ORDER BY id DESC LIMIT " + Math.min(Math.max(limit, 1), 200), uid);
         for (Map<String, Object> t : list) {
             t.put("steps", jdbc.queryForList("SELECT id, step_key, title, step_order, state, retry_count, output_text, prompt_text, finished_at FROM studio_ai_task_step WHERE task_id=? ORDER BY step_order", t.get("id")));
         }
@@ -257,6 +445,7 @@ public class AiService {
     }
 
     public Map<String, Object> taskDetail(long taskId) {
+        checkTaskAccess(taskId);
         List<Map<String, Object>> list = jdbc.queryForList("SELECT * FROM studio_ai_task WHERE id=?", taskId);
         if (list.isEmpty()) throw new BizException(404, "任务不存在");
         Map<String, Object> m = new LinkedHashMap<>(list.get(0));

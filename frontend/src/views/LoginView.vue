@@ -47,7 +47,7 @@ async function doLogin() {
         </div>
         <p class="login-quote">「温故而知新，可以为师矣。」</p>
         <ul class="login-features">
-          <li>题库纯净化 · 每卷同名题库与全局唯一错题库</li>
+          <li>题库纯净化 · 每卷同名题库与个人私有错题库</li>
           <li>视图自由挂载 · 跨库任选与全链路回撤</li>
           <li>Markdown 笔记式题干 · 多图与公式自由穿插</li>
         </ul>

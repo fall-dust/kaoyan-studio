@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { NButton, NInput, NSpace, NSpin, NEmpty, NModal, NList, NListItem, useMessage } from 'naive-ui'
-import { aiApi } from '@/api'
+import { NButton, NInput, NSpace, NSpin, NEmpty, NModal, NList, NListItem, NSelect, NTag, useMessage } from 'naive-ui'
+import { aiApi, viewApi } from '@/api'
+import { buildViewGroupOptions } from '@/utils/viewScope'
 import MarkdownView from '@/components/MarkdownView.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import { useDanger } from '@/composables/useDanger'
@@ -20,32 +21,68 @@ const streamText = ref('')
 const scrollRef = ref<HTMLElement | null>(null)
 let evtSource: EventSource | null = null
 
-onMounted(loadSessions)
+const views = ref<any[]>([])
+const NONE_CTX = '__none__'
+
+const contextOptions = computed(() => [
+  { label: '通用书斋上下文（注入系统真实菜单与页面清单）', value: NONE_CTX },
+  ...buildViewGroupOptions(views.value, v => `视图：${v.name}（${v.viewKey}）`, v => 'view:' + v.viewKey),
+])
+const currentContextVal = computed(() => {
+  if (!activeId.value) return draftContextKey.value || NONE_CTX
+  const cur = sessions.value.find(s => s.id === activeId.value)
+  return cur?.contextViewKey || cur?.context_view_key || draftContextKey.value || NONE_CTX
+})
+const draftContextKey = ref<string | null>(null)
+
+async function changeContext(val: string) {
+  const ck = val === NONE_CTX ? '' : String(val || '').trim()
+  // 草稿态只记录到本地，首条消息创建会话时一并写入
+  draftContextKey.value = ck || null
+  if (!activeId.value) return
+  await aiApi.updateSession(activeId.value, { contextViewKey: ck || null } as any)
+  const cur = sessions.value.find(s => s.id === activeId.value)
+  if (cur) cur.contextViewKey = ck || null
+  message.success(ck ? `已绑定上下文：${ck}（下一条提问起生效）` : '已恢复通用书斋上下文')
+}
+
+onMounted(async () => {
+  loadSessions()
+  try { views.value = await viewApi.list() || [] } catch {}
+})
 onUnmounted(() => { if (evtSource) evtSource.close() })
 
 async function loadSessions(selectFirst = true) {
   loadingList.value = true
   try {
-    sessions.value = await aiApi.sessions()
+    sessions.value = (await aiApi.sessions()) || []
     if (selectFirst && !activeId.value && sessions.value.length) {
       await selectSession(sessions.value[0].id)
     }
   } finally { loadingList.value = false }
 }
 
-async function newSession() {
-  const s: any = await aiApi.createSession('新会话')
-  await loadSessions(false)
-  if (s?.id) await selectSession(s.id)
+// 豆包式草稿态：点击新会话只切到本地空白草稿，不落库、不在左侧生成「新会话」记录；重复点击保持同一草稿页
+function newSession() {
+  if (streaming.value) { message.warning('请等待当前回复完成后再新建会话'); return }
+  const ctxVal = currentContextVal.value
+  draftContextKey.value = ctxVal && ctxVal !== NONE_CTX ? String(ctxVal) : null
+  activeId.value = null
+  messages.value = []
 }
 
 async function selectSession(id: number) {
   if (streaming.value) { message.warning('请等待当前回复完成后再切换会话'); return }
+  if (activeId.value === id) return
   activeId.value = id
+  draftContextKey.value = null
   loadingMsg.value = true
   try {
     messages.value = await aiApi.messages(id)
     scrollBottom()
+  } catch (e: any) {
+    messages.value = []
+    message.error(e?.message || '会话消息加载失败，会话可能已被删除')
   } finally { loadingMsg.value = false }
 }
 
@@ -75,19 +112,30 @@ function deleteSession(s: any) {
 async function send() {
   const text = input.value.trim()
   if (!text || streaming.value) return
-  if (!activeId.value) await newSession()
-  const sid = activeId.value
-  if (!sid) return
   input.value = ''
-  // 铁律：用户消息立即显示，不等模型回复，同时先落库
-  const tempItem = { id: 'tmp-' + Date.now(), role: 'user', content: text, createdAt: new Date().toISOString() }
+  // 铁律：用户消息立即显示，不等建会话或模型回复
+  const tempItem: any = { id: 'tmp-' + Date.now(), role: 'user', content: text, createdAt: new Date().toISOString() }
   messages.value.push(tempItem)
   scrollBottom()
+
+  let sid = activeId.value
   try {
+    // 草稿态首条消息才真正落库创建会话，标题由后端按首条提问自动生成
+    if (!sid) {
+      const ctx = draftContextKey.value || undefined
+      const s: any = await aiApi.createSession('新会话', ctx)
+      sid = s?.id || null
+      if (!sid) throw new Error('创建会话失败')
+      activeId.value = sid
+      await loadSessions(false)
+    }
     const saved: any = await aiApi.sendMessage(sid, text)
     if (saved?.userMessageId) tempItem.id = saved.userMessageId
-  } catch {
-    // 落库失败保留提示
+    loadSessions(false)
+  } catch (e: any) {
+    message.error(e?.message || '消息发送失败，请重试')
+    messages.value = messages.value.filter(m => m.id !== tempItem.id)
+    input.value = text
     return
   }
   // 启动 SSE 流式接收助手回复
@@ -108,12 +156,23 @@ async function send() {
     if (last && last.id === 'ai-stream') last.content = streamText.value
     scrollBottom()
   })
-  evtSource.addEventListener('done', () => {
+  evtSource.addEventListener('done', (ev: MessageEvent) => {
+    let finalContent = streamText.value
+    let stoppedByServer = false
+    if (ev && ev.data) {
+      try {
+        const d = JSON.parse(ev.data)
+        if (d.content) finalContent = d.content
+        stoppedByServer = !!d.stopped
+      } catch {}
+    }
     const last = messages.value[messages.value.length - 1]
-    if (last && last.id === 'ai-stream') { last.id = 'done-' + Date.now(); last.content = streamText.value }
+    if (last && last.id === 'ai-stream') { last.id = 'done-' + Date.now(); last.content = finalContent }
     streaming.value = false
     evtSource?.close()
     evtSource = null
+    if (activeId.value) aiApi.messages(activeId.value).then(list => { messages.value = list; scrollBottom() }).catch(() => {})
+    if (stoppedByServer) message.info('生成已停止，已保留当前已输出内容')
     loadSessions(false)
     scrollBottom()
   })
@@ -138,6 +197,18 @@ async function send() {
       if (activeId.value) aiApi.messages(activeId.value).then(list => { messages.value = list })
     }
   }
+}
+
+async function stopGenerating() {
+  if (!streaming.value || !activeId.value) return
+  try { await aiApi.stopChat(activeId.value) } catch {}
+  if (evtSource) { evtSource.close(); evtSource = null }
+  streaming.value = false
+  try {
+    messages.value = await aiApi.messages(activeId.value)
+  } catch {}
+  message.info('已停止生成，已保留已生成内容并落库')
+  loadSessions(false)
 }
 
 function scrollBottom() {
@@ -172,6 +243,20 @@ function scrollBottom() {
 
       <!-- 对话区 -->
       <section class="chat-col">
+        <div class="chat-context-bar">
+          <span class="muted-sm" style="white-space:nowrap">对话上下文：</span>
+          <NSelect
+            :value="currentContextVal"
+            size="small"
+            filterable
+            tag
+            :options="contextOptions"
+            style="flex:1; min-width:0"
+            placeholder="选择关联视图，或输入 q:题目ID（如 q:283）"
+            @update:value="changeContext"
+          />
+          <NTag v-if="currentContextVal !== NONE_CTX" size="tiny" type="success" :bordered="false">已注入题目/视图上下文</NTag>
+        </div>
         <div ref="scrollRef" class="msg-scroll">
           <NSpin :show="loadingMsg">
             <div v-if="messages.length" class="msg-flow">
@@ -183,7 +268,16 @@ function scrollBottom() {
                 </div>
               </div>
             </div>
-            <NEmpty v-else description="开始你的提问（AI 可读取系统真实页面与菜单清单）" style="padding:48px 0" />
+            <div v-else class="draft-welcome">
+              <template v-if="activeId">
+                <NEmpty description="开始你的提问（AI 可读取系统真实页面与菜单清单）" />
+              </template>
+              <NEmpty v-else description="新会话草稿 · 发送第一条消息后自动创建会话并生成标题">
+                <template #extra>
+                  <span class="muted-sm">支持选择上方上下文视图或输入 q:题目ID 绑定题目</span>
+                </template>
+              </NEmpty>
+            </div>
           </NSpin>
         </div>
 
@@ -197,10 +291,13 @@ function scrollBottom() {
             @keydown.enter.exact.prevent="send"
           />
           <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px">
-            <span class="muted-sm">消息发送后立即显示并落库；AI 流式回复实时渲染 Markdown 与公式</span>
-            <NButton type="primary" :loading="streaming" :disabled="!input.trim()" @click="send">
-              <template #icon><AppIcon name="Send" :size="14" /></template>{{ streaming ? '生成中…' : '发送' }}
-            </NButton>
+            <span class="muted-sm">消息发送后立即显示并落库；AI 流式回复实时渲染 Markdown 与公式，可随时停止生成</span>
+            <NSpace size="small">
+              <NButton v-if="streaming" type="error" secondary @click="stopGenerating">■ 停止生成</NButton>
+              <NButton v-else type="primary" :disabled="!input.trim()" @click="send">
+                <template #icon><AppIcon name="Send" :size="14" /></template>发送
+              </NButton>
+            </NSpace>
           </div>
         </div>
       </section>
@@ -231,7 +328,9 @@ function scrollBottom() {
 .s-btn { border: none; background: transparent; cursor: pointer; color: var(--ink-muted); font-size: 13px; padding: 0 3px; }
 .s-btn.del:hover { color: var(--accent); }
 .chat-col { display: flex; flex-direction: column; min-height: 0; }
+.chat-context-bar { display: flex; align-items: center; gap: 10px; padding: 10px 20px; border-bottom: 1px solid var(--border-soft); background: var(--paper-card); }
 .msg-scroll { flex: 1; overflow-y: auto; padding: 20px 24px; }
+.draft-welcome { padding: 40px 0; }
 .msg-flow { display: flex; flex-direction: column; gap: 16px; }
 .msg-row { display: flex; }
 .msg-row.user { justify-content: flex-end; }

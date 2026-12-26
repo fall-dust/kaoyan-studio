@@ -634,6 +634,12 @@ public class DataMigrationTool {
         List<Map<String, Object>> docs = read("SELECT doc_key, body FROM documents WHERE doc_key LIKE '%aiq/%' AND doc_key NOT LIKE '%_keys%'");
         int verCount = 0;
         Set<String> seenVer = new HashSet<>();
+        Map<String, Long> mathByCanon = new HashMap<>();
+        for (Map<String, Object> r : read("SELECT id, qid FROM studio_question WHERE qid LIKE 'M-%'")) {
+            String mq = s(r, "qid");
+            java.util.regex.Matcher mm = java.util.regex.Pattern.compile("M-(\\d{4})-(?:选择|填空|解答)(\\d+)").matcher(mq);
+            if (mm.matches()) mathByCanon.putIfAbsent("math-" + mm.group(1) + "-" + Integer.parseInt(mm.group(2)), ((Number) r.get("id")).longValue());
+        }
         for (Map<String, Object> d : docs) {
             String body = (String) d.get("body");
             try {
@@ -644,6 +650,10 @@ public class DataMigrationTool {
                     qidStr = key.substring(key.lastIndexOf('/') + 1).replace(".json", "");
                 }
                 Long qid = qIdMap.get(qidStr);
+                if (qid == null && qidStr.startsWith("math-")) {
+                    String[] ps = qidStr.split("-");
+                    if (ps.length == 3 && ps[2].matches("\\d+")) qid = mathByCanon.get("math-" + ps[1] + "-" + Integer.parseInt(ps[2]));
+                }
                 if (qid == null) {
                     UNMAPPED.add("AI解析题目不存在 qid=" + qidStr + " doc=" + s(d, "doc_key"));
                     continue;
@@ -657,6 +667,8 @@ public class DataMigrationTool {
                     if (!seenVer.add(dedupKey)) vidCode = vidCode + "-" + Integer.toHexString(body.hashCode() & 0xffff);
                     List<Map<String, Object>> mdBlocks = convertAiBlocks(v.path("blocks"));
                     if (mdBlocks.isEmpty()) continue;
+                    Long existVer = queryLong("SELECT COUNT(*) FROM studio_ai_answer_version WHERE question_id=" + qid + " AND (version_code='" + esc(vidCode) + "' OR version_code LIKE '" + esc(vidCode) + "-________' AND CHAR_LENGTH(version_code)=" + (vidCode.length() + 5) + ")");
+                    if (existVer != null && existVer > 0) continue;
                     LocalDateTime createdAt = LocalDateTime.now();
                     if (v.hasNonNull("at")) {
                         try { createdAt = LocalDateTime.ofInstant(Instant.parse(v.get("at").asText()), java.time.ZoneId.of("Asia/Shanghai")); }
@@ -733,9 +745,28 @@ public class DataMigrationTool {
         return out;
     }
 
+    private static String normalizeSvgHtml(String rawSvg) {
+        if (rawSvg == null) return "";
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?i)viewBox=\"([0-9]+)\"").matcher(rawSvg);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            String d = m.group(1);
+            String vb = d;
+            if (d.length() == 7) vb = "0 0 " + d.substring(0, 3) + " " + d.substring(3);
+            else if (d.length() == 8) vb = d.charAt(0) + " " + d.charAt(1) + " " + d.substring(2, 5) + " " + d.substring(5);
+            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement("viewBox=\"" + vb + "\""));
+        }
+        m.appendTail(sb);
+        return sb.toString().replaceAll("(?i)\\s(width|height)=\"[0-9.]+(px)?\"", "").replace("<svg ", "<svg style=\"max-width:100%;height:auto;display:block;margin:8px auto\" ");
+    }
+
     private static String slotToMarkdown(JsonNode slot) {
         StringBuilder sb = new StringBuilder();
-        if (slot.hasNonNull("html")) sb.append(htmlToPlainMd(slot.get("html").asText())).append("\n\n");
+        if (slot.hasNonNull("svg") && !slot.path("svg").asText().isBlank()) sb.append(normalizeSvgHtml(slot.get("svg").asText())).append("\n\n");
+        if (slot.hasNonNull("html")) {
+            String h = slot.get("html").asText();
+            sb.append(h.contains("<svg") ? normalizeSvgHtml(h) : htmlToPlainMd(h)).append("\n\n");
+        }
         if (slot.hasNonNull("md")) sb.append(slot.get("md").asText()).append("\n\n");
         if (slot.hasNonNull("markdown")) sb.append(slot.get("markdown").asText()).append("\n\n");
         if (slot.hasNonNull("text")) sb.append(slot.get("text").asText()).append("\n\n");

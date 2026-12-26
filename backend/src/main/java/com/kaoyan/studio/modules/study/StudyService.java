@@ -14,7 +14,9 @@ import com.openhtmltopdf.pdfboxout.PdfRendererBuilder;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -37,9 +39,11 @@ public class StudyService {
     private final String reportDir;
     private final String reportEngDir;
     private final String uploadDir;
+    private final TransactionTemplate txTemplate;
 
     public StudyService(JdbcTemplate jdbc, QuestionMapper questionMapper, AiService aiService,
                         ViewService viewService, PaperService paperService, ObjectMapper objectMapper,
+                        PlatformTransactionManager transactionManager,
                         @Value("${kaoyan.report-dir}") String reportDir,
                         @Value("${kaoyan.report-eng-dir}") String reportEngDir,
                         @Value("${kaoyan.upload-dir}") String uploadDir) {
@@ -49,13 +53,17 @@ public class StudyService {
         this.viewService = viewService;
         this.paperService = paperService;
         this.objectMapper = objectMapper;
+        this.txTemplate = new TransactionTemplate(transactionManager);
         this.reportDir = reportDir;
         this.reportEngDir = reportEngDir;
         this.uploadDir = uploadDir;
     }
 
-    /** 首刷/正式判卷：选择只判字母；填空只按空判分；主观题 AI 或显式手动分。写首刷档案并自动入错题池。 */
-    @Transactional
+    /**
+     * 首刷/正式判卷：选择只判字母；填空只按空判分；主观题 AI 或显式手动分。写首刷档案并自动入错题池。
+     * 注意：不加 @Transactional 包住大模型调用——LLM 在事务外执行，DB 写入用短事务原子提交；
+     * PDF 报告在事务提交后生成，即使 PDF 渲染异常也不会回滚已落库的判卷分数。
+     */
     public Map<String, Object> gradeFirst(Map<String, Object> body) {
         String uid = CurrentUser.uid();
         long questionId = Long.parseLong(String.valueOf(body.get("questionId")));
@@ -64,34 +72,14 @@ public class StudyService {
 
         String userAnswer = body.get("userAnswer") != null ? String.valueOf(body.get("userAnswer")) : "";
         Double maxScore = q.getMaxScore() != null ? q.getMaxScore().doubleValue() : 2.0;
-        Double score = null;
+        Double score;
         String note = "";
         Map<String, Object> reviewDetail = new LinkedHashMap<>();
+        boolean manualBranch = body.get("manualScore") != null;
+        Long paperId = body.get("paperId") != null ? Long.valueOf(String.valueOf(body.get("paperId"))) : null;
 
-        if (body.get("manualScore") != null) {
+        if (manualBranch) {
             score = clampScore(Double.parseDouble(String.valueOf(body.get("manualScore"))), maxScore);
-            Integer hasRec = jdbc.queryForObject("SELECT COUNT(*) FROM studio_answer_record WHERE uid=? AND question_id=?", Integer.class, uid, questionId);
-            boolean okM = score >= maxScore - 0.0001;
-            if (hasRec != null && hasRec > 0) {
-                // 已有首刷档案的手动核定：仅改分数/对错标志与判卷时间，完整保留原四段讲评 note_md、作答与讲评详情
-                jdbc.update("UPDATE studio_answer_record SET got_score=?, max_score=?, is_ok=?, judged_at=NOW(3) WHERE uid=? AND question_id=?",
-                        score, maxScore, okM ? 1 : 0, uid, questionId);
-            } else {
-                jdbc.update("INSERT INTO studio_answer_record(uid, question_id, paper_id, got_score, max_score, is_ok, user_answer, user_ans_html, note_md, judged_at) VALUES(?,?,?,?,?,?,?,'',?,NOW(3))",
-                        uid, questionId, body.get("paperId") != null ? Long.valueOf(String.valueOf(body.get("paperId"))) : null,
-                        score, maxScore, okM ? 1 : 0, "", "手动核定分数：" + score + "/" + maxScore);
-            }
-            if (body.get("paperId") != null) {
-                refreshPaperScore(uid, Long.valueOf(String.valueOf(body.get("paperId"))));
-            } else {
-                Long pid = jdbc.queryForObject("SELECT paper_id FROM studio_answer_record WHERE uid=? AND question_id=?", Long.class, uid, questionId);
-                if (pid != null) refreshPaperScore(uid, pid);
-            }
-            if (!okM) upsertPool(uid, questionId, true, false);
-            Map<String, Object> mr = new LinkedHashMap<>();
-            mr.put("alreadyGraded", false); mr.put("score", score); mr.put("maxScore", maxScore);
-            mr.put("isOk", okM); mr.put("note", "手动核定改分（保留原讲评）"); mr.put("pdfReport", "");
-            return mr;
         } else if ("choice".equals(q.getQType())) {
             score = gradeChoice(userAnswer, q.getAnswerMd()) ? maxScore : 0.0;
         } else if ("fill".equals(q.getQType())) {
@@ -105,44 +93,81 @@ public class StudyService {
             reviewDetail.putAll(ai);
         }
         score = clampScore(score, maxScore);
-        boolean isOk = score >= maxScore - 0.0001;
+        final double fScore = score;
+        final String fNote = note;
+        final boolean okM = fScore >= maxScore - 0.0001;
+        final Map<String, Object> fReviewDetail = reviewDetail;
 
-        // 首刷档案：同一 uid+question_id 已存在时只有显式 overwrite=true 才更新（二刷复核绝不走此方法）
-        Integer existing = jdbc.queryForObject("SELECT COUNT(*) FROM studio_answer_record WHERE uid=? AND question_id=?", Integer.class, uid, questionId);
-        boolean overwrite = Boolean.parseBoolean(String.valueOf(body.getOrDefault("overwrite", false)));
-        if (existing != null && existing > 0 && !overwrite) {
-            List<Map<String, Object>> old = jdbc.queryForList("SELECT * FROM studio_answer_record WHERE uid=? AND question_id=?", uid, questionId);
-            return Map.of("alreadyGraded", true, "record", old.get(0), "pdfReport", "");
-        }
+        // 短事务原子写入首刷档案、卷面分与错题池
+        Map<String, Object> persisted = txTemplate.execute(status -> {
+            if (manualBranch) {
+                Integer hasRec = jdbc.queryForObject("SELECT COUNT(*) FROM studio_answer_record WHERE uid=? AND question_id=?", Integer.class, uid, questionId);
+                if (hasRec != null && hasRec > 0) {
+                    // 已有首刷档案的手动核定：仅改分数/对错标志与判卷时间，完整保留原四段讲评 note_md、作答与讲评详情
+                    jdbc.update("UPDATE studio_answer_record SET got_score=?, max_score=?, is_ok=?, judged_at=NOW(3) WHERE uid=? AND question_id=?",
+                            fScore, maxScore, okM ? 1 : 0, uid, questionId);
+                } else {
+                    jdbc.update("INSERT INTO studio_answer_record(uid, question_id, paper_id, got_score, max_score, is_ok, user_answer, user_ans_html, note_md, judged_at) VALUES(?,?,?,?,?,?,?,'',?,NOW(3))",
+                            uid, questionId, paperId,
+                            fScore, maxScore, okM ? 1 : 0, "", "手动核定分数：" + fScore + "/" + maxScore);
+                }
+                if (paperId != null) {
+                    refreshPaperScore(uid, paperId);
+                } else {
+                    Long pid = jdbc.queryForObject("SELECT paper_id FROM studio_answer_record WHERE uid=? AND question_id=?", Long.class, uid, questionId);
+                    if (pid != null) refreshPaperScore(uid, pid);
+                }
+                if (!okM) upsertPool(uid, questionId, true, false);
+                return new LinkedHashMap<>(Map.of("alreadyGraded", false));
+            }
 
-        String userAnsHtml = com.kaoyan.studio.modules.study.MarkdownHtml.toHtml(userAnswer);
-        jdbc.update("""
-                INSERT INTO studio_answer_record(uid, question_id, paper_id, got_score, max_score, is_ok, user_answer, user_ans_html, review_json, loss_json, solution_md, note_md, judged_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NOW(3))
-                ON DUPLICATE KEY UPDATE paper_id=VALUES(paper_id), got_score=VALUES(got_score), max_score=VALUES(max_score), is_ok=VALUES(is_ok),
-                  user_answer=VALUES(user_answer), user_ans_html=VALUES(user_ans_html), review_json=VALUES(review_json), solution_md=VALUES(solution_md), note_md=VALUES(note_md), judged_at=NOW(3)
-                """,
-                uid, questionId, body.get("paperId") != null ? Long.valueOf(String.valueOf(body.get("paperId"))) : null,
-                score, maxScore, isOk ? 1 : 0, userAnswer, userAnsHtml,
-                writeJson(reviewDetail), writeJson(reviewDetail.get("lostPoints")), q.getAnalysisMd(), note);
+            Integer existing = jdbc.queryForObject("SELECT COUNT(*) FROM studio_answer_record WHERE uid=? AND question_id=?", Integer.class, uid, questionId);
+            boolean overwrite = Boolean.parseBoolean(String.valueOf(body.getOrDefault("overwrite", false)));
+            if (existing != null && existing > 0 && !overwrite) {
+                List<Map<String, Object>> old = jdbc.queryForList("SELECT * FROM studio_answer_record WHERE uid=? AND question_id=?", uid, questionId);
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("alreadyGraded", true);
+                m.put("record", old.get(0));
+                return m;
+            }
 
-        if (body.get("paperId") != null) {
-            refreshPaperScore(uid, Long.valueOf(String.valueOf(body.get("paperId"))));
-        }
-        // 判卷错题自动入错题池（答对不移出既有错题池，遵循错题池含已掌握题）
-        if (!isOk) {
-            upsertPool(uid, questionId, true, false);
-        }
+            String userAnsHtml = com.kaoyan.studio.modules.study.MarkdownHtml.toHtml(userAnswer);
+            jdbc.update("""
+                    INSERT INTO studio_answer_record(uid, question_id, paper_id, got_score, max_score, is_ok, user_answer, user_ans_html, review_json, loss_json, solution_md, note_md, judged_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NOW(3))
+                    ON DUPLICATE KEY UPDATE paper_id=VALUES(paper_id), got_score=VALUES(got_score), max_score=VALUES(max_score), is_ok=VALUES(is_ok),
+                      user_answer=VALUES(user_answer), user_ans_html=VALUES(user_ans_html), review_json=VALUES(review_json), solution_md=VALUES(solution_md), note_md=VALUES(note_md), judged_at=NOW(3)
+                    """,
+                    uid, questionId, paperId,
+                    fScore, maxScore, okM ? 1 : 0, userAnswer, userAnsHtml,
+                    writeJson(fReviewDetail), writeJson(fReviewDetail.get("lostPoints")), q.getAnalysisMd(), fNote);
 
-        String pdfRel = generateGradingPdf(uid, List.of(questionId), body.get("paperId") != null ? Long.valueOf(String.valueOf(body.get("paperId"))) : null, isEnglish(q));
+            Long effPaperId = paperId != null ? paperId : jdbc.queryForObject("SELECT paper_id FROM studio_answer_record WHERE uid=? AND question_id=?", Long.class, uid, questionId);
+            if (effPaperId != null) refreshPaperScore(uid, effPaperId);
+            // 判卷错题自动入错题池（答对不移出既有错题池，遵循错题池含已掌握题）
+            if (!okM) upsertPool(uid, questionId, true, false);
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("alreadyGraded", false);
+            return m;
+        });
+
         Map<String, Object> result = new LinkedHashMap<>();
+        boolean already = persisted != null && Boolean.TRUE.equals(persisted.get("alreadyGraded"));
+        if (already) {
+            result.putAll(persisted);
+            result.put("pdfReport", "");
+            return result;
+        }
+        // 事务已提交，生成并归档 PDF 报告（手动核定也生成）
+        PdfOutcome po = safeGeneratePdf(uid, List.of(questionId), paperId, isEnglish(q));
         result.put("alreadyGraded", false);
-        result.put("score", score);
+        result.put("score", fScore);
         result.put("maxScore", maxScore);
-        result.put("isOk", isOk);
-        result.put("note", note);
-        result.put("review", reviewDetail);
-        result.put("pdfReport", pdfRel);
+        result.put("isOk", okM);
+        result.put("note", manualBranch ? "手动核定改分（保留原讲评）" : fNote);
+        if (!manualBranch) result.put("review", fReviewDetail);
+        result.put("pdfReport", po.url());
+        if (po.error() != null) result.put("pdfError", po.error());
         return result;
     }
 
@@ -154,8 +179,11 @@ public class StudyService {
                 uid, paperId, sum == null ? BigDecimal.ZERO : sum);
     }
 
-    /** 复现判题：四态 UNSEEN / OK / WRONG / SKIP，结果只写复现状态与历史，绝不回写首刷档案 */
-    @Transactional
+    /**
+     * 复现判题：四态 UNSEEN / OK / WRONG / SKIP，结果只写复现状态与历史，绝不回写首刷档案。
+     * 判分顺序铁律：skip > manualResult（手动判对错优先） > 传图AI判 > 选择题字母 > 填空按空判分 > 主观AI判。
+     * LLM 调用在事务外执行，落库用短事务原子提交。
+     */
     public Map<String, Object> submitDrill(Map<String, Object> body) {
         String uid = CurrentUser.uid();
         long questionId = Long.parseLong(String.valueOf(body.get("questionId")));
@@ -173,44 +201,63 @@ public class StudyService {
         if (body.get("skip") != null && Boolean.parseBoolean(String.valueOf(body.get("skip")))) {
             verdict = "SKIP";
             aiReview.put("comment", "本轮显式跳过（可回撤）");
+        } else if (body.get("manualResult") != null && !String.valueOf(body.get("manualResult")).isBlank()) {
+            String mr = String.valueOf(body.get("manualResult"));
+            verdict = "SKIP".equalsIgnoreCase(mr) ? "SKIP" : ("OK".equalsIgnoreCase(mr) ? "OK" : "WRONG");
+            score = "OK".equals(verdict) && q.getMaxScore() != null ? q.getMaxScore() : BigDecimal.ZERO;
+            aiReview.put("manualOverride", true);
+            aiReview.put("comment", "手动判定为" + ("OK".equals(verdict) ? "对" : "SKIP".equals(verdict) ? "跳过" : "错"));
         } else if (!images.isEmpty() || (body.get("forceAi") != null && Boolean.parseBoolean(String.valueOf(body.get("forceAi"))))) {
             Map<String, Object> ai = aiService.gradeDrillImages(q, images, contentMd);
             String v = String.valueOf(ai.get("verdict"));
             verdict = "OK".equalsIgnoreCase(v) ? "OK" : "WRONG";
-            score = new BigDecimal(String.valueOf(ai.get("score")));
+            score = BigDecimal.valueOf(clampScore(new BigDecimal(String.valueOf(ai.get("score"))).doubleValue(), q.getMaxScore() != null ? q.getMaxScore().doubleValue() : 10.0));
             aiReview = ai;
             if (contentMd.isBlank() && ai.get("recognizedAnswer") != null) contentMd = String.valueOf(ai.get("recognizedAnswer"));
         } else if ("choice".equals(q.getQType())) {
             boolean ok = gradeChoice(contentMd, q.getAnswerMd());
             verdict = ok ? "OK" : "WRONG";
             score = ok ? q.getMaxScore() : BigDecimal.ZERO;
-        } else if (body.get("manualResult") != null) {
-            verdict = "OK".equalsIgnoreCase(String.valueOf(body.get("manualResult"))) ? "OK" : "WRONG";
-            score = verdict.equals("OK") ? q.getMaxScore() : BigDecimal.ZERO;
+        } else if ("fill".equals(q.getQType())) {
+            // 填空题只按空判分：单空对=满分/错=0，不走 60% 线
+            double ratio = gradeFill(body.get("userBlanks"), contentMd, q.getAnswerMd());
+            double maxS = q.getMaxScore() != null ? q.getMaxScore().doubleValue() : 2.0;
+            double gotF = round2(clampScore(ratio * maxS, maxS));
+            verdict = gotF >= maxS - 0.0001 ? "OK" : "WRONG";
+            score = BigDecimal.valueOf(gotF);
+            aiReview.put("comment", "OK".equals(verdict) ? "填空按空判分：全部正确" : "填空按空判分：存在错误空");
         } else if (!contentMd.isBlank()) {
             Map<String, Object> ai = aiService.gradeSubjective(q, contentMd, isEnglish(q));
-            verdict = Boolean.TRUE.equals(ai.get("isOk")) || ((Number) ai.get("score")).doubleValue() >= (q.getMaxScore() != null ? q.getMaxScore().doubleValue() : 10) * 0.6 ? "OK" : "WRONG";
-            score = new BigDecimal(String.valueOf(ai.get("score")));
+            Object okObj = ai.get("isOk");
+            boolean aiOk = okObj instanceof Boolean b ? b : (okObj != null && Boolean.parseBoolean(String.valueOf(okObj)));
+            verdict = aiOk ? "OK" : "WRONG";
+            score = BigDecimal.valueOf(clampScore(new BigDecimal(String.valueOf(ai.get("score"))).doubleValue(), q.getMaxScore() != null ? q.getMaxScore().doubleValue() : 10.0));
             aiReview = ai;
         } else {
             throw new BizException("请填写作答文本或上传作答图片后再提交判题");
         }
 
-        jdbc.update("INSERT INTO studio_practice_attempt(uid, question_id, drill_view_id, scene, content_md, images_json, verdict, score, ai_review_json) VALUES(?,?,?,?,?,?,?,?,?)",
-                uid, questionId, viewId, "DRILL", contentMd, writeJson(images), verdict, score, writeJson(aiReview));
-        Long attemptId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-
-        String state = switch (verdict) {
-            case "OK" -> "OK";
-            case "SKIP" -> "SKIP";
-            default -> "WRONG";
-        };
-        jdbc.update("INSERT INTO studio_drill_state(uid, question_id, state, last_attempt_id, updated_at) VALUES(?,?,?,?,NOW(3)) ON DUPLICATE KEY UPDATE state=VALUES(state), last_attempt_id=VALUES(last_attempt_id), updated_at=NOW(3)",
-                uid, questionId, state, attemptId);
+        final String fContent = contentMd;
+        final String fVerdict = verdict;
+        final BigDecimal fScore = score;
+        final Map<String, Object> fAiReview = aiReview;
+        Long attemptId = txTemplate.execute(status -> {
+            jdbc.update("INSERT INTO studio_practice_attempt(uid, question_id, drill_view_id, scene, content_md, images_json, verdict, score, ai_review_json) VALUES(?,?,?,?,?,?,?,?,?)",
+                    uid, questionId, viewId, "DRILL", fContent, writeJson(images), fVerdict, fScore, writeJson(fAiReview));
+            Long aid = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+            String state = switch (fVerdict) {
+                case "OK" -> "OK";
+                case "SKIP" -> "SKIP";
+                default -> "WRONG";
+            };
+            jdbc.update("INSERT INTO studio_drill_state(uid, question_id, state, last_attempt_id, updated_at) VALUES(?,?,?,?,NOW(3)) ON DUPLICATE KEY UPDATE state=VALUES(state), last_attempt_id=VALUES(last_attempt_id), updated_at=NOW(3)",
+                    uid, questionId, state, aid);
+            return aid;
+        });
 
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("verdict", verdict);
-        res.put("state", state);
+        res.put("state", switch (verdict) { case "OK" -> "OK"; case "SKIP" -> "SKIP"; default -> "WRONG"; });
         res.put("score", score);
         res.put("review", aiReview);
         res.put("attemptId", attemptId);
@@ -265,7 +312,17 @@ public class StudyService {
 
     // ---------------- PDF 批改报告生成与归档 ----------------
 
-    @Transactional
+    private record PdfOutcome(String url, String error) {}
+
+    private PdfOutcome safeGeneratePdf(String uid, List<Long> qids, Long paperId, boolean english) {
+        try {
+            String url = txTemplate.execute(status -> generateGradingPdf(uid, qids, paperId, english));
+            return new PdfOutcome(url != null ? url : "", null);
+        } catch (Exception e) {
+            return new PdfOutcome("", "判卷成绩已保存，但 PDF 报告生成失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+        }
+    }
+
     public String generateReport(Map<String, Object> body) {
         String uid = CurrentUser.uid();
         List<Long> qids = new ArrayList<>();
@@ -294,12 +351,18 @@ public class StudyService {
     }
 
     private String generateGradingPdf(String uid, List<Long> qids, Long paperId, boolean english) {
-        String stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
+        String stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS"));
         String dirPath = english ? reportEngDir : reportDir;
         File dir = new File(dirPath);
         if (!dir.exists()) dir.mkdirs();
-        String fileName = "批改报告_" + (english ? "考研英语" : (paperId != null ? "整卷" : "专项")) + "_" + stamp + ".pdf";
+        String baseName = "批改报告_" + (english ? "考研英语" : (paperId != null ? "整卷" : "专项")) + "_" + stamp;
+        String fileName = baseName + ".pdf";
         File file = new File(dir, fileName);
+        int seq = 1;
+        while (file.exists()) {
+            fileName = baseName + "-" + (seq++) + ".pdf";
+            file = new File(dir, fileName);
+        }
 
         StringBuilder html = new StringBuilder();
         html.append("<html><head><meta charset='utf-8'/><style>")
@@ -330,7 +393,7 @@ public class StudyService {
             BigDecimal max = (BigDecimal) r.get("max_score");
             totalGot = totalGot.add(got);
             totalMax = totalMax.add(max);
-            if (Integer.valueOf(1).equals(((Number) r.get("is_ok")).intValue())) okCount++;
+            if (isOne(r.get("is_ok"))) okCount++;
         }
         html.append("<h1>考研书斋 · 批改报告</h1><div class='sub'>范围：").append(escape(scopeLabel))
                 .append(" ｜ 生成时间：").append(LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")))
@@ -378,6 +441,14 @@ public class StudyService {
                 uid, "批改报告 " + scopeLabel, english ? "english" : "grading", dbRel, scopeLabel, paperId,
                 writeJson(Map.of("url", relWebPath, "total", totalGot, "max", totalMax, "count", qids.size())));
         return relWebPath;
+    }
+
+    private boolean isOne(Object v) {
+        if (v == null) return false;
+        if (v instanceof Boolean b) return b;
+        if (v instanceof Number n) return n.intValue() == 1;
+        String s = String.valueOf(v).trim();
+        return "1".equals(s) || "true".equalsIgnoreCase(s);
     }
 
     private String nvl(String s) { return s == null ? "" : s; }

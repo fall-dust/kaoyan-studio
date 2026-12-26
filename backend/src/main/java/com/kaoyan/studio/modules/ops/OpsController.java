@@ -4,11 +4,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kaoyan.studio.common.ApiResult;
 import com.kaoyan.studio.common.BizException;
 import com.kaoyan.studio.common.CurrentUser;
+import com.kaoyan.studio.modules.ai.AiEngine;
+import com.kaoyan.studio.modules.undo.UndoService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -25,11 +28,16 @@ public class OpsController implements ApplicationRunner {
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final String uploadDir;
+    private final UndoService undoService;
+    private final AiEngine aiEngine;
 
-    public OpsController(JdbcTemplate jdbc, ObjectMapper objectMapper, @Value("${kaoyan.upload-dir}") String uploadDir) {
+    public OpsController(JdbcTemplate jdbc, ObjectMapper objectMapper, @Value("${kaoyan.upload-dir}") String uploadDir,
+                         UndoService undoService, AiEngine aiEngine) {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.uploadDir = uploadDir;
+        this.undoService = undoService;
+        this.aiEngine = aiEngine;
     }
 
     // ==================== 初始化种子数据 ====================
@@ -90,6 +98,7 @@ public class OpsController implements ApplicationRunner {
 
     // ==================== 题卡模块 CRUD 与铁律校验 ====================
 
+    @PreAuthorize("hasAuthority('content:write')")
     @GetMapping("/api/card-modules")
     public ApiResult<List<Map<String, Object>>> cardModules() {
         List<Map<String, Object>> list = jdbc.queryForList("SELECT * FROM studio_card_module ORDER BY sort_order, id");
@@ -99,6 +108,7 @@ public class OpsController implements ApplicationRunner {
         return ApiResult.ok(list);
     }
 
+    @PreAuthorize("hasAuthority('content:write')")
     @PostMapping("/api/card-modules")
     public ApiResult<Map<String, Object>> saveCardModule(@RequestBody Map<String, Object> body) {
         String code = String.valueOf(body.getOrDefault("code", "mod-" + UUID.randomUUID().toString().substring(0, 6)));
@@ -140,16 +150,15 @@ public class OpsController implements ApplicationRunner {
         return ApiResult.ok(Map.of("id", mid, "linkedModules", otherModules, "linkHint", "修改本模块后请评估上述关联模块的口径是否需同步调整（固定模块不可删除）"));
     }
 
+    @PreAuthorize("hasAuthority('content:write')")
     @DeleteMapping("/api/card-modules/{id}")
-    public ApiResult<Void> deleteCardModule(@PathVariable Long id) {
-        Integer fixed = jdbc.queryForObject("SELECT is_fixed FROM studio_card_module WHERE id=?", Integer.class, id);
-        if (fixed != null && fixed == 1) throw new BizException("固定模块不可删除（AI 与用户只可修改标题、位置与写法）");
-        jdbc.update("DELETE FROM studio_card_module WHERE id=?", id);
-        return ApiResult.ok();
+    public ApiResult<Map<String, Object>> deleteCardModule(@PathVariable Long id) {
+        return ApiResult.ok(undoService.executeDirect("OPS_DELETE", Map.of("kind", "card-module", "id", id)));
     }
 
     // ==================== 自定义数据模块（元数据 + 字段 + 记录全 CRUD） ====================
 
+    @PreAuthorize("hasAuthority('content:write')")
     @GetMapping("/api/data-modules")
     public ApiResult<List<Map<String, Object>>> dataModules() {
         List<Map<String, Object>> list = jdbc.queryForList("SELECT * FROM studio_data_module WHERE deleted_at IS NULL ORDER BY id");
@@ -161,6 +170,7 @@ public class OpsController implements ApplicationRunner {
         return ApiResult.ok(list);
     }
 
+    @PreAuthorize("hasAuthority('content:write')")
     @PostMapping("/api/data-modules")
     public ApiResult<Map<String, Object>> saveDataModule(@RequestBody Map<String, Object> body) {
         String code = body.get("code") != null ? String.valueOf(body.get("code")) : "dm-" + UUID.randomUUID().toString().substring(0, 8);
@@ -175,12 +185,26 @@ public class OpsController implements ApplicationRunner {
         return ApiResult.ok(jdbc.queryForMap("SELECT * FROM studio_data_module WHERE code=?", code));
     }
 
+    @PreAuthorize("hasAuthority('content:write')")
     @DeleteMapping("/api/data-modules/{id}")
-    public ApiResult<Void> deleteDataModule(@PathVariable Long id) {
-        jdbc.update("UPDATE studio_data_module SET deleted_at=NOW() WHERE id=?", id);
-        return ApiResult.ok();
+    public ApiResult<Map<String, Object>> deleteDataModule(@PathVariable Long id) {
+        return ApiResult.ok(undoService.executeDirect("OPS_DELETE", Map.of("kind", "data-module", "id", id)));
     }
 
+    @GetMapping("/api/data-modules/deleted/list")
+    @PreAuthorize("hasAuthority('content:write')")
+    public ApiResult<List<Map<String, Object>>> deletedDataModules() {
+        return ApiResult.ok(jdbc.queryForList("SELECT * FROM studio_data_module WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC"));
+    }
+
+    @PostMapping("/api/data-modules/{id}/restore")
+    @PreAuthorize("hasAuthority('content:write')")
+    public ApiResult<Map<String, Object>> restoreDataModule(@PathVariable Long id) {
+        jdbc.update("UPDATE studio_data_module SET deleted_at=NULL WHERE id=? AND deleted_at IS NOT NULL", id);
+        return ApiResult.ok(jdbc.queryForMap("SELECT * FROM studio_data_module WHERE id=?", id));
+    }
+
+    @PreAuthorize("hasAuthority('content:write')")
     @PostMapping("/api/data-modules/{id}/fields")
     public ApiResult<Void> saveDataField(@PathVariable Long id, @RequestBody Map<String, Object> body) {
         String key = String.valueOf(body.getOrDefault("fieldKey", "field_" + System.currentTimeMillis()));
@@ -190,12 +214,13 @@ public class OpsController implements ApplicationRunner {
         return ApiResult.ok();
     }
 
+    @PreAuthorize("hasAuthority('content:write')")
     @DeleteMapping("/api/data-fields/{fieldId}")
-    public ApiResult<Void> deleteDataField(@PathVariable Long fieldId) {
-        jdbc.update("DELETE FROM studio_data_module_field WHERE id=?", fieldId);
-        return ApiResult.ok();
+    public ApiResult<Map<String, Object>> deleteDataField(@PathVariable Long fieldId) {
+        return ApiResult.ok(undoService.executeDirect("OPS_DELETE", Map.of("kind", "data-field", "id", fieldId)));
     }
 
+    @PreAuthorize("hasAuthority('content:write')")
     @GetMapping("/api/data-modules/{id}/records")
     public ApiResult<List<Map<String, Object>>> dataRecords(@PathVariable Long id) {
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM studio_data_module_record WHERE module_id=? ORDER BY id DESC", id);
@@ -203,6 +228,7 @@ public class OpsController implements ApplicationRunner {
         return ApiResult.ok(rows);
     }
 
+    @PreAuthorize("hasAuthority('content:write')")
     @PostMapping("/api/data-modules/{id}/records")
     public ApiResult<Map<String, Object>> saveDataRecord(@PathVariable Long id, @RequestBody Map<String, Object> body) {
         Map<String, Object> payload = body.get("body") instanceof Map<?, ?> m ? (Map<String, Object>) m : body;
@@ -227,23 +253,26 @@ public class OpsController implements ApplicationRunner {
         return ApiResult.ok(Map.of("recordKey", recordKey));
     }
 
+    @PreAuthorize("hasAuthority('content:write')")
     @DeleteMapping("/api/data-records/{id}")
-    public ApiResult<Void> deleteDataRecord(@PathVariable Long id) {
-        jdbc.update("DELETE FROM studio_data_module_record WHERE id=?", id);
-        return ApiResult.ok();
+    public ApiResult<Map<String, Object>> deleteDataRecord(@PathVariable Long id) {
+        return ApiResult.ok(undoService.executeDirect("OPS_DELETE", Map.of("kind", "data-record", "id", id)));
     }
 
     // ==================== 知识库 CRUD ====================
 
+    @PreAuthorize("hasAuthority('study:self') or hasAuthority('content:read')")
     @GetMapping("/api/kb")
     public ApiResult<List<Map<String, Object>>> kbList(@RequestParam(required = false) String keyword) {
+        String uid = CurrentUser.uid();
         String like = keyword != null && !keyword.isBlank() ? "%" + keyword + "%" : null;
         if (like != null) {
-            return ApiResult.ok(jdbc.queryForList("SELECT * FROM studio_kb_doc WHERE title LIKE ? OR content_md LIKE ? ORDER BY pinned DESC, updated_at DESC", like, like));
+            return ApiResult.ok(jdbc.queryForList("SELECT * FROM studio_kb_doc WHERE (uid=? OR uid IS NULL) AND (title LIKE ? OR content_md LIKE ?) ORDER BY pinned DESC, updated_at DESC", uid, like, like));
         }
-        return ApiResult.ok(jdbc.queryForList("SELECT * FROM studio_kb_doc ORDER BY pinned DESC, updated_at DESC"));
+        return ApiResult.ok(jdbc.queryForList("SELECT * FROM studio_kb_doc WHERE uid=? OR uid IS NULL ORDER BY pinned DESC, updated_at DESC", uid));
     }
 
+    @PreAuthorize("hasAuthority('study:self')")
     @PostMapping("/api/kb")
     public ApiResult<Map<String, Object>> saveKb(@RequestBody Map<String, Object> body) {
         String title = String.valueOf(body.getOrDefault("title", "未命名笔记"));
@@ -252,8 +281,12 @@ public class OpsController implements ApplicationRunner {
         boolean pinned = toBool(body.get("pinned"));
         String spaceKey = String.valueOf(body.getOrDefault("space_key", body.getOrDefault("spaceKey", "default")));
         if (body.get("id") != null) {
-            jdbc.update("UPDATE studio_kb_doc SET title=?, category=?, content_md=?, pinned=?, space_key=?, updated_at=NOW(3) WHERE id=?",
-                    title, category, content, pinned ? 1 : 0, spaceKey, body.get("id"));
+            boolean canEditGlobal = SecurityContextHolder.getContext().getAuthentication() != null
+                    && SecurityContextHolder.getContext().getAuthentication().getAuthorities().stream()
+                        .anyMatch(a -> "content:write".equals(a.getAuthority()));
+            int updated = jdbc.update("UPDATE studio_kb_doc SET title=?, category=?, content_md=?, pinned=?, space_key=?, updated_at=NOW(3) WHERE id=? AND (uid=? OR (uid IS NULL AND ?))",
+                    title, category, content, pinned ? 1 : 0, spaceKey, body.get("id"), CurrentUser.uid(), canEditGlobal ? 1 : 0);
+            if (updated == 0) throw new BizException(403, "无权修改其他用户的知识库笔记");
             return ApiResult.ok(jdbc.queryForMap("SELECT * FROM studio_kb_doc WHERE id=?", body.get("id")));
         } else {
             jdbc.update("INSERT INTO studio_kb_doc(space_key, uid, title, category, content_md, pinned) VALUES(?,?,?,?,?,?)",
@@ -263,14 +296,15 @@ public class OpsController implements ApplicationRunner {
         }
     }
 
+    @PreAuthorize("hasAuthority('study:self')")
     @DeleteMapping("/api/kb/{id}")
-    public ApiResult<Void> deleteKb(@PathVariable Long id) {
-        jdbc.update("DELETE FROM studio_kb_doc WHERE id=?", id);
-        return ApiResult.ok();
+    public ApiResult<Map<String, Object>> deleteKb(@PathVariable Long id) {
+        return ApiResult.ok(undoService.executeDirect("OPS_DELETE", Map.of("kind", "kb", "id", id)));
     }
 
     // ==================== 每日一句（分类 / 句子 / 每日安排 全部 CRUD） ====================
 
+    @PreAuthorize("hasAnyAuthority('content:read','study:self')")
     @GetMapping("/api/daily")
     public ApiResult<Map<String, Object>> dailyAll() {
         return ApiResult.ok(Map.of(
@@ -280,6 +314,7 @@ public class OpsController implements ApplicationRunner {
         ));
     }
 
+    @PreAuthorize("hasAnyAuthority('content:read','study:self')")
     @GetMapping("/api/daily/today")
     public ApiResult<Object> todayLine() {
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT d.*, c.label AS category_label FROM studio_daily_quote_day d JOIN studio_daily_category c ON c.id=d.category_id WHERE d.day_date=?", LocalDate.now());
@@ -288,6 +323,7 @@ public class OpsController implements ApplicationRunner {
         return ApiResult.ok(lines.isEmpty() ? null : lines.get(0));
     }
 
+    @PreAuthorize("hasAuthority('content:write')")
     @PostMapping("/api/daily/category")
     public ApiResult<Void> saveDailyCategory(@RequestBody Map<String, Object> body) {
         String code = String.valueOf(body.getOrDefault("code", "cat-" + System.currentTimeMillis()));
@@ -300,6 +336,7 @@ public class OpsController implements ApplicationRunner {
         return ApiResult.ok();
     }
 
+    @PreAuthorize("hasAuthority('content:write')")
     @PostMapping("/api/daily/line")
     public ApiResult<Void> saveDailyLine(@RequestBody Map<String, Object> body) {
         long catId = Long.parseLong(String.valueOf(body.get("categoryId")));
@@ -315,12 +352,13 @@ public class OpsController implements ApplicationRunner {
         return ApiResult.ok();
     }
 
+    @PreAuthorize("hasAuthority('content:write')")
     @DeleteMapping("/api/daily/line/{id}")
-    public ApiResult<Void> deleteDailyLine(@PathVariable Long id) {
-        jdbc.update("DELETE FROM studio_daily_line WHERE id=?", id);
-        return ApiResult.ok();
+    public ApiResult<Map<String, Object>> deleteDailyLine(@PathVariable Long id) {
+        return ApiResult.ok(undoService.executeDirect("OPS_DELETE", Map.of("kind", "daily-line", "id", id)));
     }
 
+    @PreAuthorize("hasAuthority('content:write')")
     @PostMapping("/api/daily/day")
     public ApiResult<Void> saveDailyDay(@RequestBody Map<String, Object> body) {
         String day = String.valueOf(body.getOrDefault("dayDate", LocalDate.now().format(DateTimeFormatter.ISO_DATE)));
@@ -333,6 +371,7 @@ public class OpsController implements ApplicationRunner {
     // ==================== 图片/文件上传（题干插图、复现作答图） ====================
 
     @PostMapping("/api/files/upload")
+    @PreAuthorize("hasAuthority('study:self')")
     public ApiResult<Map<String, Object>> upload(@RequestParam("file") MultipartFile file, @RequestParam(required = false) String subDir) throws Exception {
         if (file.isEmpty()) throw new BizException("上传文件不能为空");
         String orig = file.getOriginalFilename() == null ? "image.png" : file.getOriginalFilename();
@@ -351,36 +390,162 @@ public class OpsController implements ApplicationRunner {
         return ApiResult.ok(Map.of("url", "/uploads/" + relPath, "relPath", relPath, "name", orig, "size", target.length()));
     }
 
+    @PreAuthorize("hasAuthority('content:write')")
     @GetMapping("/api/files")
     public ApiResult<List<Map<String, Object>>> files() {
         return ApiResult.ok(jdbc.queryForList("SELECT id, original_name AS originalName, rel_path AS relPath, mime, size_bytes AS sizeBytes, created_at AS createdAt FROM studio_sys_file ORDER BY id DESC LIMIT 300"));
     }
 
+    @PreAuthorize("hasAuthority('content:write')")
     @DeleteMapping("/api/files/{id}")
-    public ApiResult<Void> deleteFile(@PathVariable Long id) throws Exception {
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT rel_path FROM studio_sys_file WHERE id=?", id);
-        if (!rows.isEmpty()) {
-            File f = new File(uploadDir, String.valueOf(rows.get(0).get("rel_path")));
-            if (f.exists() && f.getCanonicalPath().startsWith(new File(uploadDir).getCanonicalPath())) f.delete();
+    public ApiResult<Map<String, Object>> deleteFile(@PathVariable Long id) {
+        return ApiResult.ok(undoService.executeDirect("OPS_DELETE", Map.of("kind", "file", "id", id)));
+    }
+
+    // ==================== 每日一句 AI 解析 / 生成 / 校验（P2-4） ====================
+
+    @PostMapping("/api/daily/parse")
+    @PreAuthorize("hasAuthority('content:write')")
+    public ApiResult<Map<String, Object>> parseDailyText(@RequestBody Map<String, Object> body) {
+        String raw = String.valueOf(body.getOrDefault("text", ""));
+        long catId = body.get("categoryId") != null ? Long.parseLong(String.valueOf(body.get("categoryId"))) : defaultDailyCategoryId();
+        if (raw.isBlank()) throw new BizException("请提供要解析的文本内容");
+        List<Map<String, Object>> items = new ArrayList<>();
+        try {
+            String out = aiEngine.callText(
+                "你是名句解析助手。从用户文本中抽取适合考研每日一句的佳句（名言、哲理句、激励句），输出纯 JSON 数组，每项字段：text(句子正文), characterName(人物/出处人物，可空), source(出处书名，可空), note(简短赏析，可空)。不要输出多余解释。",
+                raw.length() > 6000 ? raw.substring(0, 6000) : raw, 3000);
+            String json = extractJsonArray(out);
+            if (json != null) {
+                for (Object o : objectMapper.readValue(json, List.class)) {
+                    if (o instanceof Map<?, ?> m) items.add(normalizeDailyItem(m, catId));
+                }
+            }
+        } catch (Exception ignored) {}
+        if (items.isEmpty()) {
+            // AI 不可用或返回非 JSON 时的确定性规则兜底：按标点/换行拆分非空句段
+            for (String part : raw.split("[\r\n]+|[。！？]\s*")) {
+                String s = part.trim();
+                if (s.length() >= 6 && s.length() <= 160) items.add(Map.of("categoryId", catId, "text", s, "characterName", "", "source", "", "note", ""));
+            }
         }
-        jdbc.update("DELETE FROM studio_sys_file WHERE id=?", id);
-        return ApiResult.ok();
+        return ApiResult.ok(Map.of("items", items, "count", items.size()));
+    }
+
+    @PostMapping("/api/daily/gen")
+    @PreAuthorize("hasAuthority('content:write')")
+    public ApiResult<Map<String, Object>> genDailyLines(@RequestBody Map<String, Object> body) {
+        long catId = body.get("categoryId") != null ? Long.parseLong(String.valueOf(body.get("categoryId"))) : defaultDailyCategoryId();
+        String label = jdbc.queryForObject("SELECT label FROM studio_daily_category WHERE id=?", String.class, catId);
+        int count = body.get("count") != null ? Math.max(1, Math.min(20, Integer.parseInt(String.valueOf(body.get("count"))))) : 5;
+        String theme = String.valueOf(body.getOrDefault("theme", label != null ? label : "考研励志"));
+        String out = aiEngine.callText(
+            "你是考研每日一句编辑。生成 " + count + " 条不同出处、真实可信、适合「" + theme + "」主题的佳句，严禁编造名人名言出处。输出纯 JSON 数组，每项字段：text(句子正文), characterName(作者/人物), source(出处，无确切出处则写“谚语”或留空，不要虚构书名), note(30字内赏析)。不要输出多余解释。",
+            "请生成 " + count + " 条关于「" + theme + "」的佳句", 3000);
+        List<Map<String, Object>> items = new ArrayList<>();
+        String json = extractJsonArray(out);
+        if (json != null) {
+            try {
+                for (Object o : objectMapper.readValue(json, List.class)) {
+                    if (o instanceof Map<?, ?> m) items.add(normalizeDailyItem(m, catId));
+                }
+            } catch (Exception e) { throw new BizException("生成结果解析失败：" + e.getMessage()); }
+        }
+        if (items.isEmpty()) throw new BizException("AI 未返回可用的佳句，请重试");
+        int saved = 0;
+        if (Boolean.parseBoolean(String.valueOf(body.getOrDefault("save", false)))) {
+            for (Map<String, Object> it : items) {
+                jdbc.update("INSERT INTO studio_daily_line(category_id, text, character_name, source, note) VALUES(?,?,?,?,?)",
+                        catId, it.get("text"), it.get("characterName"), it.get("source"), it.get("note"));
+                saved++;
+            }
+        }
+        return ApiResult.ok(Map.of("items", items, "count", items.size(), "saved", saved));
+    }
+
+    @PostMapping("/api/daily/verify")
+    @PreAuthorize("hasAuthority('content:write')")
+    public ApiResult<Map<String, Object>> verifyDailyLine(@RequestBody Map<String, Object> body) {
+        String text = String.valueOf(body.getOrDefault("text", ""));
+        if (text.isBlank()) throw new BizException("请提供要核查的句子");
+        String source = String.valueOf(body.getOrDefault("source", ""));
+        String author = String.valueOf(body.getOrDefault("characterName", ""));
+        String out = aiEngine.callText(
+            "你是严谨的名言出处核查助手。核查给定句子、作者与出处是否匹配可信，不确定时明确说明不确定，严禁编造。输出纯 JSON 对象：{verdict: '可信'|'存疑'|'不建议采用', note: '30字内说明'}。",
+            "句子：" + text + "\n作者：" + author + "\n出处：" + source, 800);
+        String note = out, verdict = "存疑";
+        try {
+            int s = out.indexOf('{'), e = out.lastIndexOf('}');
+            if (s >= 0 && e > s) {
+                Map<?, ?> m = objectMapper.readValue(out.substring(s, e + 1), Map.class);
+                verdict = String.valueOf( (m.get("verdict") != null ? m.get("verdict") : verdict) );
+                note = String.valueOf( (m.get("note") != null ? m.get("note") : out) );
+            }
+        } catch (Exception ignored) {}
+        return ApiResult.ok(Map.of("verdict", verdict, "note", note));
+    }
+
+    @GetMapping("/api/ops/logs")
+    @PreAuthorize("hasAuthority('ops:system') or hasAuthority('audit:read') or hasAuthority('system:admin')")
+    public ApiResult<Map<String, Object>> runtimeLogs(@RequestParam(defaultValue = "out") String type,
+                                                       @RequestParam(defaultValue = "200") int lines) throws Exception {
+        int limit = Math.max(1, Math.min(1000, lines));
+        String name = "err".equalsIgnoreCase(type) ? "backend-8788.err.log" : "backend-8788.out.log";
+        File dir = new File("E:/0/考研/智能体工作空间/kaoyan-studio/runtime/logs");
+        File f = new File(dir, name);
+        if (!f.exists()) {
+            // 兜底：在运行目录下找任何 backend-*.err.log / out.log
+            File[] found = dir.listFiles((d, n) -> n.endsWith(name));
+            if (found != null && found.length > 0) f = found[0];
+        }
+        List<String> tail = new ArrayList<>();
+        if (f.exists()) {
+            List<String> all = Files.readAllLines(f.toPath());
+            int from = Math.max(0, all.size() - limit);
+            tail = all.subList(from, all.size());
+        }
+        return ApiResult.ok(Map.of("file", f.getName(), "exists", f.exists(), "lines", tail, "count", tail.size()));
+    }
+
+    private long defaultDailyCategoryId() {
+        List<Long> ids = jdbc.queryForList("SELECT id FROM studio_daily_category ORDER BY sort_order, id LIMIT 1", Long.class);
+        if (!ids.isEmpty()) return ids.get(0);
+        jdbc.update("INSERT INTO studio_daily_category(code, label) VALUES('default','名句')");
+        return jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+    }
+
+    private String extractJsonArray(String s) {
+        if (s == null) return null;
+        int a = s.indexOf('['), b = s.lastIndexOf(']');
+        return a >= 0 && b > a ? s.substring(a, b + 1) : null;
+    }
+
+    private Map<String, Object> normalizeDailyItem(Map<?, ?> m, long catId) {
+        String text = String.valueOf( (m.get("text") != null ? m.get("text") : "") ).trim();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("categoryId", catId);
+        out.put("text", text);
+        out.put("characterName", String.valueOf( (m.get("characterName") != null ? m.get("characterName") : "") ));
+        out.put("source", String.valueOf( (m.get("source") != null ? m.get("source") : "") ));
+        out.put("note", String.valueOf( (m.get("note") != null ? m.get("note") : "") ));
+        return out;
     }
 
     // ==================== 运行时统计看板（数据全部来自真实业务表实时聚合） ====================
 
+    @PreAuthorize("hasAnyAuthority('study:self','content:read')")
     @GetMapping("/api/stats/overview")
     public ApiResult<Map<String, Object>> overview() {
         String uid = CurrentUser.uid();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("questionTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_question", Integer.class));
-        out.put("bankTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_bank", Integer.class));
-        out.put("paperTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_paper", Integer.class));
-        out.put("bankGroupTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_bank_group", Integer.class));
-        out.put("viewTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_view_def WHERE enabled=1", Integer.class));
-        out.put("kbTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_kb_doc", Integer.class));
+        out.put("bankTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_bank WHERE scope_type='SYSTEM' OR (scope_type='USER' AND uid=?)", Integer.class, uid));
+        out.put("paperTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_paper WHERE scope_type='SYSTEM' OR (scope_type='USER' AND uid=?)", Integer.class, uid));
+        out.put("bankGroupTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_bank_group WHERE scope_type='SYSTEM' OR (scope_type='USER' AND uid=?)", Integer.class, uid));
+        out.put("viewTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_view_def WHERE enabled=1 AND (scope_type='SYSTEM' OR (scope_type='USER' AND uid=?))", Integer.class, uid));
+        out.put("kbTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_kb_doc WHERE uid=? OR uid IS NULL", Integer.class, uid));
         out.put("gradedTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_answer_record WHERE uid=?", Integer.class, uid));
-        out.put("poolTotal", jdbc.queryForObject("SELECT COUNT(DISTINCT question_id) FROM (SELECT question_id FROM studio_question_user_meta WHERE uid=? AND in_pool=1 AND (pool_manual_out=0 OR pool_manual_out IS NULL) UNION SELECT question_id FROM studio_bank_item WHERE bank_id IN (SELECT id FROM studio_bank WHERE kind='WRONG')) t WHERE question_id NOT IN (SELECT question_id FROM studio_question_user_meta WHERE uid=? AND pool_manual_out=1)", Integer.class, uid, uid));
+        out.put("poolTotal", jdbc.queryForObject("SELECT COUNT(DISTINCT question_id) FROM (SELECT question_id FROM studio_question_user_meta WHERE uid=? AND in_pool=1 AND (pool_manual_out=0 OR pool_manual_out IS NULL) UNION SELECT bi.question_id FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE b.kind='WRONG' AND b.scope_type='USER' AND b.uid=?) t WHERE question_id NOT IN (SELECT question_id FROM studio_question_user_meta WHERE uid=? AND pool_manual_out=1)", Integer.class, uid, uid, uid));
         out.put("studySeconds", jdbc.queryForObject("SELECT COALESCE(SUM(seconds),0) FROM studio_study_time_log WHERE uid=?", Integer.class, uid));
         out.put("todaySeconds", jdbc.queryForObject("SELECT COALESCE(SUM(seconds),0) FROM studio_study_time_log WHERE uid=? AND DATE(created_at)=CURDATE()", Integer.class, uid));
         out.put("avgScoreRatio", jdbc.queryForObject("SELECT ROUND(COALESCE(SUM(got_score)/NULLIF(SUM(max_score),0),0)*100, 1) FROM studio_answer_record WHERE uid=?", BigDecimal.class, uid));

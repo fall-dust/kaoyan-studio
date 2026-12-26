@@ -43,17 +43,12 @@ public class StudyInsightController {
     public ApiResult<Map<String, Object>> archive(@RequestParam(required = false) String viewKey,
                                                  @RequestParam(required = false) Long viewId) {
         String uid = CurrentUser.uid();
-        List<Map<String, Object>> vrows;
-        if (viewKey != null && !viewKey.isBlank()) {
-            vrows = jdbc.queryForList("SELECT * FROM studio_view_def WHERE view_key=? LIMIT 1", viewKey);
-        } else if (viewId != null) {
-            vrows = jdbc.queryForList("SELECT * FROM studio_view_def WHERE id=? LIMIT 1", viewId);
-        } else {
-            throw new BizException("请指定 viewKey 或 viewId");
-        }
+        List<Map<String, Object>> vrows = com.kaoyan.studio.modules.paper.ViewService.resolveViewRows(jdbc, viewKey, viewId);
+        if (viewKey == null && viewId == null) throw new BizException("请指定 viewKey 或 viewId");
         if (vrows.isEmpty()) throw new BizException(404, "视图不存在");
         Map<String, Object> v = vrows.get(0);
         Long vid = ((Number) v.get("id")).longValue();
+        viewService.assertViewReadable(vid);
 
         List<Long> qids = viewService.resolveQuestionIds(vid);
         if (qids.isEmpty() && v.get("paper_id") != null) {
@@ -206,8 +201,8 @@ public class StudyInsightController {
                 "SELECT SUM(CASE WHEN m.in_pool=1 THEN 1 ELSE 0 END) AS inPool, SUM(m.starred) AS starred " +
                         "FROM studio_question_user_meta m JOIN studio_question q ON q.id=m.question_id WHERE m.uid=? " + cond, uid);
         Long noteCount = jdbc.queryForObject("SELECT COUNT(*) FROM studio_question_user_meta m JOIN studio_question q ON q.id=m.question_id WHERE m.uid=? AND m.personal_note IS NOT NULL AND m.personal_note<>'' " + cond, Long.class, uid);
-        Long kbCount = jdbc.queryForObject("SELECT COUNT(*) FROM studio_kb_doc", Long.class);
-        Map<String, Object> timeKpi = jdbc.queryForMap("SELECT COALESCE(SUM(seconds),0) AS sec, COUNT(DISTINCT question_id) AS timedQ FROM studio_study_time_log");
+        Long kbCount = jdbc.queryForObject("SELECT COUNT(*) FROM studio_kb_doc WHERE uid=? OR uid IS NULL", Long.class, uid);
+        Map<String, Object> timeKpi = jdbc.queryForMap("SELECT COALESCE(SUM(seconds),0) AS sec, COUNT(DISTINCT question_id) AS timedQ FROM studio_study_time_log WHERE uid=?", uid);
 
         long sec = num(timeKpi.get("sec"));
         BigDecimal okQ = dec(ansKpi.get("okQ")), gradedQ = dec(ansKpi.get("gradedQ"));
@@ -323,7 +318,7 @@ public class StudyInsightController {
         // 停留时长 Top 10
         List<Map<String, Object>> timeTop = jdbc.queryForList(
                 "SELECT q.id, q.qid, LEFT(q.stem_md, 80) AS preview, SUM(t.seconds) AS seconds FROM studio_study_time_log t " +
-                        "JOIN studio_question q ON q.id=t.question_id WHERE 1=1 " + cond.replace("q.", "q.") + " GROUP BY q.id ORDER BY seconds DESC LIMIT 10");
+                        "JOIN studio_question q ON q.id=t.question_id WHERE t.uid=? AND 1=1 " + cond + " GROUP BY q.id ORDER BY seconds DESC LIMIT 10", uid);
         out.put("timeTop", timeTop);
 
         // 最近判卷动态
@@ -341,6 +336,7 @@ public class StudyInsightController {
     public ApiResult<Map<String, Object>> judgeLog(@RequestParam(defaultValue = "all") String scope,
                                                   @RequestParam(defaultValue = "all") String filter,
                                                   @RequestParam(required = false) String keyword,
+                                                  @RequestParam(required = false) String qType,
                                                   @RequestParam(defaultValue = "1") int page,
                                                   @RequestParam(defaultValue = "30") int size) {
         String uid = CurrentUser.uid();
@@ -348,6 +344,11 @@ public class StudyInsightController {
         List<Object> args = new ArrayList<>(); args.add(uid);
         if ("wrong".equals(filter)) where.append(" AND r.is_ok=0 ");
         if ("part".equals(filter)) where.append(" AND r.got_score>0 AND r.is_ok=0 ");
+        if ("right".equals(filter)) where.append(" AND r.is_ok=1 ");
+        if (qType != null && List.of("choice", "fill", "essay").contains(qType)) {
+            where.append(" AND q.q_type=? ");
+            args.add(qType);
+        }
         if (keyword != null && !keyword.isBlank()) {
             where.append(" AND (q.qid LIKE ? OR q.stem_md LIKE ? OR q.chapter_name LIKE ?) ");
             String kw = "%" + keyword.trim() + "%";
@@ -368,31 +369,158 @@ public class StudyInsightController {
 
     @GetMapping("/api/study/kp-index")
     public ApiResult<Map<String, Object>> kpIndex(@RequestParam(defaultValue = "ds") String book) {
-        String bookCol = "math".equals(book) ? "数学" : book;
-        List<Map<String, Object>> qs = jdbc.queryForList(
-                "SELECT q.id, q.qid, COALESCE(NULLIF(q.chapter_name,''), '其它/综合') AS chapter, q.max_score AS maxScore, r.got_score AS score, r.is_ok AS isOk " +
-                        "FROM studio_question q LEFT JOIN studio_answer_record r ON r.question_id=q.id AND r.uid=? WHERE q.book_name=? ORDER BY q.qid", CurrentUser.uid(), bookCol);
-        TreeSet<String> yearSet = new TreeSet<>();
-        Pattern yp = Pattern.compile("(19|20)\\d{2}");
-        Map<String, TreeMap<String, List<Map<String, Object>>>> matrix = new TreeMap<>();
-        Map<String, Integer> totals = new TreeMap<>();
+        String where;
+        String[] params;
+        String uid = CurrentUser.uid();
+        switch (book) {
+            case "math-gs" -> {
+                // 数二非线代即高数：漏标/空 section 兜底进高数，保证不漏题、零人工维护
+                where = "q.book_name='数学' AND (q.section IS NULL OR q.section='' OR q.section NOT IN ('线代','线性代数'))";
+                params = new String[]{uid};
+            }
+            case "math-xd" -> {
+                where = "q.book_name='数学' AND q.section IN ('线代','线性代数')";
+                params = new String[]{uid};
+            }
+            case "math" -> {
+                where = "q.book_name='数学'";
+                params = new String[]{uid};
+            }
+            default -> {
+                where = "q.book_name=?";
+                params = new String[]{uid, book};
+            }
+        }
+        // 通过数值外键 studio_bank_item -> studio_bank.paper_id -> studio_paper.id 关联试卷；
+        // 绝不从 qid 字符串正则提取年份或把年份字符串当主键/外键，年份仅作为试卷普通展示属性。
+        String sql = "SELECT q.id, q.qid, COALESCE(q.chapter_name,'') AS tagName, LEFT(COALESCE(q.stem_md,''), 600) AS stemMd, q.max_score AS maxScore, r.got_score AS score, r.is_ok AS isOk, " +
+                "p.id AS paperId, p.year AS paperYear, p.title AS paperTitle " +
+                "FROM studio_question q " +
+                "LEFT JOIN studio_answer_record r ON r.question_id=q.id AND r.uid=? " +
+                "LEFT JOIN (SELECT i.question_id, MIN(b.paper_id) AS paper_id FROM studio_bank_item i JOIN studio_bank b ON b.id=i.bank_id AND b.paper_id IS NOT NULL GROUP BY i.question_id) qb ON qb.question_id=q.id " +
+                "LEFT JOIN studio_paper p ON p.id=qb.paper_id WHERE " + where + " ORDER BY q.id";
+        List<Map<String, Object>> qs = params.length == 1 ? jdbc.queryForList(sql, params) : jdbc.queryForList(sql, params[0], params[1]);
+
+        // 列身份只用真实试卷主键 paperId（key = paper-<id>）；年份只是普通显示属性，同年多卷标签自动附加 paperId 区分
+        Map<Long, Map<String, Object>> paperCols = new HashMap<>();
         for (Map<String, Object> q : qs) {
-            String key = str(q.get("chapter"));
-            Matcher m = yp.matcher(str(q.get("qid")));
-            String year = m.find() ? m.group() : "其它";
-            yearSet.add(year);
-            matrix.computeIfAbsent(key, k -> new TreeMap<>()).computeIfAbsent(year, k -> new ArrayList<>()).add(Map.of(
-                    "id", q.get("id"), "qid", q.get("qid"), "isOk", q.get("isOk") == null ? -1 : num(q.get("isOk")),
-                    "score", q.get("score") == null ? BigDecimal.ZERO : q.get("score"),
-                    "maxScore", q.get("maxScore") == null ? BigDecimal.ZERO : q.get("maxScore")
-            ));
-            totals.merge(key, 1, Integer::sum);
+            if (q.get("paperId") == null) continue;
+            Long pid = ((Number) q.get("paperId")).longValue();
+            paperCols.computeIfAbsent(pid, id -> {
+                Map<String, Object> c = new LinkedHashMap<>();
+                c.put("key", "paper-" + id);
+                c.put("paperId", id);
+                c.put("year", q.get("paperYear"));
+                c.put("paperTitle", str(q.get("paperTitle")));
+                return c;
+            });
         }
-        List<Map<String, Object>> rows = new ArrayList<>();
-        for (Map.Entry<String, TreeMap<String, List<Map<String, Object>>>> e : matrix.entrySet()) {
-            rows.add(Map.of("chapter", e.getKey(), "total", totals.get(e.getKey()), "cells", e.getValue()));
+        List<Map<String, Object>> colList = new ArrayList<>(paperCols.values());
+        colList.sort((a, b) -> {
+            Integer ya = (Integer) a.get("year"), yb = (Integer) b.get("year");
+            if (ya == null && yb == null) return Long.compare((Long) a.get("paperId"), (Long) b.get("paperId"));
+            if (ya == null) return 1;
+            if (yb == null) return -1;
+            if (!ya.equals(yb)) return Integer.compare(ya, yb);
+            return Long.compare((Long) a.get("paperId"), (Long) b.get("paperId"));
+        });
+        Map<String, Integer> labelCount = new HashMap<>();
+        for (Map<String, Object> c : colList) {
+            String base = c.get("year") != null ? String.valueOf(c.get("year")) : str(c.get("paperTitle"));
+            labelCount.merge(base, 1, Integer::sum);
         }
-        return ApiResult.ok(Map.of("book", book, "years", new ArrayList<>(yearSet), "rows", rows));
+        Set<String> seenLabel = new HashSet<>();
+        for (Map<String, Object> c : colList) {
+            String base = c.get("year") != null ? String.valueOf(c.get("year")) : str(c.get("paperTitle"));
+            if (labelCount.get(base) > 1) {
+                c.put("label", seenLabel.contains(base) ? base + "·" + c.get("paperId") : base);
+                seenLabel.add(base);
+            } else {
+                c.put("label", base);
+            }
+        }
+        Set<String> validColKeys = new HashSet<>();
+        for (Map<String, Object> c : colList) validColKeys.add(str(c.get("key")));
+
+        // 两级聚合：大纲主章（KpChapterClassifier 关键词规则实时归类，零人工维护）→ 细考点标签（chapter_name 原文）
+        class Bucket {
+            String name;
+            int total = 0;
+            final Map<String, List<Map<String, Object>>> cells = new LinkedHashMap<>();
+            Bucket(String n) { this.name = n; }
+        }
+        Map<String, Bucket> groupMap = new LinkedHashMap<>();
+        Map<String, Map<String, Bucket>> childMap = new HashMap<>();
+        boolean hasUnassigned = false;
+        for (Map<String, Object> q : qs) {
+            String tagName = str(q.get("tagName")).trim();
+            if (tagName.isEmpty()) tagName = "未标细考点";
+            String stemMd = str(q.get("stemMd"));
+            String groupName = KpChapterClassifier.classify(book, tagName, stemMd);
+            String colKey;
+            if (q.get("paperId") != null) {
+                colKey = "paper-" + ((Number) q.get("paperId")).longValue();
+            } else {
+                colKey = "unassigned";
+                hasUnassigned = true;
+            }
+            if (!validColKeys.contains(colKey) && !"unassigned".equals(colKey)) continue;
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", q.get("id"));
+            item.put("qid", q.get("qid"));
+            item.put("chapterName", tagName);
+            item.put("isOk", q.get("isOk") == null ? -1 : num(q.get("isOk")));
+            item.put("score", q.get("score") == null ? BigDecimal.ZERO : q.get("score"));
+            item.put("maxScore", q.get("maxScore") == null ? BigDecimal.ZERO : q.get("maxScore"));
+
+            Bucket gb = groupMap.computeIfAbsent(groupName, Bucket::new);
+            gb.name = groupName;
+            gb.cells.computeIfAbsent(colKey, k -> new ArrayList<>()).add(item);
+            gb.total++;
+            Map<String, Bucket> cmap = childMap.computeIfAbsent(groupName, k -> new LinkedHashMap<>());
+            Bucket cb = cmap.computeIfAbsent(tagName, Bucket::new);
+            cb.name = tagName;
+            cb.cells.computeIfAbsent(colKey, k -> new ArrayList<>()).add(item);
+            cb.total++;
+        }
+        List<Bucket> gSorted = new ArrayList<>(groupMap.values());
+        gSorted.sort((a, b) -> {
+            int cmp = Integer.compare(KpChapterClassifier.orderOf(book, a.name), KpChapterClassifier.orderOf(book, b.name));
+            return cmp != 0 ? cmp : Integer.compare(b.total, a.total);
+        });
+        List<Map<String, Object>> groups = new ArrayList<>();
+        for (Bucket gb : gSorted) {
+            Map<String, Object> gm = new LinkedHashMap<>();
+            gm.put("key", "g-" + gb.name);
+            gm.put("name", gb.name);
+            gm.put("order", KpChapterClassifier.orderOf(book, gb.name));
+            gm.put("total", gb.total);
+            gm.put("cells", gb.cells);
+            List<Bucket> children = new ArrayList<>(childMap.getOrDefault(gb.name, Map.of()).values());
+            children.sort((a, b) -> a.total != b.total ? Integer.compare(b.total, a.total) : a.name.compareTo(b.name));
+            List<Map<String, Object>> chList = new ArrayList<>();
+            for (Bucket cb : children) {
+                Map<String, Object> cm = new LinkedHashMap<>();
+                cm.put("key", "c-" + gb.name + "-" + cb.name);
+                cm.put("name", cb.name);
+                cm.put("total", cb.total);
+                cm.put("cells", cb.cells);
+                chList.add(cm);
+            }
+            gm.put("children", chList);
+            groups.add(gm);
+        }
+        List<Map<String, Object>> cols = new ArrayList<>(colList);
+        if (hasUnassigned) {
+            Map<String, Object> un = new LinkedHashMap<>();
+            un.put("key", "unassigned"); un.put("paperId", null); un.put("year", null);
+            un.put("paperTitle", "未关联试卷"); un.put("label", "未关联");
+            cols.add(un);
+        }
+        List<String> legacyYears = cols.stream().map(c -> str(c.get("label"))).collect(Collectors.toList());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("book", book); out.put("cols", cols); out.put("years", legacyYears); out.put("groups", groups);
+        return ApiResult.ok(out);
     }
 
     // ==================== 学习中心（收藏 / 笔记 / 试卷进度） ====================

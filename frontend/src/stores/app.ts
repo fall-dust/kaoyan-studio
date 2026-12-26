@@ -30,6 +30,9 @@ export const useAppStore = defineStore('app', {
           sysApi.menusFlat().catch(() => []),
         ])
         this.subsystems = (subs as Subsystem[]).filter(s => s.enabled !== false)
+        if (this.activeSubsystemId != null && !this.subsystems.some(s => s.id === this.activeSubsystemId)) {
+          this.activeSubsystemId = null
+        }
         // menus 可能是树或 flat；统一处理
         const mList: any[] = Array.isArray(menus) ? menus : []
         this.menus = mList

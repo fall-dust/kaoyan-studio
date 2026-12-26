@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NButton, NInput, NSpace, NTag, NInputNumber, NCollapse, NCollapseItem, useMessage, NAlert } from 'naive-ui'
+import { NButton, NInput, NSpace, NTag, NInputNumber, NCollapse, NCollapseItem, NCheckbox, useMessage, NAlert } from 'naive-ui'
 import { studyApi, aiApi } from '@/api'
 import type { QuestionItem } from '@/types'
 import MarkdownView from './MarkdownView.vue'
@@ -81,29 +81,42 @@ async function submitFirstGrade() {
   } catch {} finally { busy.value = false }
 }
 
+const drillResult = ref<any>(null)
+
 async function doManualScore() {
   if (manualScoreVal.value === null || manualScoreVal.value === undefined) { message.warning('请输入核定分数'); return }
   busy.value = true
   try {
-    await studyApi.manualScore({ questionId: props.question.id, score: manualScoreVal.value, userAnswer: essayText.value || choiceLetter.value || fillText.value, paperId: props.paperId || undefined })
-    message.success('手动核定分数已写入首刷档案')
+    const res: any = await studyApi.manualScore({ questionId: props.question.id, score: manualScoreVal.value, userAnswer: essayText.value || choiceLetter.value || fillText.value, paperId: props.paperId || undefined })
+    gradeResult.value = { ...res, score: res?.score ?? manualScoreVal.value }
+    if (gradeResult.value.pdfError) message.warning('分数已更新，但 PDF 生成异常：' + gradeResult.value.pdfError)
+    else message.success('手动核定分数已写入首刷档案' + (gradeResult.value.pdfReport ? '，PDF 批改报告已同步生成' : ''))
     overwriteFirst.value = true
     emit('updated')
   } finally { busy.value = false }
 }
 
-async function submitDrill(skip = false) {
+async function quickManualDrill(result: 'OK' | 'WRONG') {
+  drillManual.value = result
+  await submitDrill(false, result)
+}
+
+async function submitDrill(skip = false, manualOverride?: 'OK' | 'WRONG') {
   busy.value = true
   try {
     if (skip) {
       await studyApi.drillSkip({ questionId: props.question.id, viewId: props.viewId || undefined })
+      drillResult.value = { state: 'SKIP', verdict: 'SKIP' }
       message.success('本轮已标跳过（可随时点「撤回跳过」）')
     } else {
       const content = drillContent.value.trim() || (props.question.qType === 'choice' ? choiceLetter.value : fillText.value || essayText.value)
       const body: any = { questionId: props.question.id, viewId: props.viewId || undefined, contentMd: content, images: drillImages.value }
-      if (drillManual.value === 'OK' || drillManual.value === 'WRONG') body.manualResult = drillManual.value
-      await studyApi.drillSubmit(body)
-      message.success('复现提交完成（复核结论仅写入复现历史，不影响首刷档案）')
+      const mr = manualOverride || drillManual.value
+      if (mr === 'OK' || mr === 'WRONG') body.manualResult = mr
+      const res: any = await studyApi.drillSubmit(body)
+      drillResult.value = res
+      const vLabel = res?.state === 'OK' ? '对' : res?.state === 'SKIP' ? '跳过' : '错'
+      message.success(`复现判定：${vLabel}（仅写入复现历史，不影响首刷档案）`)
       showHistory.value = true
       await loadAttempts()
     }
@@ -125,6 +138,7 @@ async function loadAttempts() {
 async function openReport() {
   const res = await studyApi.generateReport({ questionIds: [props.question.id], viewId: props.viewId || undefined, paperId: props.paperId || undefined })
   if (res?.url) window.open(res.url, '_blank')
+  else message.warning('PDF 报告暂未生成成功，请稍后重试或到「判分记录 / 报告归档」中查看')
 }
 </script>
 
@@ -166,7 +180,7 @@ async function openReport() {
 
       <div style="display:flex; align-items:center; justify-content:space-between; margin-top:12px; flex-wrap:wrap; gap:8px">
         <label style="display:flex; align-items:center; gap:6px; font-size:12px; color:var(--ink-secondary)">
-          <input type="checkbox" v-model="overwriteFirst" /> 覆盖已有首刷档案（二刷不建议覆盖）
+          <NCheckbox v-model:checked="overwriteFirst" size="small">覆盖已有首刷档案（二刷不建议覆盖）</NCheckbox>
         </label>
         <NSpace size="small">
           <NButton size="small" tertiary @click="openReport">PDF 报告</NButton>
@@ -175,15 +189,19 @@ async function openReport() {
       </div>
 
       <NAlert v-if="gradeResult && !gradeResult.alreadyGraded" type="info" :bordered="false" style="margin-top:10px">
-        <div style="font-weight:600; margin-bottom:4px">判卷得分：{{ gradeResult.score ?? gradeResult.record?.got_score ?? '—' }} 分</div>
+        <div style="font-weight:600; margin-bottom:4px">判卷得分：{{ gradeResult.score ?? gradeResult.record?.got_score ?? '—' }} / {{ question.maxScore }} 分</div>
         <div v-if="gradeResult.comment || gradeResult.note || gradeResult.reviewDetail?.comment" style="font-size:12.5px">{{ gradeResult.comment || gradeResult.note || gradeResult.reviewDetail?.comment }}</div>
+        <div v-if="gradeResult.pdfReport" style="margin-top:6px">
+          <a :href="gradeResult.pdfReport" target="_blank" rel="noopener" style="color:var(--brand); font-weight:600; text-decoration:underline">打开本次批改 PDF 报告 ↗</a>
+        </div>
       </NAlert>
+      <NAlert v-if="gradeResult?.pdfError" type="warning" :bordered="false" style="margin-top:8px">成绩已保存，但 PDF 报告生成失败：{{ gradeResult.pdfError }}</NAlert>
     </div>
 
     <!-- 作答区：复现模式 -->
     <div v-else class="answer-area">
-      <div v-if="question.qType === 'choice' && !drillContent" class="opt-grid" style="margin-bottom:8px">
-        <div v-for="o in opts" :key="o.label" class="opt-choice" :class="{ picked: choiceLetter === o.label }" @click="choiceLetter = o.label">
+      <div v-if="question.qType === 'choice'" class="opt-grid" style="margin-bottom:8px">
+        <div v-for="o in opts" :key="o.label" class="opt-choice" :class="{ picked: choiceLetter === o.label }" @click="choiceLetter = o.label; drillContent = ''">
           <span class="opt-letter">{{ o.label }}</span>
           <MarkdownView :text="o.text" compact />
         </div>
@@ -193,12 +211,10 @@ async function openReport() {
 
       <div style="display:flex; justify-content:space-between; align-items:center; margin-top:10px; flex-wrap:wrap; gap:8px">
         <NSpace size="small" align="center">
-          <span class="muted-sm">复核方式：</span>
-          <NTag v-if="drillManual" size="tiny" closable :type="drillManual === 'OK' ? 'success' : 'error'" @close="drillManual = null">
-            {{ drillManual === 'OK' ? '手动判对' : '手动判错' }}
-          </NTag>
-          <NButton v-if="!drillManual" size="tiny" quaternary @click="drillManual = 'OK'">手动判对</NButton>
-          <NButton v-if="!drillManual" size="tiny" quaternary @click="drillManual = 'WRONG'">手动判错</NButton>
+          <span class="muted-sm">手动复核：</span>
+          <NButton size="tiny" secondary :type="drillResult?.state === 'OK' ? 'success' : 'default'" :loading="busy" @click="quickManualDrill('OK')">判对</NButton>
+          <NButton size="tiny" secondary :type="drillResult?.state === 'WRONG' ? 'error' : 'default'" :loading="busy" @click="quickManualDrill('WRONG')">判错</NButton>
+          <span class="muted-sm">（点击立即提交四态结果）</span>
         </NSpace>
         <NSpace size="small">
           <NButton size="small" secondary type="warning" :loading="busy" @click="submitDrill(true)">本轮跳过</NButton>
@@ -206,6 +222,10 @@ async function openReport() {
           <NButton type="primary" size="small" :loading="busy" @click="submitDrill(false)">提交复现判题</NButton>
         </NSpace>
       </div>
+
+      <NAlert v-if="drillResult" :type="drillResult.state === 'OK' ? 'success' : drillResult.state === 'SKIP' ? 'warning' : 'error'" :bordered="false" style="margin-top:10px">
+        本轮复现状态已更新为「{{ drillResult.state === 'OK' ? '对' : drillResult.state === 'SKIP' ? '跳过' : '错' }}」<span v-if="drillResult.score !== undefined && drillResult.score !== null"> · 得分 {{ drillResult.score }}</span>
+      </NAlert>
 
       <div style="margin-top:8px">
         <NButton size="tiny" quaternary @click="showHistory = !showHistory; if (showHistory && !attempts.length) loadAttempts()">

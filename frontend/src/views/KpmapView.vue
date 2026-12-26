@@ -4,9 +4,11 @@ import { NButton, NInput, NSpace, NTag, NCard, NCheckbox, NInputNumber, NAlert, 
 import { opsApi } from '@/api'
 import AppIcon from '@/components/AppIcon.vue'
 import { useDanger } from '@/composables/useDanger'
+import { useAppStore } from '@/stores/app'
 
 const message = useMessage()
-const { plainConfirm } = useDanger()
+const { dangerConfirm } = useDanger()
+const appStore = useAppStore()
 
 const modules = ref<any[]>([])
 const loading = ref(false)
@@ -51,10 +53,8 @@ function setOnlyFallback(idx: number) {
 async function saveModule() {
   const m = editing.value
   if (!m.title.trim()) { message.warning('模块标题不能为空'); return }
-  if (m.fields.length) {
-    const fbCount = m.fields.filter((f: any) => f.fallback).length
-    if (fbCount !== 1) { message.warning(`字段铁律：每个槽必须恰好 1 个兜底字段，当前为 ${fbCount} 个`); return }
-  }
+  const fbCount = m.fields.filter((f: any) => f.fallback).length
+  if (!m.fields.length || fbCount !== 1) { message.warning(`字段铁律：每个内置槽必须至少有一个字段且恰好 1 个兜底字段，当前字段 ${m.fields.length} 个、兜底 ${fbCount} 个`); return }
   try {
     const res: any = await opsApi.saveCardModule({
       id: m.id,
@@ -73,12 +73,14 @@ async function saveModule() {
 }
 
 function deleteModule(m: any) {
-  if (m.is_fixed) { message.warning('固定模块不可删除，只可修改标题、位置或写法'); return }
-  plainConfirm('删除自定义模块？', `确定删除非固定模块「${m.title}」吗？固定模块受铁律保护不会被删除。`, async () => {
-    await opsApi.deleteCardModule(m.id)
-    message.success('已删除模块')
-    await load()
-  }, '删除模块')
+  if (m.is_fixed || m.isFixed) { message.warning('固定模块不可删除，只可修改标题、位置或写法'); return }
+  dangerConfirm('OPS_DELETE', { kind: 'card-module', id: m.id }, {
+    title: `删除自定义题卡模块「${m.title}」？`,
+    onDone: async () => {
+      await appStore.refreshUndo()
+      await load()
+    },
+  })
 }
 </script>
 

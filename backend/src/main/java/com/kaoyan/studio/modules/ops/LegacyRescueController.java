@@ -6,6 +6,8 @@ import com.kaoyan.studio.common.ApiResult;
 import com.kaoyan.studio.common.CurrentUser;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -41,7 +43,12 @@ public class LegacyRescueController {
     }
 
     @PostMapping("/api/ops/rescue-legacy")
-    public ApiResult<Map<String, Object>> rescue() throws Exception {
+    @PreAuthorize("hasAuthority('ops:system') or hasAuthority('system:admin')")
+    public ApiResult<Map<String, Object>> rescue(@RequestBody(required = false) Map<String, Object> body) throws Exception {
+        if (body == null || !Boolean.parseBoolean(String.valueOf(body.get("confirm")))) {
+            throw new com.kaoyan.studio.common.BizException(400, "旧资产补迁属敏感写操作，需显式传 {confirm: true} 确认执行");
+        }
+        boolean starFavorites = Boolean.parseBoolean(String.valueOf(body.getOrDefault("starFavorites", false)));
         Map<String, Object> result = new LinkedHashMap<>();
         String uid = CurrentUser.uid();
 
@@ -145,8 +152,13 @@ public class LegacyRescueController {
                 noteInserted++;
             } else {
                 String cur = (String) exist.get(0).get("personal_note");
-                if (cur == null || cur.isBlank() || cur.length() < en.getValue().length()) {
+                if (cur == null || cur.isBlank()) {
                     jdbc.update("UPDATE studio_question_user_meta SET personal_note=?, updated_at=NOW(3) WHERE uid=? AND question_id=?", en.getValue(), uid, qId);
+                    noteInserted++;
+                } else if (!cur.contains(en.getValue().trim())) {
+                    // 非破坏追加：绝不因长度覆盖已有笔记而丢失用户新写内容
+                    String merged = cur + "\n\n---\n\n" + en.getValue();
+                    jdbc.update("UPDATE studio_question_user_meta SET personal_note=?, updated_at=NOW(3) WHERE uid=? AND question_id=?", merged, uid, qId);
                     noteInserted++;
                 }
             }
@@ -165,8 +177,13 @@ public class LegacyRescueController {
                     for (String qid : ids) {
                         Long qId = qidToId.get(qid);
                         if (qId == null) continue;
-                        jdbc.update("INSERT INTO studio_question_user_meta(uid, question_id, starred, in_pool, pool_manual_out) VALUES(?,?,1,0,0) " +
-                                        "ON DUPLICATE KEY UPDATE starred=1", uid, qId);
+                        if (starFavorites) {
+                            jdbc.update("INSERT INTO studio_question_user_meta(uid, question_id, starred, in_pool, pool_manual_out) VALUES(?,?,1,0,0) " +
+                                            "ON DUPLICATE KEY UPDATE starred=1", uid, qId);
+                        } else {
+                            // 默认只补插缺失记录，不强制改已存在记录的新星标状态
+                            jdbc.update("INSERT IGNORE INTO studio_question_user_meta(uid, question_id, starred, in_pool, pool_manual_out) VALUES(?,?,1,0,0)", uid, qId);
+                        }
                         starredCnt++;
                     }
                 } catch (Exception ignored) {}
@@ -224,13 +241,13 @@ public class LegacyRescueController {
             else { cat = "笔记索引与目录"; spaceKey = "kb"; }
             boolean pinned = f.getName().equals("USER.md") || title.contains("408易错点速记") || title.contains("考研英语主观题评分标准");
 
-            List<Long> exist = jdbc.queryForList("SELECT id FROM studio_kb_doc WHERE title=?", Long.class, title);
+            List<Long> exist = jdbc.queryForList("SELECT id FROM studio_kb_doc WHERE title=? AND (uid=? OR uid IS NULL)", Long.class, title, uid);
             if (exist.isEmpty()) {
                 jdbc.update("INSERT INTO studio_kb_doc(space_key, uid, title, category, content_md, pinned) VALUES(?,?,?,?,?,?)",
                         spaceKey, uid, title, cat, md, pinned ? 1 : 0);
             } else {
-                jdbc.update("UPDATE studio_kb_doc SET category=?, space_key=?, content_md=?, pinned=? WHERE id=?",
-                        cat, spaceKey, md, pinned ? 1 : 0, exist.get(0));
+                jdbc.update("UPDATE studio_kb_doc SET category=?, space_key=?, content_md=?, pinned=? WHERE id=? AND (uid=? OR uid IS NULL)",
+                        cat, spaceKey, md, pinned ? 1 : 0, exist.get(0), uid);
             }
             kbSaved++;
         }

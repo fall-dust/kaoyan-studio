@@ -1,20 +1,16 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { MdEditor, MdPreview, config } from 'md-editor-v3'
-import type { UploadImgCallBack } from 'md-editor-v3'
+import { MdEditor, MdPreview } from 'md-editor-v3'
+import type { ToolbarNames, UploadImgCallBack } from 'md-editor-v3'
 import katex from 'katex'
 import 'md-editor-v3/lib/style.css'
 import 'katex/dist/katex.min.css'
 import { useThemeStore } from '@/stores/theme'
 import { opsApi } from '@/api'
-import { NButton, NSpace, NTooltip, useMessage } from 'naive-ui'
-import AppIcon from './AppIcon.vue'
+import { useMessage } from 'naive-ui'
 
-config({
-  editorConfig: {
-    katexInstance: katex,
-  },
-})
+// md-editor-v3 通过全局 window.katex 查找公式引擎
+;(window as any).katex = katex
 
 const props = withDefaults(defineProps<{
   modelValue: string
@@ -51,7 +47,7 @@ async function onUploadImg(files: File[], callback: UploadImgCallBack) {
   uploading.value = true
   try {
     const urls = await uploadFiles(files)
-    callback(urls.map(url => ({ url, alt: '插图' })))
+    callback(urls)
     message.success(`已插入 ${urls.length} 张图片`)
   } catch (e: any) {
     message.error('图片上传失败：' + (e.message || ''))
@@ -103,9 +99,9 @@ async function handlePaste(e: ClipboardEvent) {
   }
 }
 
-const toolbarsExclude = computed(() => props.simple
-  ? ['github', 'catalog', 'mermaid', 'katex' /* 保留公式？simple 模式也保留 */].filter(x => x === 'mermaid' || x === 'github' || x === 'catalog')
-  : ['github', 'catalog', 'html'])
+const toolbarsExclude = computed<ToolbarNames[]>(() => (props.simple
+  ? (['github', 'catalog'] as ToolbarNames[])
+  : (['github', 'catalog', 'html'] as ToolbarNames[])))
 
 function insertFormula() {
   insertMarkdown('$\nE = mc^2\n$'.replace('$\nE = mc^2\n$', '$$E = mc^2$$'))

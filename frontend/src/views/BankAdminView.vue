@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NButton, NInput, NSelect, NSpace, NTag, NCheckbox, NModal, NForm, NFormItem, NColorPicker, NDropdown, NSpin, NEmpty, NPagination, NTabs, NTabPane, useMessage, NAlert } from 'naive-ui'
 import { bankApi, questionApi, viewApi, undoApi } from '@/api'
+import { buildViewGroupOptions } from '@/utils/viewScope'
 import type { Bank, BankGroup, QuestionItem, TagCategory, TagItem } from '@/types'
 import MarkdownView from '@/components/MarkdownView.vue'
 import QuestionEditModal from '@/components/QuestionEditModal.vue'
@@ -11,12 +12,17 @@ import CrossBankPickerModal from '@/components/CrossBankPickerModal.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import { useDanger, refreshTick } from '@/composables/useDanger'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
 const router = useRouter()
 const message = useMessage()
 const { dangerConfirm, plainConfirm } = useDanger()
 const appStore = useAppStore()
+const auth = useAuthStore()
+const canWriteSystem = computed(() => auth.hasPerm('content:write'))
+function canEditBank(b: any) { return !!b && (b.scopeType === 'USER' || canWriteSystem.value) }
+function canEditGroup(g: any) { return !!g && (g.scopeType === 'USER' || canWriteSystem.value) }
 
 const banksLoading = ref(false)
 const listLoading = ref(false)
@@ -27,7 +33,7 @@ const questions = ref<QuestionItem[]>([])
 
 // 左侧筛选与收纳（严格两级：用户自定义分类 → 题库，不设写死类型分类）
 const bankFilterKw = ref('')
-const collapsedMap = ref<Record<number | 'ungrouped', boolean>>({})
+const collapsedMap = ref<Partial<Record<number | 'ungrouped', boolean>>>({})
 
 // 右侧筛选与分页
 const kw = ref(String(route.query.kw || ''))
@@ -67,7 +73,7 @@ const groupSections = computed(() => {
     if (kwLower && !b.name.toLowerCase().includes(kwLower) && !(b.descr || '').toLowerCase().includes(kwLower)) return false
     return true
   }
-  const list = groups.value.slice().sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0)).map(g => ({
+  const list: Array<{ key: number | string; title: string; color: string; group: BankGroup | null; banks: Bank[]; allCount: number }> = groups.value.slice().sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0)).map(g => ({
     key: g.id as number,
     title: g.name,
     color: g.color || '#224d48',
@@ -196,7 +202,7 @@ async function saveBank() {
 }
 
 function deleteBank(b: Bank) {
-  if (b.kind === 'WRONG') { message.warning('全局错题库是系统唯一错题库，不可删除'); return }
+  if (b.kind === 'WRONG') { message.warning('错题库是你个人的错题总库，不可删除'); return }
   dangerConfirm('BANK_DELETE', { ids: [b.id] }, {
     title: `删除题库「${b.name}」？`,
     onDone: async () => {
@@ -291,12 +297,33 @@ function deleteQuestions(qIds: number[]) {
   })
 }
 
-async function togglePoolOne(q: QuestionItem) {
-  const inPool = !!q.myMeta?.inPool
-  await undoApi.executeDirect('POOL_SET', { questionIds: [q.id], inPool: !inPool })
-  await appStore.refreshUndo()
-  message.success(inPool ? '已移出个人错题池（可在底部撤回恢复）' : '已加入个人错题池（可在底部撤回）')
-  await loadQuestions()
+// 移至其它题库（单题与批量共用同一弹窗和 BANK_MOVE 撤回通道）
+const showMoveModal = ref(false)
+const moveTargetBankId = ref<number | null>(null)
+const moveQuestionIds = ref<number[]>([])
+const moveBankOptions = computed(() => banks.value
+  .filter(b => b.id !== selectedBankId.value && b.kind !== 'WRONG' && canEditBank(b))
+  .map(b => ({ label: `${b.name}（${b.scopeType === 'SYSTEM' ? '公共题库' : '我的题库'}）`, value: b.id })))
+
+function openMoveToBank(qIds: number[]) {
+  if (!selectedBankId.value || !canEditBank(currentBank.value)) return
+  moveQuestionIds.value = qIds.slice()
+  moveTargetBankId.value = null
+  showMoveModal.value = true
+}
+
+function submitMoveToBank() {
+  if (!moveTargetBankId.value) { message.warning('请选择目标题库'); return }
+  if (!selectedBankId.value || !moveQuestionIds.value.length) return
+  const targetId = moveTargetBankId.value
+  const targetName = banks.value.find(b => b.id === targetId)?.name || '目标题库'
+  const sourceName = currentBank.value?.name || '当前题库'
+  const count = moveQuestionIds.value.length
+  showMoveModal.value = false
+  dangerConfirm('BANK_MOVE', { targetBankId: targetId, sourceBankId: selectedBankId.value, questionIds: moveQuestionIds.value }, {
+    title: `把 ${count} 道题从「${sourceName}」移至「${targetName}」？`,
+    onDone: () => { checkedIds.value = [] },
+  })
 }
 
 async function toggleStarOne(q: QuestionItem) {
@@ -321,7 +348,10 @@ async function submitMountToView() {
   showMountModal.value = false
 }
 
-const viewOptions = computed(() => viewList.value.map(v => ({ label: `${v.name}（${v.questionCount ?? 0} 题）`, value: v.id })))
+const viewOptions = computed(() => buildViewGroupOptions(
+  viewList.value.filter(v => v.scopeType === 'USER' || canWriteSystem.value),
+  v => `${v.name}（${v.questionCount ?? 0} 题）`,
+))
 </script>
 
 <template>
@@ -329,7 +359,7 @@ const viewOptions = computed(() => viewList.value.map(v => ({ label: `${v.name}�
     <div class="page-head">
       <div>
         <h1 class="page-title">题库管理工作台</h1>
-        <div class="page-subtitle">题目是独立对象 · 题库只是收纳容器 · 全局唯一错题库 + 每卷同名题库 + 自建题库</div>
+        <div class="page-subtitle">题目是独立对象 · 题库只是收纳容器 · 个人私有错题库 + 公共试卷题库（共享只读）+ 我的自建题库</div>
       </div>
       <NSpace>
         <NButton @click="openNewGroup">
@@ -359,7 +389,7 @@ const viewOptions = computed(() => viewList.value.map(v => ({ label: `${v.name}�
                 <span class="group-title">{{ sec.title }}</span>
                 <span class="group-cnt" :title="`该分类下 ${sec.allCount} 个题库`">{{ sec.allCount }}</span>
                 <NDropdown
-                  v-if="sec.group" trigger="click"
+                  v-if="sec.group && canEditGroup(sec.group)" trigger="click"
                   :options="[
                     { label: '重命名 / 换颜色', key: 'edit' },
                     { label: '解散此分类（题库移入未分类，可回撤）', key: 'del' },
@@ -383,6 +413,7 @@ const viewOptions = computed(() => viewList.value.map(v => ({ label: `${v.name}�
                   </div>
                   <span class="bank-q-cnt">{{ b.questionCount ?? 0 }} 题</span>
                   <NDropdown
+                    v-if="canEditBank(b)"
                     trigger="click"
                     :options="[
                       { label: '重命名 / 移到其它分类', key: 'edit' },
@@ -409,15 +440,15 @@ const viewOptions = computed(() => viewList.value.map(v => ({ label: `${v.name}�
             <div>
               <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
                 <h2 class="bank-current-name">{{ currentBank.name }}</h2>
-                <NTag size="small" :bordered="false" :type="currentBank.kind === 'WRONG' ? 'error' : currentBank.kind === 'PAPER' ? 'info' : 'success'">
-                  {{ currentBank.kind === 'WRONG' ? '全局错题库' : currentBank.kind === 'PAPER' ? '试卷同名题库' : '自建题库' }}
+                  <NTag size="small" :bordered="false" :type="currentBank.kind === 'WRONG' ? 'error' : currentBank.kind === 'PAPER' ? 'info' : 'success'">
+                  {{ currentBank.kind === 'WRONG' ? '我的错题库' : currentBank.kind === 'PAPER' ? (currentBank.scopeType === 'USER' ? '私有试卷题库' : '公共试卷题库') : (currentBank.scopeType === 'USER' ? '我的自建库' : '公共自建库') }}
                 </NTag>
                 <span class="muted">共 {{ questions.length }} 道题</span>
               </div>
-              <div class="muted" style="font-size:12.5px; margin-top:4px">{{ currentBank.descr || '可自由维护题库信息、分组与题目成员，也可跨库挂载到研习视图。' }}</div>
+              <div class="muted" style="font-size:12.5px; margin-top:4px">{{ currentBank.descr || '可浏览题库内容并挂载到本人视图；本人私有题库可自由维护成员与分组。' }}</div>
             </div>
             <NSpace>
-              <NButton size="small" @click="openEditBank(currentBank)">
+              <NButton v-if="canEditBank(currentBank)" size="small" @click="openEditBank(currentBank)">
                 <template #icon><AppIcon name="Pencil" :size="13" /></template>题库设置
               </NButton>
               <NButton size="small" secondary type="primary" @click="openMountToView()">
@@ -429,15 +460,15 @@ const viewOptions = computed(() => viewList.value.map(v => ({ label: `${v.name}�
             </NSpace>
           </div>
 
-          <div class="bank-actions-row">
+          <div v-if="canWriteSystem || canEditBank(currentBank)" class="bank-actions-row">
             <NSpace>
-              <NButton type="primary" size="small" @click="openNewQuestion">
+              <NButton v-if="canWriteSystem" type="primary" size="small" @click="openNewQuestion">
                 <template #icon><AppIcon name="Plus" :size="14" /></template>新建题目到此库
               </NButton>
-              <NButton size="small" secondary @click="openPicker('copy')">
+              <NButton v-if="canEditBank(currentBank)" size="small" secondary @click="openPicker('copy')">
                 <template #icon><AppIcon name="Copy" :size="14" /></template>跨库选题加入（复制共享）
               </NButton>
-              <NButton size="small" secondary type="warning" @click="openPicker('move')">
+              <NButton v-if="canEditBank(currentBank)" size="small" secondary type="warning" @click="openPicker('move')">
                 <template #icon><AppIcon name="FolderInput" :size="14" /></template>跨库移入
               </NButton>
             </NSpace>
@@ -461,8 +492,9 @@ const viewOptions = computed(() => viewList.value.map(v => ({ label: `${v.name}�
             <span style="font-size:12.5px">已勾选 <strong>{{ checkedIds.length }}</strong> 题</span>
             <NSpace size="small" :wrap="true">
               <NButton size="tiny" type="primary" secondary @click="openMountToView(checkedIds)">挂载所选到视图</NButton>
-              <NButton v-if="selectedBankId" size="tiny" secondary type="warning" @click="removeFromBank(checkedIds)">从当前库移出（可回撤）</NButton>
-              <NButton size="tiny" type="error" @click="deleteQuestions(checkedIds)">彻底删除所选（可回撤）</NButton>
+              <NButton v-if="selectedBankId && canEditBank(currentBank)" size="tiny" secondary type="info" @click="openMoveToBank(checkedIds)">移至其它题库</NButton>
+              <NButton v-if="selectedBankId && canEditBank(currentBank)" size="tiny" secondary type="warning" @click="removeFromBank(checkedIds)">从当前库移出（可回撤）</NButton>
+              <NButton v-if="canWriteSystem" size="tiny" type="error" @click="deleteQuestions(checkedIds)">彻底删除所选（可回撤）</NButton>
               <NButton size="tiny" quaternary @click="checkedIds = []">取消勾选</NButton>
             </NSpace>
           </div>
@@ -494,13 +526,11 @@ const viewOptions = computed(() => viewList.value.map(v => ({ label: `${v.name}�
               </div>
               <div class="q-ops">
                 <NButton size="tiny" secondary type="primary" @click="openDetail(q)">详情</NButton>
-                <NButton size="tiny" @click="openEditQuestion(q)">编辑</NButton>
+                <NButton v-if="canWriteSystem" size="tiny" @click="openEditQuestion(q)">编辑</NButton>
                 <NButton size="tiny" quaternary :type="q.myMeta?.starred ? 'warning' : 'default'" @click="toggleStarOne(q)" title="加星/取消星标">★</NButton>
-                <NButton size="tiny" quaternary :type="q.myMeta?.inPool ? 'warning' : 'success'" @click="togglePoolOne(q)" :title="q.myMeta?.inPool ? '移出错题池' : '加入错题池'">
-                  {{ q.myMeta?.inPool ? '出池' : '入池' }}
-                </NButton>
-                <NButton v-if="selectedBankId" size="tiny" quaternary type="warning" @click="removeFromBank([q.id])">移出库</NButton>
-                <NButton size="tiny" quaternary type="error" @click="deleteQuestions([q.id])">删除</NButton>
+                <NButton v-if="selectedBankId && canEditBank(currentBank)" size="tiny" quaternary type="info" title="移至其它题库：从当前库移出并加入所选目标库（可撤回）" @click="openMoveToBank([q.id])">移至题库</NButton>
+                <NButton v-if="selectedBankId && canEditBank(currentBank)" size="tiny" quaternary type="warning" @click="removeFromBank([q.id])">移出库</NButton>
+                <NButton v-if="canWriteSystem" size="tiny" quaternary type="error" @click="deleteQuestions([q.id])">删除</NButton>
               </div>
             </div>
           </div>
@@ -518,6 +548,34 @@ const viewOptions = computed(() => viewList.value.map(v => ({ label: `${v.name}�
 
     <!-- 全字段详情 -->
     <QuestionDetailDrawer v-model:show="showDetail" :question-id="detailId" @changed="loadBanks(); loadQuestions()" />
+
+    <!-- 移至其它题库（选择目标库） -->
+    <NModal v-model:show="showMoveModal" preset="card" title="移至其它题库" style="width: min(480px, 92vw)" :bordered="false">
+      <div style="display:flex; flex-direction:column; gap:12px">
+        <div style="font-size:13px; color:var(--ink-secondary)">
+          将把选中的 <strong>{{ moveQuestionIds.length }}</strong> 道题从「{{ currentBank?.name }}」移出，并加入目标题库末尾。
+        </div>
+        <NSelect
+          v-model:value="moveTargetBankId"
+          :options="moveBankOptions"
+          filterable
+          clearable
+          placeholder="选择目标题库（可输入名称搜索）…"
+        />
+        <NAlert v-if="!moveBankOptions.length" type="info" :bordered="false" title="暂无其它可移入的题库">
+          错题总库由错题状态自动维护，不作为手动移动目标；公共题库也只有管理员可写入。你可以先点右上角「新建题库」建一个自己的题库。
+        </NAlert>
+        <NAlert v-else type="info" :bordered="false">
+          题目本体、个人作答记录与星标不受影响，只调整两个题库的成员归属；完成后可在底部撤回条一键撤销。
+        </NAlert>
+      </div>
+      <template #footer>
+        <NSpace justify="end">
+          <NButton @click="showMoveModal = false">取消</NButton>
+          <NButton type="primary" :disabled="!moveTargetBankId" @click="submitMoveToBank">确认移至</NButton>
+        </NSpace>
+      </template>
+    </NModal>
 
     <!-- 跨题库选题 -->
     <CrossBankPickerModal v-model:show="showPicker" :title="pickerMode === 'copy' ? '跨题库任选题目加入本库（共享题目对象）' : '跨题库选择题移动到本库'" :exclude-bank-id="selectedBankId" :single-source-bank="pickerMode === 'move'" @pick="onPickQuestions" />

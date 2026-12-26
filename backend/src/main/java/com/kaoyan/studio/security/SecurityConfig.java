@@ -64,7 +64,7 @@ public class SecurityConfig {
                     "/api/health", "/actuator/health",
                     "/uploads/**", "/favicon.svg", "/assets/**", "/", "/index.html"
                 ).permitAll()
-                .requestMatchers("/api/**").authenticated()
+                .requestMatchers("/api/**", "/reports/**").authenticated()
                 .anyRequest().permitAll()
             )
             .exceptionHandling(ex -> ex

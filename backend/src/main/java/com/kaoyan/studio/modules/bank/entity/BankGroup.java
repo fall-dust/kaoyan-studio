@@ -11,6 +11,8 @@ public class BankGroup {
     @TableId(type = IdType.AUTO)
     private Long id;
     private String uid;
+    /** SYSTEM 平台公共分组 / USER 用户私有分组 */
+    private String scopeType;
     private String name;
     private String color;
     private Boolean collapsed;

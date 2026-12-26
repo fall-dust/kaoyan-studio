@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NDrawer, NDrawerContent, NTag, NButton, NSpace, NTabs, NTabPane, NDescriptions, NDescriptionsItem, NSpin, NEmpty, NSelect, NInput, NCard, NAlert, NPopconfirm, useMessage } from 'naive-ui'
+import { NDrawer, NDrawerContent, NTag, NButton, NSpace, NTabs, NTabPane, NDescriptions, NDescriptionsItem, NSpin, NEmpty, NSelect, NInput, NCard, NAlert, NPopconfirm, NCheckboxGroup, NCheckbox, useMessage } from 'naive-ui'
 import { questionApi, aiApi, studyApi } from '@/api'
 import type { QuestionItem, TagItem } from '@/types'
 import MarkdownView from './MarkdownView.vue'
 import QuestionEditModal from './QuestionEditModal.vue'
 import { useDanger, refreshTick } from '@/composables/useDanger'
+import { useAppStore } from '@/stores/app'
 import { useRouter } from 'vue-router'
 
 const props = defineProps<{ show: boolean; questionId?: number | null }>()
@@ -139,17 +140,42 @@ async function activateAiVersion(vid: number) {
   await loadDetail()
 }
 
-async function applyAiVersion(vid: number) {
+const appStore = useAppStore()
+
+async function applyAiVersion(vid: number, selectedOnly = false) {
   if (!detail.value) return
-  await aiApi.applyVersion(detail.value.id, vid)
-  message.success('已将 AI 解析回填应用到题目字段（题目 qrev 已更新）')
+  let body: any = { setActive: true }
+  if (selectedOnly && selectedAiVersion.value) {
+    const indices = selectedBlockIndices.value
+    if (!indices.length) { message.warning('请先勾选要回填的模块'); return }
+    body = { indices, syncAnalysis: true, setActive: true }
+  }
+  const r: any = await aiApi.applyVersion(detail.value.id, vid, body)
+  message.success(`已将 ${r?.appliedModules || ''} 个 AI 模块回填到题目字段（不动题干，qrev 已更新）`)
   await loadDetail()
   emit('changed')
 }
 
 const selectedAiVersion = ref<any>(null)
+const selectedBlockIndices = ref<number[]>([])
+function blockText(b: any) {
+  return String(b?.content ?? b?.html ?? b?.markdown ?? b?.text ?? '').trim()
+}
 async function viewAiVersionDetail(v: any) {
-  selectedAiVersion.value = await aiApi.versionDetail(v.id)
+  const d = await aiApi.versionDetail(v.id)
+  selectedAiVersion.value = { ...d, _vid: v.id }
+  selectedBlockIndices.value = (d?.blocks || []).map((_: any, i: number) => i)
+}
+function deleteAiVersion(v: any) {
+  dangerConfirm('AI_VERSION_DELETE', { versionId: v.id }, {
+    title: `删除 AI 版本 #${v.id}（${v.label || v.version_code || ''}）？`,
+    onDone: async () => {
+      if (selectedAiVersion.value?._vid === v.id) selectedAiVersion.value = null
+      await loadDetail()
+      emit('changed')
+      await appStore.refreshUndo()
+    },
+  })
 }
 
 const allRawEntries = computed(() => {
@@ -270,18 +296,29 @@ function parseImgs(im: any): string[] {
                     <div class="muted-sm">{{ v.model }} · {{ v.created_at }}</div>
                   </div>
                   <NSpace size="small">
-                    <NButton size="tiny" quaternary @click="viewAiVersionDetail(v)">查看内容</NButton>
+                    <NButton size="tiny" quaternary @click="viewAiVersionDetail(v)">预览并勾选模块</NButton>
                     <NButton v-if="!(v.is_active === 1 || v.is_active === true)" size="tiny" secondary @click="activateAiVersion(v.id)">设为生效</NButton>
-                    <NButton size="tiny" tertiary type="primary" @click="applyAiVersion(v.id)">回填题目字段</NButton>
+                    <NButton size="tiny" tertiary type="primary" @click="applyAiVersion(v.id)">全量回填</NButton>
+                    <NButton size="tiny" quaternary type="error" @click="deleteAiVersion(v)">删除</NButton>
                   </NSpace>
                 </div>
               </div>
               <div v-if="selectedAiVersion" style="margin-top:12px; padding:12px; background:var(--paper-bg-soft); border-radius:8px">
-                <div style="display:flex; justify-content:space-between; margin-bottom:8px">
-                  <strong>版本内容预览</strong>
-                  <NButton size="tiny" quaternary @click="selectedAiVersion = null">关闭</NButton>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px">
+                  <strong>版本 #{{ selectedAiVersion.id || selectedAiVersion._vid }} 模块预览（勾选后部分回填）</strong>
+                  <NSpace size="small">
+                    <NButton size="tiny" type="primary" :disabled="!selectedBlockIndices.length" @click="applyAiVersion(selectedAiVersion.id || selectedAiVersion._vid, true)">回填勾选模块（{{ selectedBlockIndices.length }}）</NButton>
+                    <NButton size="tiny" quaternary @click="selectedAiVersion = null">关闭</NButton>
+                  </NSpace>
                 </div>
-                <pre style="white-space:pre-wrap; font-size:12px; margin:0">{{ fmtJson(selectedAiVersion.blocks_json || selectedAiVersion.blocks || selectedAiVersion) }}</pre>
+                <NCheckboxGroup v-model:value="selectedBlockIndices">
+                  <div v-for="(b, idx) in (selectedAiVersion.blocks || [])" :key="idx" style="margin-bottom:12px; padding:8px 10px; background:var(--paper-card); border-radius:6px; border:1px solid var(--border-soft)">
+                    <NCheckbox :value="idx">
+                      <span style="font-weight:600; font-size:13px; color:var(--brand)">{{ b.title || ('模块 ' + (idx + 1)) }}</span>
+                    </NCheckbox>
+                    <MarkdownView :text="blockText(b)" compact />
+                  </div>
+                </NCheckboxGroup>
               </div>
             </NTabPane>
 
@@ -339,7 +376,7 @@ function parseImgs(im: any): string[] {
               <div class="sec-block">
                 <div class="sec-h">覆盖该题的研习/复现视图</div>
                 <div v-if="detail.mountedViews?.length" style="display:flex; flex-direction:column; gap:8px">
-                  <div v-for="v in detail.mountedViews" :key="v.id" class="ver-row" style="cursor:pointer" @click="emit('update:show', false); router.push(`/view/${encodeURIComponent(v.viewKey)}`)">
+                  <div v-for="v in detail.mountedViews" :key="v.id" class="ver-row" style="cursor:pointer" @click="emit('update:show', false); router.push(`/view/${v.id}`)">
                     <span>{{ v.name }}</span>
                     <NTag size="tiny" :bordered="false" :type="v.directMount ? 'warning' : 'info'">{{ Number(v.directMount) ? '单题直挂' : '通过题库挂载' }}</NTag>
                   </div>

@@ -9,6 +9,7 @@ import com.kaoyan.studio.modules.paper.entity.Paper;
 import com.kaoyan.studio.modules.paper.entity.ViewDef;
 import com.kaoyan.studio.modules.paper.mapper.PaperMapper;
 import com.kaoyan.studio.modules.paper.mapper.ViewDefMapper;
+import com.kaoyan.studio.security.OwnershipGuard;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -21,16 +22,29 @@ public class PaperService {
     private final BankMapper bankMapper;
     private final ViewDefMapper viewDefMapper;
     private final JdbcTemplate jdbc;
+    private final OwnershipGuard guard;
 
-    public PaperService(PaperMapper paperMapper, BankMapper bankMapper, ViewDefMapper viewDefMapper, JdbcTemplate jdbc) {
+    public PaperService(PaperMapper paperMapper, BankMapper bankMapper, ViewDefMapper viewDefMapper,
+                        JdbcTemplate jdbc, OwnershipGuard guard) {
         this.paperMapper = paperMapper;
         this.bankMapper = bankMapper;
         this.viewDefMapper = viewDefMapper;
         this.jdbc = jdbc;
+        this.guard = guard;
     }
 
+    /** 可见试卷：公共 SYSTEM 试卷 + 本人 USER 私有试卷；每卷只配对本人的同名库，分数只取本人。 */
     public List<Map<String, Object>> listPapers() {
-        List<Paper> papers = paperMapper.selectList(new LambdaQueryWrapper<Paper>().orderByAsc(Paper::getYear, Paper::getId));
+        String uid = CurrentUser.uidOrNull();
+        LambdaQueryWrapper<Paper> q = new LambdaQueryWrapper<>();
+        if (uid != null && !uid.isBlank()) {
+            q.and(w -> w.eq(Paper::getScopeType, OwnershipGuard.SYSTEM)
+                    .or(w2 -> w2.eq(Paper::getScopeType, OwnershipGuard.USER).eq(Paper::getUid, uid)));
+        } else {
+            q.eq(Paper::getScopeType, OwnershipGuard.SYSTEM);
+        }
+        q.orderByAsc(Paper::getYear, Paper::getId);
+        List<Paper> papers = paperMapper.selectList(q);
         List<Map<String, Object>> out = new ArrayList<>();
         for (Paper p : papers) {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -42,13 +56,18 @@ public class PaperService {
             m.put("headline", p.getHeadline());
             m.put("fullScore", p.getFullScore());
             m.put("viewKey", p.getViewKey());
+            m.put("scopeType", p.getScopeType());
+            m.put("mine", OwnershipGuard.USER.equals(p.getScopeType()) && Objects.equals(uid, p.getUid()));
             m.put("scoreRule", p.getScoreRuleJson());
-            List<Map<String, Object>> banks = jdbc.queryForList("SELECT id, name, kind FROM studio_bank WHERE paper_id = ?", p.getId());
+            List<Map<String, Object>> banks = jdbc.queryForList(
+                    "SELECT id, name, kind FROM studio_bank WHERE paper_id = ? AND (scope_type='SYSTEM' OR (scope_type='USER' AND uid=?))",
+                    p.getId(), uid);
             m.put("banks", banks);
             Integer count = banks.isEmpty() ? 0 : jdbc.queryForObject("SELECT COUNT(*) FROM studio_bank_item WHERE bank_id=?", Integer.class, banks.get(0).get("id"));
             m.put("questionCount", count == null ? 0 : count);
-            List<Map<String, Object>> scoreRow = CurrentUser.uidOrNull() == null ? List.of()
-                    : jdbc.queryForList("SELECT earned, graded_at FROM studio_paper_score WHERE uid=? AND paper_id=?", CurrentUser.uidOrNull(), p.getId());
+            m.put("qCount", count == null ? 0 : count);
+            List<Map<String, Object>> scoreRow = uid == null ? List.of()
+                    : jdbc.queryForList("SELECT earned, graded_at FROM studio_paper_score WHERE uid=? AND paper_id=?", uid, p.getId());
             m.put("myScore", scoreRow.isEmpty() ? null : scoreRow.get(0));
             out.add(m);
         }
@@ -58,29 +77,54 @@ public class PaperService {
     @Transactional
     public Paper savePaper(Paper body) {
         if (body.getTitle() == null || body.getTitle().isBlank()) throw new BizException("试卷名称不能为空");
-        if (body.getCode() == null || body.getCode().isBlank()) body.setCode("p-" + UUID.randomUUID().toString().substring(0, 8));
         if (body.getFullScore() == null) body.setFullScore(new java.math.BigDecimal("150"));
         if (body.getId() == null) {
-            if (paperMapper.selectCount(new LambdaQueryWrapper<Paper>().eq(Paper::getCode, body.getCode())) > 0) {
-                body.setCode(body.getCode() + "-" + UUID.randomUUID().toString().substring(0, 4));
+            String code = (body.getCode() == null || body.getCode().isBlank()) ? "p-" + UUID.randomUUID().toString().substring(0, 8) : body.getCode();
+            if (paperMapper.selectCount(new LambdaQueryWrapper<Paper>().eq(Paper::getCode, code)) > 0) {
+                code = code + "-" + UUID.randomUUID().toString().substring(0, 4);
             }
+            body.setCode(code.length() > 60 ? code.substring(0, 60) : code);
+            boolean sys = guard.canManageSystem() && !OwnershipGuard.USER.equals(body.getScopeType());
+            body.setScopeType(sys ? OwnershipGuard.SYSTEM : OwnershipGuard.USER);
+            body.setUid(sys ? null : CurrentUser.uid());
+            if (body.getQCount() == null) body.setQCount(0);
             paperMapper.insert(body);
         } else {
-            paperMapper.updateById(body);
+            guard.assertPaperWritable(body.getId());
+            Paper cur = paperMapper.selectById(body.getId());
+            cur.setTitle(body.getTitle());
+            if (body.getYear() != null) cur.setYear(body.getYear());
+            if (body.getCategory() != null) cur.setCategory(body.getCategory());
+            if (body.getHeadline() != null) cur.setHeadline(body.getHeadline());
+            cur.setFullScore(body.getFullScore());
+            if (body.getScoreRuleJson() != null) cur.setScoreRuleJson(body.getScoreRuleJson());
+            if (body.getExtraJson() != null) cur.setExtraJson(body.getExtraJson());
+            if (body.getViewKey() != null && !body.getViewKey().isBlank()) cur.setViewKey(body.getViewKey());
+            paperMapper.updateById(cur);
+            body.setCode(cur.getCode());
+            body.setViewKey(cur.getViewKey());
+            body.setScopeType(cur.getScopeType());
+            body.setUid(cur.getUid());
         }
 
-        // 保证同名试卷库存在（一试卷对应一个同名题库，题库本身无 paper 归属耦合、可独立存在）
+        // 保证同名试卷库存在（一试卷对应一个同名题库，归属与试卷一致）
         List<Bank> existing = bankMapper.selectList(new LambdaQueryWrapper<Bank>().eq(Bank::getPaperId, body.getId()).last("LIMIT 1"));
         Bank bank;
         if (existing.isEmpty()) {
             bank = new Bank();
-            bank.setCode("paper-bank-" + body.getCode());
+            String bc = "paper-bank-" + body.getCode();
+            if (bc.length() > 58 || bankMapper.selectCount(new LambdaQueryWrapper<Bank>().eq(Bank::getCode, bc)) > 0) {
+                bc = "pb-" + UUID.randomUUID().toString().substring(0, 8);
+            }
+            bank.setCode(bc);
             bank.setName(body.getTitle());
             bank.setKind("PAPER");
+            bank.setScopeType(body.getScopeType());
+            bank.setUid(body.getUid());
             bank.setPaperId(body.getId());
             bank.setColor("#224D48");
             bank.setDescr("由试卷「" + body.getTitle() + "」对应生成的同名题库");
-            bank.setBuiltin(false);
+            bank.setBuiltin(OwnershipGuard.SYSTEM.equals(body.getScopeType()));
             bank.setSortOrder(0);
             bankMapper.insert(bank);
         } else {
@@ -91,7 +135,7 @@ public class PaperService {
             }
         }
 
-        // 保证同名整卷视图存在并默认整库挂载同名库
+        // 保证同名整卷视图存在并默认整库挂载同名库，归属与试卷一致
         String vk = body.getViewKey();
         if (vk == null || vk.isBlank()) {
             vk = "paper-" + body.getCode();
@@ -108,6 +152,8 @@ public class PaperService {
             vd.setRenderer("exam");
             vd.setKind("PAPER");
             vd.setPaperId(body.getId());
+            vd.setScopeType(body.getScopeType());
+            vd.setUid(body.getUid());
             vd.setEnabled(true);
             vd.setSortOrder(0);
             vd.setCreatedBy(CurrentUser.uidOrNull());

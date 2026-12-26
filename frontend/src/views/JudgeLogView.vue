@@ -9,6 +9,7 @@ import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
 const route = useRoute()
 const scope = ref<'all' | '408' | 'math'>((route.query.scope as any) || 'all')
 const filter = ref('all')
+const qType = ref<string | null>(null)
 const kw = ref('')
 const page = ref(1)
 const pageSize = ref(25)
@@ -24,12 +25,12 @@ const showPreview = ref(false)
 async function load() {
   loading.value = true
   try {
-    const r = await studyApi.judgeLog({ scope: scope.value, filter: filter.value, keyword: kw.value, page: page.value, size: pageSize.value })
+    const r = await studyApi.judgeLog({ scope: scope.value, filter: filter.value, qType: qType.value || undefined, keyword: kw.value, page: page.value, size: pageSize.value })
     total.value = r.total || 0
     rows.value = r.rows || []
   } finally { loading.value = false }
 }
-watch([scope, filter], () => { page.value = 1; load() })
+watch([scope, filter, qType], () => { page.value = 1; load() })
 watch(() => route.query.scope, v => { scope.value = (v as any) || 'all' })
 onMounted(load)
 
@@ -48,7 +49,8 @@ function bookLabel(b?: string) { return ({ ds: '数据结构', co: '组成原理
 
     <div class="paper-card" style="padding:14px 18px; margin-bottom:14px; display:flex; gap:10px; flex-wrap:wrap; align-items:center">
       <NSelect v-model:value="scope" style="width:140px" size="small" :options="[{label:'全部科目',value:'all'},{label:'只看 408',value:'408'},{label:'只看数学二',value:'math'}]" />
-      <NSelect v-model:value="filter" style="width:160px" size="small" :options="[{label:'全部判分记录',value:'all'},{label:'只看失分题',value:'wrong'},{label:'只看部分得分题',value:'part'}]" />
+      <NSelect v-model:value="filter" style="width:160px" size="small" :options="[{label:'全部判分记录',value:'all'},{label:'只看判对题',value:'right'},{label:'只看失分题',value:'wrong'},{label:'只看部分得分题',value:'part'}]" />
+      <NSelect v-model:value="qType" style="width:140px" size="small" clearable placeholder="题型筛选（全部）" :options="[{label:'选择题',value:'choice'},{label:'填空题',value:'fill'},{label:'解答题',value:'essay'}]" />
       <NInput v-model:value="kw" size="small" clearable placeholder="搜题号 / 题干 / 章节，回车搜索" style="width:260px" @keyup.enter="page = 1; load()" />
       <NButton size="small" type="primary" secondary @click="page = 1; load()">查询</NButton>
       <span style="flex:1" />
@@ -66,6 +68,7 @@ function bookLabel(b?: string) { return ({ ds: '数据结构', co: '组成原理
             <div class="jl-line1">
               <b>{{ r.qid }}</b>
               <NTag size="tiny" :bordered="false">{{ bookLabel(r.bookName) }}</NTag>
+              <NTag size="tiny" type="info" :bordered="false">{{ ({ choice: '选择', fill: '填空', essay: '解答' } as any)[r.qType] || r.qType || '题' }}</NTag>
               <span v-if="r.chapterName" class="muted-sm">{{ r.chapterName }}</span>
               <span style="flex:1" />
               <span class="muted-sm">{{ String(r.judgedAt || '').slice(0, 19).replace('T', ' ') }}</span>

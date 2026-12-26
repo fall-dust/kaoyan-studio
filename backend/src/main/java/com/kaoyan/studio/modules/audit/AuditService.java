@@ -32,7 +32,7 @@ public class AuditService {
 
     public Page<AuditLog> pageQuery(long current, long size, String action, String keyword) {
         LambdaQueryWrapper<AuditLog> q = new LambdaQueryWrapper<>();
-        if (action != null && !action.isBlank()) q.eq(AuditLog::getAction, action);
+        if (action != null && !action.isBlank()) q.like(AuditLog::getAction, action.trim());
         if (keyword != null && !keyword.isBlank()) {
             q.and(w -> w.like(AuditLog::getUsername, keyword)
                     .or().like(AuditLog::getTargetId, keyword)

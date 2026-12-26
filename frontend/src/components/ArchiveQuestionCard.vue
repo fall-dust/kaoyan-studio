@@ -2,9 +2,11 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
-  NButton, NTag, NModal, NInputNumber, NInput, NSelect, NSkeleton, NDescriptions, NDescriptionsItem, NEmpty, useMessage, useDialog,
+  NButton, NTag, NModal, NInputNumber, NInput, NSelect, NSkeleton, NDescriptions, NDescriptionsItem, NEmpty, NCheckboxGroup, NCheckbox, NAlert, useMessage, useDialog,
 } from 'naive-ui'
 import { questionApi, studyApi, aiApi } from '@/api'
+import { useDanger } from '@/composables/useDanger'
+import { useAppStore } from '@/stores/app'
 import MarkdownView from './MarkdownView.vue'
 import MdEditor from './MdEditor.vue'
 import AppIcon from './AppIcon.vue'
@@ -277,10 +279,15 @@ async function saveNote() {
   } catch (e: any) { message.error(e?.message || '笔记保存失败') } finally { noteSaving.value = false }
 }
 
-// ---------------- 手动核定改分（保留四要素讲评，局部刷新） ----------------
+const { dangerConfirm } = useDanger()
+const appStore = useAppStore()
+
+// ---------------- 手动核定改分（保留四要素讲评，局部刷新，展示新 PDF 报告） ----------------
 const showScoreModal = ref(false)
 const scoreVal = ref<number | null>(0)
 const scoreSaving = ref(false)
+const latestPdfUrl = ref('')
+const latestScoreText = ref('')
 function openScoreModal() {
   scoreVal.value = rec.value.score !== undefined && rec.value.score !== null ? Number(rec.value.score) : 0
   showScoreModal.value = true
@@ -288,9 +295,15 @@ function openScoreModal() {
 async function saveManualScore() {
   scoreSaving.value = true
   try {
-    await studyApi.manualScore({ questionId: props.item.id, score: scoreVal.value ?? 0 })
+    const res: any = await studyApi.manualScore({ questionId: props.item.id, score: scoreVal.value ?? 0 })
+    latestScoreText.value = `${res?.score ?? scoreVal.value} / ${res?.maxScore || rec.value?.maxScore || props.item.maxScore} 分`
+    if (res?.pdfReport) {
+      latestPdfUrl.value = res.pdfReport
+      message.success(`已核定为 ${latestScoreText.value}，PDF 批改报告已重新生成`)
+    } else {
+      message.warning(`分数已核定为 ${latestScoreText.value}${res?.pdfError ? '，但 PDF 生成异常：' + res.pdfError : '（未返回 PDF 链接）'}`)
+    }
     showScoreModal.value = false
-    message.success('分数已核定更新，原四要素讲评完整保留')
     emit('reload-inode')
     emit('directory-dirty')
   } catch (e: any) { message.error(e?.message || '改分失败') } finally { scoreSaving.value = false }
@@ -331,11 +344,25 @@ async function generateAi() {
 }
 const expandVerId = ref<number | null>(null)
 const verDetailMap = ref<Record<number, any>>({})
+const verCheckedMap = ref<Record<number, number[]>>({})
+const verBusyId = ref<number | null>(null)
+
+function blockContent(b: any): string {
+  return String(b?.content ?? b?.html ?? b?.markdown ?? b?.text ?? '').trim()
+}
+
 async function viewVersion(vid: number) {
   if (expandVerId.value === vid) { expandVerId.value = null; return }
   expandVerId.value = vid
   if (!verDetailMap.value[vid]) {
-    try { verDetailMap.value[vid] = await aiApi.versionDetail(vid) } catch { verDetailMap.value[vid] = {} }
+    try {
+      const d = await aiApi.versionDetail(vid)
+      verDetailMap.value[vid] = d
+      const blocks = d?.blocks || []
+      verCheckedMap.value[vid] = blocks.map((_: any, i: number) => i)
+    } catch { verDetailMap.value[vid] = { blocks: [] } }
+  } else if (!verCheckedMap.value[vid]) {
+    verCheckedMap.value[vid] = (verDetailMap.value[vid]?.blocks || []).map((_: any, i: number) => i)
   }
 }
 async function activateVersion(vid: number) {
@@ -345,17 +372,34 @@ async function activateVersion(vid: number) {
     emit('reload-inode')
   } catch (e: any) { message.error(e?.message || '切换版本失败') }
 }
-async function applyVersion(vid: number) {
+async function applyVersion(vid: number, all = false) {
+  const indices = all ? null : (verCheckedMap.value[vid] || null)
+  if (indices && !indices.length) { message.warning('请先勾选至少一个要回填的模块'); return }
+  const isAll = !indices || indices.length === (verDetailMap.value[vid]?.blocks || []).length
   dialog.warning({
-    title: '回填解析到题目卷面字段？',
-    content: '将按 AI 模块结构把该版本的模块内容回填到题目的解析/自定义模块字段中（旧版字段会先覆盖写入，建议在 AI 版本历史中保留可回退）。确定执行吗？',
+    title: indices && !isAll ? `回填勾选的 ${indices.length} 个模块到卷面？` : '全量回填该版本模块到卷面字段？',
+    content: '将按模块标题合并写入 modules_json（不动题干 stem_md），并同步更新判卷模块与题面解析，回填后自动生效该版本。旧版模块保留可回退。确定执行吗？',
     positiveText: '确认回填', negativeText: '取消',
     onPositiveClick: async () => {
+      verBusyId.value = vid
       try {
-        await aiApi.applyVersion(props.item.id, vid)
-        message.success('已回填到题目解析字段')
+        const r: any = await aiApi.applyVersion(props.item.id, vid, indices ? { indices, syncAnalysis: true, setActive: true } : { setActive: true })
+        message.success(`已回填 ${r?.appliedModules ?? (indices?.length || '全部')} 个模块并更新生效版本`)
         emit('reload-inode')
-      } catch (e: any) { message.error(e?.message || '回填失败') }
+      } catch (e: any) { message.error(e?.message || '回填失败') } finally { verBusyId.value = null }
+    },
+  })
+}
+function deleteVersion(v: any) {
+  dangerConfirm('AI_VERSION_DELETE', { versionId: v.id }, {
+    title: `删除 AI 版本 #${v.id}（${v.label || v.version_code || ''}）？`,
+    onDone: async () => {
+      if (props.detail && Array.isArray(props.detail.aiVersions)) {
+        props.detail.aiVersions = props.detail.aiVersions.filter((x: any) => x.id !== v.id)
+      }
+      emit('reload-inode')
+      emit('directory-dirty')
+      await appStore.refreshUndo()
     },
   })
 }
@@ -503,6 +547,9 @@ function onHeaderClick() { emit('toggle') }
                   <NButton size="small" secondary type="primary" @click="openScoreModal">手动核定改分</NButton>
                 </div>
               </div>
+              <NAlert v-if="latestPdfUrl" type="success" :bordered="false" style="margin-bottom:12px">
+                已手动核定 {{ latestScoreText }}（原四要素讲评已保留），<a :href="latestPdfUrl" target="_blank" rel="noopener" style="color:var(--brand); font-weight:600; text-decoration:underline">打开本次批改 PDF 报告 ↗</a>
+              </NAlert>
 
               <div v-if="rec.userAnswer" class="my-answer-strip">
                 <b>首刷作答：</b>
@@ -626,21 +673,26 @@ function onHeaderClick() { emit('toggle') }
               <div v-for="v in (detail.aiVersions || [])" :key="v.id" class="ver-card">
                 <div class="ver-head">
                   <NTag size="tiny" :type="v.is_active || v.isActive ? 'success' : 'default'" :bordered="false">{{ (v.is_active || v.isActive) ? '生效中' : '版本 #' + v.id }}</NTag>
-                  <span class="ver-title">{{ v.label || v.model || v.provider || '解析版本' }}</span>
+                  <span class="ver-title">{{ v.label || v.version_code || v.model || v.provider || '解析版本' }}</span>
                   <span class="muted-sm">{{ String(v.created_at || v.createdAt || '').slice(0, 16).replace('T', ' ') }}</span>
                 </div>
                 <div class="ver-btns">
-                  <NButton size="tiny" quaternary @click="viewVersion(v.id)">{{ expandVerId === v.id ? '收起预览' : '查看模块内容' }}</NButton>
+                  <NButton size="tiny" quaternary @click="viewVersion(v.id)">{{ expandVerId === v.id ? '收起模块预览' : '预览模块并勾选回填' }}</NButton>
                   <NButton v-if="!(v.is_active || v.isActive)" size="tiny" secondary type="primary" @click="activateVersion(v.id)">设为生效</NButton>
-                  <NButton size="tiny" secondary @click="applyVersion(v.id)">回填卷面字段</NButton>
+                  <NButton size="tiny" secondary :loading="verBusyId === v.id" @click="applyVersion(v.id, false)">{{ verCheckedMap[v.id] && verCheckedMap[v.id].length < (verDetailMap[v.id]?.blocks?.length || 0) ? `回填勾选模块 (${verCheckedMap[v.id].length})` : '回填全部模块' }}</NButton>
+                  <NButton size="tiny" tertiary type="error" @click="deleteVersion(v)">删除版本</NButton>
                 </div>
                 <div v-if="expandVerId === v.id" class="ver-preview">
-                  <template v-if="verDetailMap[v.id]">
-                    <div v-for="(b, bi) in (verDetailMap[v.id].blocks || [])" :key="bi" class="ver-blk">
-                      <div class="ver-blk-title">{{ b.title || '模块 ' + (bi + 1) }}</div>
-                      <MarkdownView :text="String(b.html || b.content || '')" compact />
+                  <div style="margin-bottom:8px" class="muted-sm">勾选要回填的模块（默认全选；图示 SVG 与 Markdown 均原样渲染预览）：</div>
+                  <NCheckboxGroup v-model:value="verCheckedMap[v.id]">
+                    <div v-for="(b, bi) in (verDetailMap[v.id]?.blocks || [])" :key="bi" class="ver-blk">
+                      <NCheckbox :value="bi" style="display:block; margin-bottom:4px">
+                        <span class="ver-blk-title" style="display:inline">{{ b.title || '模块 ' + (bi + 1) }}</span>
+                      </NCheckbox>
+                      <MarkdownView :text="blockContent(b)" compact />
                     </div>
-                  </template>
+                  </NCheckboxGroup>
+                  <div v-if="!(verDetailMap[v.id]?.blocks || []).length" class="muted-sm">该版本无可展示模块</div>
                 </div>
               </div>
             </div>

@@ -23,6 +23,8 @@ public class ViewDef {
     private Boolean enabled;
     private Integer sortOrder;
     private String createdBy;
+    private String scopeType;
+    private String uid;
     @TableField(fill = FieldFill.INSERT)
     private LocalDateTime createdAt;
     @TableField(fill = FieldFill.INSERT_UPDATE)

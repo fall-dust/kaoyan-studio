@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { NButton, NTag, NSpace, NRadioGroup, NRadioButton, NSpin, NEmpty, NCard, NAlert, useMessage } from 'naive-ui'
+import { NButton, NTag, NSpace, NRadioGroup, NRadioButton, NSpin, NEmpty, NCard, NAlert, NSelect, NInput, useMessage } from 'naive-ui'
 import { viewApi, bankApi, studyApi } from '@/api'
 import type { QuestionItem } from '@/types'
 import PracticeQuestionItem from './PracticeQuestionItem.vue'
@@ -11,6 +11,7 @@ const props = defineProps<{
   view?: any | null
   bank?: any | null
   heading: string
+  scope?: string | null
 }>()
 
 const message = useMessage()
@@ -22,6 +23,9 @@ const mode = ref<'study' | 'drill'>('study')
 const displayMode = ref<'single' | 'list'>('single')
 const currentIndex = ref(0)
 const filterStatus = ref<'ALL' | 'UNSEEN' | 'OK' | 'WRONG' | 'SKIP'>('ALL')
+const qTypeFilter = ref<string | null>(null)
+const kwSearch = ref('')
+watch([qTypeFilter, kwSearch], () => { currentIndex.value = 0 })
 const roundNo = ref(1)
 const paperId = computed(() => props.view?.paperId || null)
 
@@ -38,10 +42,19 @@ const counts = computed(() => {
 const firstUnseenIndex = computed(() => questions.value.findIndex(q => !q.drillStatus || q.drillStatus === 'UNSEEN'))
 
 const displaySource = computed(() => {
+  let list = questions.value
   if (mode.value === 'drill' && filterStatus.value !== 'ALL') {
-    return questions.value.filter(q => (q.drillStatus || 'UNSEEN') === filterStatus.value)
+    list = list.filter(q => (q.drillStatus || 'UNSEEN') === filterStatus.value)
   }
-  return questions.value
+  if (qTypeFilter.value) list = list.filter(q => String((q as any).qType || '') === qTypeFilter.value)
+  const k = kwSearch.value.trim().toLowerCase()
+  if (k) {
+    list = list.filter(q =>
+      String(q.qid || '').toLowerCase().includes(k)
+      || String((q as any).stemMd || '').toLowerCase().includes(k)
+      || String((q as any).chapterName || '').toLowerCase().includes(k))
+  }
+  return list
 })
 
 const visibleQuestions = computed(() => {
@@ -57,20 +70,29 @@ onMounted(() => {
   mode.value = props.bank ? 'drill' : 'study'
   loadQuestions()
 })
-watch(() => [props.view?.id, props.bank?.id] as const, () => {
+watch(() => [props.view?.id, props.bank?.id, props.scope] as const, () => {
   currentIndex.value = 0
   loadQuestions()
 })
 watch(refreshTick, () => loadQuestions())
 
+function matchSubjectScope(q: any, scope?: string | null): boolean {
+  if (!scope || scope === 'all') return true
+  const qid = String(q.qid || '')
+  const isMath = q.bookName === '数学' || qid.startsWith('M-') || qid.startsWith('math-') || Number(q.subsystemId) === 4
+  return scope === 'math' ? isMath : !isMath
+}
+
 async function loadQuestions() {
   loading.value = true
   try {
+    let list: QuestionItem[] = []
     if (props.view?.id) {
-      questions.value = await viewApi.questions(props.view.id) || []
+      list = await viewApi.questions(props.view.id) || []
     } else if (props.bank?.id) {
-      questions.value = await bankApi.questions(props.bank.id) || []
+      list = await bankApi.questions(props.bank.id) || []
     }
+    questions.value = list.filter(q => matchSubjectScope(q, props.scope))
   } finally {
     loading.value = false
   }
@@ -112,13 +134,21 @@ async function finishRound() {
 }
 
 async function startNewRound() {
-  if (!props.view?.id) { message.info('题库直接复现无需重置视图进度，直接作答即可。'); return }
-  plainConfirm('开启新一轮复现？', '开启后本轮复现状态将重置为「未复现」，但所有历史作答与复核记录完整保留，且绝不修改首刷档案。', async () => {
-    await studyApi.resetView(props.view.id, 'all')
+  plainConfirm('开启新一轮复现？', '开启后当前列表内题目的本轮复现状态将重置为「未复现」，但所有历史作答与复核记录完整保留，且绝不修改首刷档案。', async () => {
+    if (props.view?.id) {
+      await studyApi.resetView(props.view.id, 'all')
+    } else {
+      // 题库直接复现模式：按当前已按科目过滤的题目列表分块重置复现四态
+      const ids = questions.value.map(q => q.id)
+      for (let i = 0; i < ids.length; i += 20) {
+        await Promise.all(ids.slice(i, i + 20).map(qid => studyApi.resetState(qid, null as any)))
+      }
+    }
     roundNo.value += 1
     currentIndex.value = 0
+    filterStatus.value = 'ALL'
     await loadQuestions()
-    message.success('已开启新一轮复现')
+    message.success('已开启新一轮复现（历史记录已保留）')
   }, '开启新一轮')
 }
 
@@ -139,7 +169,7 @@ async function generateFullPdf() {
         <div>
           <div class="ws-title">{{ heading }}</div>
           <div class="muted" style="font-size:12.5px; margin-top:4px">
-            {{ view ? `视图标识：${view.viewKey}` : `题库直接复现（全局错题库或任意题库）` }} · 共 {{ questions.length }} 道题
+            {{ view ? `视图主键 ID：${view.id}` : `题库直接复现（全局错题库或任意题库）` }} · 共 {{ questions.length }} 道题
           </div>
         </div>
         <NSpace>
@@ -179,6 +209,14 @@ async function generateFullPdf() {
             {{ displayMode === 'single' ? '单题模式' : '列表模式' }}
           </NButton>
         </NSpace>
+      </div>
+
+      <!-- 补充筛选维度：题型、题号/年份数字/关键词（不引入派生年份属性，直接检索原题 qid 与题干） -->
+      <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin:4px 0 12px">
+        <NSelect v-model:value="qTypeFilter" size="small" clearable placeholder="题型筛选（全部题型）" style="width:180px" :options="[{label:'选择题',value:'choice'},{label:'填空题',value:'fill'},{label:'解答题',value:'essay'}]" />
+        <NInput v-model:value="kwSearch" size="small" clearable placeholder="搜题号 / 题干关键词 / 章节考点" style="width:280px" />
+        <span class="muted-sm">当前筛选出 {{ displaySource.length }} / {{ questions.length }} 题</span>
+        <NButton v-if="qTypeFilter || kwSearch" size="tiny" quaternary @click="qTypeFilter = null; kwSearch = ''">清除筛选</NButton>
       </div>
 
       <!-- 答题卡导航网格 -->

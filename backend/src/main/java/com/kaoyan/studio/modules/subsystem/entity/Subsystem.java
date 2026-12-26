@@ -21,6 +21,9 @@ public class Subsystem {
     private String visibility;
     private String uid;
     private String status;
+    /** 逻辑启用开关：不落独立列，统一映射到 status（ACTIVE=启用，DISABLED=停用，ARCHIVED=归档视为不启用） */
+    @TableField(exist = false)
+    private Boolean enabled;
     private Integer sortOrder;
     @TableField(typeHandler = JacksonTypeHandler.class)
     private Object settingsJson;
@@ -28,4 +31,15 @@ public class Subsystem {
     private LocalDateTime createdAt;
     @TableField(fill = FieldFill.INSERT_UPDATE)
     private LocalDateTime updatedAt;
+
+    public Boolean getEnabled() {
+        return status == null || (!"DISABLED".equals(status) && !"ARCHIVED".equals(status));
+    }
+
+    public void setEnabled(Boolean enabled) {
+        this.enabled = enabled;
+        if (enabled != null) {
+            this.status = enabled ? "ACTIVE" : "DISABLED";
+        }
+    }
 }

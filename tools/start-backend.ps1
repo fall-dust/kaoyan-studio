@@ -1,4 +1,4 @@
-param(
+﻿param(
     [int]$Port = 8788,
     [string]$WebRoot = "E:\0\考研\智能体工作空间\kaoyan-studio\frontend\dist"
 )
@@ -25,9 +25,10 @@ Start-Sleep -Seconds 2
 $pidFile = "$root\runtime\studio-$Port.pid"
 New-Item -ItemType Directory -Force -Path "$root\runtime\tmp", "$root\runtime\logs" | Out-Null
 $jar = "$root\backend\build\kaoyan-studio-backend-exec.jar"
+$argLine = "-Djava.io.tmpdir=`"$root\runtime\tmp`" -Duser.dir=`"$root\runtime`" -jar `"$jar`" --server.port=$Port --server.tomcat.basedir=`"$root\runtime\tmp\tomcat-$Port`""
 $proc = Start-Process -FilePath "$env:JAVA_HOME\bin\java.exe" `
-    -ArgumentList @("-Djava.io.tmpdir=$root\runtime\tmp", "-Duser.dir=$root\runtime", "-jar", $jar, "--server.port=$Port", "--server.tomcat.basedir=$root\runtime\tmp\tomcat-$Port") `
-    -WorkingDirectory "$root\runtime" `
+    -ArgumentList $argLine `
+    -WorkingDirectory "$root\runtime" -WindowStyle Hidden `
     -RedirectStandardOutput "$root\runtime\logs\backend-$Port.out.log" `
     -RedirectStandardError "$root\runtime\logs\backend-$Port.err.log" -PassThru
 $proc.Id | Set-Content $pidFile

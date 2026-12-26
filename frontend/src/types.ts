@@ -10,6 +10,8 @@ export interface Bank {
   builtin?: boolean
   sortOrder?: number
   questionCount?: number
+  scopeType?: string
+  uid?: string | null
 }
 
 export interface BankGroup {
@@ -19,6 +21,7 @@ export interface BankGroup {
   collapsed?: boolean
   sortOrder?: number
   uid?: string
+  scopeType?: string
 }
 
 export interface TagItem {
@@ -92,7 +95,8 @@ export interface ViewItem {
   enabled?: boolean
   sortOrder?: number
   questionCount?: number
-  mountedBanks?: any[]
+  mountedBanks?: number | any[]
+  mountedBankCount?: number
   [key: string]: any
 }
 

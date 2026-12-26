@@ -71,17 +71,19 @@ public class RbacController {
     }
 
     @GetMapping("/api/rbac")
+    @PreAuthorize("hasAuthority('role:manage') or hasAuthority('user:manage') or hasAuthority('system:admin')")
     public ApiResult<Map<String, Object>> rbac() {
         return ApiResult.ok(Map.of("roles", rbacService.listRoles(), "permissions", permMapper.selectList(null)));
     }
 
     @GetMapping("/api/rbac/permissions")
+    @PreAuthorize("hasAuthority('role:manage') or hasAuthority('user:manage') or hasAuthority('system:admin')")
     public ApiResult<List<SysPermission>> permissions() {
         return ApiResult.ok(permMapper.selectList(null));
     }
 
     @PostMapping("/api/rbac/roles")
-    @PreAuthorize("hasAuthority('system:admin')")
+    @PreAuthorize("hasAuthority('role:manage') or hasAuthority('system:admin')")
     public ApiResult<SysRole> createRole(@RequestBody Map<String, Object> body) {
         SysRole r = rbacService.saveRole(null, body);
         auditService.record("role.create", "role", String.valueOf(r.getId()), body);
@@ -89,7 +91,7 @@ public class RbacController {
     }
 
     @PutMapping("/api/rbac/roles/{id}")
-    @PreAuthorize("hasAuthority('system:admin')")
+    @PreAuthorize("hasAuthority('role:manage') or hasAuthority('system:admin')")
     public ApiResult<SysRole> updateRole(@PathVariable Long id, @RequestBody Map<String, Object> body) {
         SysRole r = rbacService.saveRole(id, body);
         auditService.record("role.update", "role", String.valueOf(id), body);
@@ -97,7 +99,7 @@ public class RbacController {
     }
 
     @DeleteMapping("/api/rbac/roles/{id}")
-    @PreAuthorize("hasAuthority('system:admin')")
+    @PreAuthorize("hasAuthority('role:manage') or hasAuthority('system:admin')")
     public ApiResult<Void> deleteRole(@PathVariable Long id) {
         rbacService.deleteRole(id);
         auditService.record("role.delete", "role", String.valueOf(id), null);

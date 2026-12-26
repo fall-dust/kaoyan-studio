@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NButton, NSpace, NAlert, NTag, NSelect } from 'naive-ui'
 import { sysApi, viewApi } from '@/api'
+import { buildViewGroupOptions } from '@/utils/viewScope'
 
 const route = useRoute()
 const router = useRouter()
@@ -23,13 +24,12 @@ onMounted(async () => {
   const key = targetKey.value || decodeURIComponent(String(route.fullPath || ''))
   matchedMenu.value = (menus as any[]).find(m => m.viewKey === key || m.title === key) || null
   const vByKey = views.value.find(v => v.viewKey === key)
-  if (vByKey) router.replace(`/view/${encodeURIComponent(vByKey.viewKey)}`)
+  if (vByKey) router.replace(`/view/${vByKey.id}`)
 })
-
-const viewOptions = computed(() => views.value.map(v => ({ label: v.name, value: v.id })))
+const viewOptions = computed(() => buildViewGroupOptions(views.value, v => v.name))
 function openChosenView() {
   const v = views.value.find(x => x.id === selectedViewId.value)
-  if (v) router.push(`/view/${encodeURIComponent(v.viewKey)}`)
+  if (v) router.push(`/view/${v.id}`)
 }
 </script>
 

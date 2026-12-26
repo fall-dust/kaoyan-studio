@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { NButton, NInput, NSelect, NSpace, NTag, NModal, NForm, NFormItem, NSpin, NEmpty, NDrawer, NDrawerContent, NTabs, NTabPane, NCheckbox, useMessage, NCard } from 'naive-ui'
+import { NButton, NInput, NSelect, NSpace, NTag, NModal, NForm, NFormItem, NSpin, NEmpty, NDrawer, NDrawerContent, NTabs, NTabPane, NCheckbox, NRadioGroup, NRadioButton, useMessage, NCard } from 'naive-ui'
 import { viewApi, bankApi, sysApi } from '@/api'
+import { isPublicPaperView, naturalSortViews } from '@/utils/viewScope'
+import { useAuthStore } from '@/stores/auth'
 import type { Bank } from '@/types'
 import MarkdownView from '@/components/MarkdownView.vue'
 import CrossBankPickerModal from '@/components/CrossBankPickerModal.vue'
@@ -12,6 +14,10 @@ import { useDanger } from '@/composables/useDanger'
 const router = useRouter()
 const message = useMessage()
 const { dangerConfirm } = useDanger()
+const auth = useAuthStore()
+function canManageView(v: any) {
+  return !!v && (v.scopeType === 'USER' || auth.hasPerm('content:write'))
+}
 
 const loading = ref(false)
 const views = ref<any[]>([])
@@ -33,14 +39,47 @@ onMounted(loadAll)
 async function loadAll() {
   loading.value = true
   try {
-    const [vs, bs, ss] = await Promise.all([viewApi.list(), bankApi.list(), sysApi.subsystems(true).catch(() => [])])
+    const [vs, bs, ss] = await Promise.all([
+      viewApi.list(),
+      bankApi.list(),
+      sysApi.subsystems(auth.hasPerm('content:write') || auth.hasPerm('system:admin')).catch(() => []),
+    ])
     views.value = vs || []
     banks.value = bs.banks || []
     subsystems.value = ss || []
   } finally { loading.value = false }
 }
 
-const filtered = computed(() => views.value.filter(v => !kw.value || v.name.toLowerCase().includes(kw.value.toLowerCase()) || v.viewKey.toLowerCase().includes(kw.value.toLowerCase())))
+const viewScopeFilter = ref<'all' | 'mine' | 'public'>('all')
+function mountedBankCount(v: any): number {
+  if (typeof v?.mountedBankCount === 'number') return v.mountedBankCount
+  if (typeof v?.mountedBanks === 'number') return v.mountedBanks
+  if (Array.isArray(v?.mountedBanks)) return v.mountedBanks.length
+  return 0
+}
+function isPageWorkbench(v: any): boolean {
+  return v?.kind === 'MOUNT' && v?.config?.purpose === 'page'
+}
+const subFilter = ref<number | null>(null)
+
+const searched = computed(() => views.value.filter(v => {
+  if (kw.value && !(v.name.toLowerCase().includes(kw.value.toLowerCase()) || v.viewKey.toLowerCase().includes(kw.value.toLowerCase()))) return false
+  if (subFilter.value && v.subsystemId !== subFilter.value) return false
+  return true
+}))
+function isMyView(v: any): boolean {
+  if (v.scopeType) return v.scopeType === 'USER'
+  return !isPublicPaperView(v)
+}
+const myViews = computed(() => naturalSortViews(searched.value.filter(isMyView), false))
+const publicViews = computed(() => naturalSortViews(searched.value.filter(v => !isMyView(v)), true))
+const viewSections = computed(() => {
+  const secs = [
+    { key: 'mine', title: '我的视图（独有 / 自建）', desc: '个人自建、AI 生成或挂载定制的视图', list: myViews.value },
+    { key: 'public', title: '公共试卷视图（系统真题）', desc: '系统预置整卷真题视图，按年份升序排列', list: publicViews.value },
+  ]
+  return secs.filter(s => viewScopeFilter.value === 'all' || s.key === viewScopeFilter.value)
+})
 
 function openCreate() {
   form.value = { id: undefined, name: '', viewKey: 'view-' + Math.random().toString(36).slice(2, 10), subsystemId: null, icon: 'LayoutGrid', renderer: 'mounted', kind: 'MOUNT', enabled: true, configText: '{}' }
@@ -55,8 +94,9 @@ async function saveView() {
   if (!form.value.name.trim() || !form.value.viewKey.trim()) { message.warning('视图名称与 viewKey 不能为空'); return }
   let config = {}
   try { config = JSON.parse(form.value.configText || '{}') } catch { message.error('config 不是合法 JSON'); return }
-  const payload = { ...form.value, config }
-  delete (payload as any).configText
+  const payload: any = { ...form.value, configJson: config }
+  delete payload.configText
+  delete payload.config
   if (form.value.id) await viewApi.update(form.value.id, payload)
   else await viewApi.create(payload)
   message.success('视图已保存')
@@ -126,36 +166,58 @@ const subsystemOptions = computed(() => subsystems.value.map(s => ({ label: s.na
       </NButton>
     </div>
 
-    <div class="paper-card" style="padding: 12px 16px; margin-bottom: 16px; display:flex; gap:10px">
-      <NInput v-model:value="kw" placeholder="搜索视图名称或 viewKey…" clearable style="width:300px" />
+    <div class="paper-card" style="padding: 12px 16px; margin-bottom: 16px; display:flex; gap:10px; align-items:center; flex-wrap:wrap">
+      <NInput v-model:value="kw" placeholder="搜索视图名称或 viewKey…" clearable style="width:260px" />
+      <NRadioGroup v-model:value="viewScopeFilter" size="small">
+        <NRadioButton value="all">分区全部</NRadioButton>
+        <NRadioButton value="mine">我的视图</NRadioButton>
+        <NRadioButton value="public">公共试卷视图</NRadioButton>
+      </NRadioGroup>
+      <NSelect v-model:value="subFilter" :options="subsystemOptions" clearable placeholder="按归属空间筛选（仅展示筛选）" size="small" style="width:230px" />
     </div>
 
     <NSpin :show="loading">
-      <div class="views-grid">
-        <div v-for="v in filtered" :key="v.id" class="paper-card view-card">
-          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px">
-            <div style="display:flex; gap:10px; align-items:center">
-              <div class="view-icon-box"><AppIcon :name="v.icon || 'LayoutGrid'" :size="20" /></div>
-              <div>
-                <div class="view-title">{{ v.name }}</div>
-                <div class="muted-sm">{{ v.viewKey }}</div>
+      <section v-for="sec in viewSections" :key="sec.key" class="view-sec">
+        <div class="view-sec-head">
+          <span class="view-sec-title">{{ sec.title }}</span>
+          <NTag size="tiny" :bordered="false" :type="sec.key === 'mine' ? 'warning' : 'info'">{{ sec.list.length }}</NTag>
+          <span class="muted-sm">{{ sec.desc }}</span>
+        </div>
+        <div class="views-grid">
+          <div v-for="v in sec.list" :key="v.id" class="paper-card view-card">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px">
+              <div style="display:flex; gap:10px; align-items:center; min-width:0">
+                <div class="view-icon-box"><AppIcon :name="v.icon || 'LayoutGrid'" :size="20" /></div>
+                <div style="min-width:0">
+                  <div class="view-title">{{ v.name }}</div>
+                  <div class="muted-sm">{{ v.viewKey }}</div>
+                </div>
+              </div>
+              <div style="display:flex; gap:4px; flex-shrink:0">
+                <NTag size="tiny" :bordered="false" :type="sec.key === 'mine' ? 'warning' : 'info'">{{ sec.key === 'mine' ? (v.scopeType === 'USER' ? '我的私有' : '独有/自建') : '公共共享' }}</NTag>
+                <NTag size="tiny" :bordered="false" :type="v.enabled !== false ? 'success' : 'default'">{{ v.enabled !== false ? '启用' : '停用' }}</NTag>
               </div>
             </div>
-            <NTag size="tiny" :bordered="false" :type="v.enabled !== false ? 'success' : 'default'">{{ v.enabled !== false ? '启用' : '停用' }}</NTag>
-          </div>
-          <div style="display:flex; gap:6px; margin:10px 0; flex-wrap:wrap">
-            <NTag size="tiny" :bordered="false" type="info">题量 {{ v.questionCount ?? 0 }}</NTag>
-            <NTag size="tiny" :bordered="false">整库挂载 {{ v.mountedBanks?.length ?? 0 }} 个</NTag>
-          </div>
-          <div style="display:flex; justify-content:flex-end; gap:6px; flex-wrap:wrap">
-            <NButton size="tiny" quaternary @click="openEdit(v)">编辑</NButton>
-            <NButton size="tiny" type="error" quaternary @click="deleteView(v)">删除</NButton>
-            <NButton size="tiny" secondary @click="openMounts(v)">挂载配置</NButton>
-            <NButton size="tiny" type="primary" @click="router.push(`/view/${encodeURIComponent(v.viewKey)}`)">打开研习</NButton>
+            <div style="display:flex; gap:6px; margin:10px 0; flex-wrap:wrap">
+              <template v-if="isPageWorkbench(v)">
+                <NTag size="tiny" :bordered="false" type="success">组件工作台页面</NTag>
+              </template>
+              <template v-else>
+                <NTag size="tiny" :bordered="false" type="info">题量 {{ v.questionCount ?? 0 }}</NTag>
+                <NTag size="tiny" :bordered="false">整库挂载 {{ mountedBankCount(v) }} 个</NTag>
+              </template>
+            </div>
+            <div style="display:flex; justify-content:flex-end; gap:6px; flex-wrap:wrap">
+              <NButton v-if="canManageView(v)" size="tiny" quaternary @click="openEdit(v)">编辑</NButton>
+              <NButton v-if="canManageView(v)" size="tiny" type="error" quaternary @click="deleteView(v)">删除</NButton>
+              <NButton v-if="canManageView(v)" size="tiny" secondary @click="openMounts(v)">挂载配置</NButton>
+              <NButton size="tiny" type="primary" @click="router.push(`/view/${v.id}`)">{{ isPageWorkbench(v) ? '打开工作台' : '打开研习' }}</NButton>
+            </div>
           </div>
         </div>
-      </div>
-      <NEmpty v-if="!filtered.length && !loading" description="暂无视图" style="padding:40px 0" />
+        <NEmpty v-if="!sec.list.length && !loading" size="small" :description="sec.key === 'mine' ? '暂无我的定制视图，可点击右上角新建' : '当前筛选条件下暂无公共试卷视图'" style="padding:18px 0 26px" />
+      </section>
+      <NEmpty v-if="!loading && !myViews.length && !publicViews.length" description="没有符合条件的视图" style="padding:40px 0" />
     </NSpin>
 
     <!-- 新建/编辑视图 -->
@@ -238,6 +300,9 @@ const subsystemOptions = computed(() => subsystems.value.map(s => ({ label: s.na
 </template>
 
 <style scoped>
+.view-sec { margin-bottom: 22px; }
+.view-sec-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0 12px; padding-left: 2px; }
+.view-sec-title { font-family: var(--font-serif); font-weight: 700; font-size: 16px; color: var(--ink-primary); }
 .views-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; }
 .view-card { padding: 16px; }
 .view-icon-box { width: 40px; height: 40px; border-radius: 10px; background: var(--brand-soft); color: var(--brand); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }

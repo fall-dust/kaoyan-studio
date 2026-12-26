@@ -3,10 +3,12 @@ package com.kaoyan.studio.modules.subsystem;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 
 import com.kaoyan.studio.common.BizException;
+import com.kaoyan.studio.common.CurrentUser;
 import com.kaoyan.studio.modules.subsystem.entity.MenuNode;
 import com.kaoyan.studio.modules.subsystem.entity.Subsystem;
 import com.kaoyan.studio.modules.subsystem.mapper.MenuNodeMapper;
 import com.kaoyan.studio.modules.subsystem.mapper.SubsystemMapper;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -17,10 +19,12 @@ import java.util.stream.Collectors;
 public class SubsystemService {
     private final SubsystemMapper subMapper;
     private final MenuNodeMapper menuMapper;
+    private final JdbcTemplate jdbc;
 
-    public SubsystemService(SubsystemMapper subMapper, MenuNodeMapper menuMapper) {
+    public SubsystemService(SubsystemMapper subMapper, MenuNodeMapper menuMapper, JdbcTemplate jdbc) {
         this.subMapper = subMapper;
         this.menuMapper = menuMapper;
+        this.jdbc = jdbc;
     }
 
     public void updateById(Subsystem s) { subMapper.updateById(s); }
@@ -28,7 +32,7 @@ public class SubsystemService {
     public List<Subsystem> listVisible(String uid) {
         return subMapper.selectList(new LambdaQueryWrapper<Subsystem>()
                 .and(w -> w.eq(Subsystem::getVisibility, "PUBLIC").or().eq(Subsystem::getUid, uid))
-                .ne(Subsystem::getStatus, "ARCHIVED")
+                .eq(Subsystem::getStatus, "ACTIVE")
                 .orderByAsc(Subsystem::getSortOrder, Subsystem::getId));
     }
 
@@ -38,6 +42,18 @@ public class SubsystemService {
 
     @Transactional
     public Subsystem saveSubsystem(Subsystem body) {
+        if (body.getId() != null) {
+            Subsystem cur = subMapper.selectById(body.getId());
+            if (cur != null) {
+                if (body.getCode() == null || body.getCode().isBlank()) body.setCode(cur.getCode());
+                if (body.getName() == null || body.getName().isBlank()) body.setName(cur.getName());
+                if (body.getStatus() == null) body.setStatus(cur.getStatus());
+                if (body.getVisibility() == null) body.setVisibility(cur.getVisibility());
+                if (body.getIcon() == null) body.setIcon(cur.getIcon());
+                if (body.getSortOrder() == null) body.setSortOrder(cur.getSortOrder());
+                if (body.getParentId() == null) body.setParentId(cur.getParentId());
+            }
+        }
         if (body.getCode() == null || body.getCode().isBlank()) throw new BizException("子系统编码不能为空");
         if (body.getName() == null || body.getName().isBlank()) throw new BizException("子系统名称不能为空");
         if (body.getVisibility() == null) body.setVisibility("PUBLIC");
@@ -48,6 +64,7 @@ public class SubsystemService {
             throw new BizException("父级不能是自身");
         }
         subMapper.insertOrUpdate(body);
+        body.setEnabled(null);
         return body;
     }
 
@@ -65,14 +82,55 @@ public class SubsystemService {
     public List<Map<String, Object>> menuTree(Long subsystemId, boolean includeHidden) {
         LambdaQueryWrapper<MenuNode> q = new LambdaQueryWrapper<>();
         if (subsystemId != null) q.eq(MenuNode::getSubsystemId, subsystemId);
+        else {
+            List<Long> activeIds = subMapper.selectList(new LambdaQueryWrapper<Subsystem>()
+                            .eq(Subsystem::getStatus, "ACTIVE")).stream()
+                    .map(Subsystem::getId).collect(Collectors.toList());
+            if (activeIds.isEmpty()) return new ArrayList<>();
+            q.in(MenuNode::getSubsystemId, activeIds);
+        }
         if (!includeHidden) q.eq(MenuNode::getHidden, false);
         q.orderByAsc(MenuNode::getSortOrder, MenuNode::getId);
         List<MenuNode> all = menuMapper.selectList(q);
-        return buildTree(all);
+        // 菜单项若指向某用户的私有视图，对非本人不可见（不在导航中泄露他人私有视图入口）
+        String curUid = CurrentUser.uidOrNull();
+        List<String> vks = all.stream().map(MenuNode::getViewKey).filter(k -> k != null && !k.isBlank()).distinct().toList();
+        Set<String> hiddenViewKeys = new HashSet<>();
+        if (curUid != null && !curUid.isBlank() && !vks.isEmpty()) {
+            String in = "(" + String.join(",", vks.stream().map(x -> "?").toList()) + ")";
+            for (Map<String, Object> row : jdbc.queryForList("SELECT view_key, scope_type, uid FROM studio_view_def WHERE view_key IN " + in, vks.toArray())) {
+                if ("USER".equals(String.valueOf(row.get("scope_type"))) && !curUid.equals(String.valueOf(row.get("uid")))) {
+                    hiddenViewKeys.add(String.valueOf(row.get("view_key")));
+                }
+            }
+        }
+        if (hiddenViewKeys.isEmpty()) return buildTree(all);
+        List<MenuNode> visibleNodes = all.stream().filter(n -> n.getViewKey() == null || !hiddenViewKeys.contains(n.getViewKey())).collect(Collectors.toList());
+        // 若某分组原本有子节点但子节点全部因私有视图被过滤，同步隐藏空壳分组
+        Set<Long> childParentIds = all.stream().map(MenuNode::getParentId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Set<Long> remainParentIds = visibleNodes.stream().map(MenuNode::getParentId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Set<Long> emptyGroups = childParentIds.stream().filter(pid -> !remainParentIds.contains(pid)).collect(Collectors.toSet());
+        if (!emptyGroups.isEmpty()) {
+            visibleNodes = visibleNodes.stream().filter(n -> !emptyGroups.contains(n.getId())).collect(Collectors.toList());
+        }
+        return buildTree(visibleNodes);
     }
 
     public List<MenuNode> menuMapperList(LambdaQueryWrapper<MenuNode> q) {
-        return menuMapper.selectList(q);
+        List<MenuNode> all = menuMapper.selectList(q);
+        String curUid = CurrentUser.uidOrNull();
+        if (curUid == null || curUid.isBlank() || all.isEmpty()) return all;
+        List<String> vks = all.stream().map(MenuNode::getViewKey).filter(k -> k != null && !k.isBlank()).distinct().toList();
+        if (vks.isEmpty()) return all;
+        Set<String> hiddenViewKeys = new HashSet<>();
+        String in = "(" + String.join(",", vks.stream().map(x -> "?").toList()) + ")";
+        for (Map<String, Object> row : jdbc.queryForList("SELECT view_key, scope_type, uid FROM studio_view_def WHERE view_key IN " + in, vks.toArray())) {
+            if ("USER".equals(String.valueOf(row.get("scope_type"))) && !curUid.equals(String.valueOf(row.get("uid")))) {
+                hiddenViewKeys.add(String.valueOf(row.get("view_key")));
+            }
+        }
+        if (hiddenViewKeys.isEmpty()) return all;
+        return all.stream().filter(n -> n.getViewKey() == null || !hiddenViewKeys.contains(n.getViewKey())).collect(Collectors.toList());
     }
 
     public List<Map<String, Object>> buildTree(List<MenuNode> all) {

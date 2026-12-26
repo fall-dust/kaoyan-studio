@@ -3,46 +3,76 @@ package com.kaoyan.studio.modules.ai;
 import com.kaoyan.studio.common.ApiResult;
 import com.kaoyan.studio.common.BizException;
 import com.kaoyan.studio.common.CurrentUser;
+import com.kaoyan.studio.modules.paper.ViewService;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @Service
 class ChatService {
     private final JdbcTemplate jdbc;
     private final AiEngine engine;
     private final PromptService promptService;
+    private final ViewService viewService;
+    private final Map<Long, AtomicBoolean> cancelFlags = new ConcurrentHashMap<>();
+    private final java.util.Set<Long> activeStreamSessions = ConcurrentHashMap.newKeySet();
 
-    public ChatService(JdbcTemplate jdbc, AiEngine engine, PromptService promptService) {
+    public boolean tryAcquireStream(long sessionId) {
+        checkOwn(sessionId);
+        return activeStreamSessions.add(sessionId);
+    }
+
+    public void releaseStream(long sessionId) {
+        activeStreamSessions.remove(sessionId);
+    }
+
+    public ChatService(JdbcTemplate jdbc, AiEngine engine, PromptService promptService, ViewService viewService) {
         this.jdbc = jdbc;
         this.engine = engine;
         this.promptService = promptService;
+        this.viewService = viewService;
     }
 
     public List<Map<String, Object>> sessions() {
         String uid = CurrentUser.uid();
-        return jdbc.queryForList("SELECT id, title, context_view_key AS contextViewKey, updated_at AS updatedAt FROM studio_ai_chat_session WHERE uid=? ORDER BY updated_at DESC", uid);
+        // 只返回有真实消息的会话（与豆包一致：未发消息的空会话不占历史列表）
+        return jdbc.queryForList("SELECT s.id, s.title, s.context_view_key AS contextViewKey, s.updated_at AS updatedAt FROM studio_ai_chat_session s WHERE s.uid=? AND EXISTS (SELECT 1 FROM studio_ai_chat_message m WHERE m.session_id=s.id) ORDER BY s.updated_at DESC, s.id DESC", uid);
     }
 
     public long createSession(String title, String contextViewKey) {
-        jdbc.update("INSERT INTO studio_ai_chat_session(uid, title, context_view_key) VALUES(?,?,?)", CurrentUser.uid(), title == null ? "新会话" : title, contextViewKey);
+        String uid = CurrentUser.uid();
+        // 服务端幂等兜底：当前用户已有 0 消息空会话时直接复用，避免旧缓存页面或脚本连点产生多条空壳
+        Long reusableId = jdbc.query("SELECT s.id FROM studio_ai_chat_session s WHERE s.uid=? AND NOT EXISTS (SELECT 1 FROM studio_ai_chat_message m WHERE m.session_id=s.id) ORDER BY s.id DESC LIMIT 1",
+                rs -> rs.next() ? rs.getLong(1) : null, uid);
+        if (reusableId != null) {
+            if (title != null && !title.isBlank()) jdbc.update("UPDATE studio_ai_chat_session SET title=? WHERE id=?", title, reusableId);
+            if (contextViewKey != null) jdbc.update("UPDATE studio_ai_chat_session SET context_view_key=? WHERE id=?", contextViewKey, reusableId);
+            return reusableId;
+        }
+        jdbc.update("INSERT INTO studio_ai_chat_session(uid, title, context_view_key) VALUES(?,?,?)", uid, title == null || title.isBlank() ? "新会话" : title, contextViewKey);
         Long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
         return id == null ? 0 : id;
     }
 
     public void deleteSession(long id) {
         checkOwn(id);
+        AtomicBoolean flag = cancelFlags.get(id);
+        if (flag != null) flag.set(true);
         jdbc.update("DELETE FROM studio_ai_chat_message WHERE session_id=?", id);
         jdbc.update("DELETE FROM studio_ai_chat_session WHERE id=?", id);
     }
 
-    public void renameSession(long id, String title) {
+    public void updateSession(long id, String title, String contextViewKey, boolean updateContext) {
         checkOwn(id);
-        jdbc.update("UPDATE studio_ai_chat_session SET title=? WHERE id=?", title, id);
+        if (title != null) jdbc.update("UPDATE studio_ai_chat_session SET title=? WHERE id=?", title, id);
+        if (updateContext) jdbc.update("UPDATE studio_ai_chat_session SET context_view_key=? WHERE id=?", contextViewKey, id);
     }
 
     public List<Map<String, Object>> messages(long sessionId) {
@@ -50,18 +80,34 @@ class ChatService {
         return jdbc.queryForList("SELECT id, role, content, created_at AS createdAt FROM studio_ai_chat_message WHERE session_id=? ORDER BY id", sessionId);
     }
 
-    /** 用户消息先落库并立即返回，前端立即显示不等模型回复 */
     public Map<String, Object> postUserMessage(long sessionId, String content) {
         checkOwn(sessionId);
         if (content == null || content.isBlank()) throw new BizException("消息内容不能为空");
         jdbc.update("INSERT INTO studio_ai_chat_message(session_id, role, content) VALUES(?,?,?)", sessionId, "user", content);
         Long mid = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-        jdbc.update("UPDATE studio_ai_chat_session SET title = IF(title='新会话', LEFT(?, 24), title) WHERE id=?", content, sessionId);
+        jdbc.update("UPDATE studio_ai_chat_session SET title = IF(title='新会话', LEFT(?, 24), title), updated_at=NOW(3) WHERE id=?", content, sessionId);
         return Map.of("userMessageId", mid == null ? 0 : mid, "content", content);
+    }
+
+    public void stopReply(long sessionId) {
+        checkOwn(sessionId);
+        stopReplyInternal(sessionId);
+    }
+
+    public void stopReplyInternal(long sessionId) {
+        AtomicBoolean flag = cancelFlags.get(sessionId);
+        if (flag != null) flag.set(true);
+    }
+
+    public void assertOwn(long sessionId) {
+        checkOwn(sessionId);
     }
 
     public void streamReply(long sessionId, SseEmitter emitter) {
         StringBuilder full = new StringBuilder();
+        AtomicBoolean flag = cancelFlags.computeIfAbsent(sessionId, k -> new AtomicBoolean(false));
+        flag.set(false);
+        boolean saved = false;
         try {
             List<Map<String, Object>> history = messages(sessionId);
             StringBuilder convo = new StringBuilder();
@@ -73,26 +119,54 @@ class ChatService {
             String system = buildSystemPrompt(sessionId) + "\n\n以下是最近的对话记录：\n" + convo + "\n请直接回复用户最新的一条消息（用 Markdown）。";
             String replyPrompt = promptService.getActiveContent("chat") + "\n\n" + system;
 
-            // 同步顺序消费流式 token（已在独立虚拟线程执行），天然保证 delta -> 落库 -> done 严格有序
             engine.streamChat(replyPrompt, "请基于以上对话与系统上下文回答用户最新提问。", 8192, token -> {
+                if (flag.get()) throw new BizException("__CHAT_CANCELLED__");
                 full.append(token);
                 try {
                     emitter.send(SseEmitter.event().name("delta").data(Map.of("text", token), MediaType.APPLICATION_JSON));
                 } catch (Exception sendErr) {
-                    throw new RuntimeException(sendErr);
+                    // 客户端断开连接：停止继续消耗模型流并保留已生成部分
+                    flag.set(true);
+                    throw new BizException("__CHAT_CANCELLED__");
                 }
-            });
-            jdbc.update("INSERT INTO studio_ai_chat_message(session_id, role, content) VALUES(?,?,?)", sessionId, "assistant", full.toString());
+            }, flag::get);
+
+            saveAssistantOnce(sessionId, full.toString());
+            saved = true;
             try {
-                emitter.send(SseEmitter.event().name("done").data(Map.of("content", full.toString())));
+                emitter.send(SseEmitter.event().name("done").data(Map.of("content", full.toString(), "stopped", false)));
             } catch (Exception ignored) {}
-            emitter.complete();
+            try { emitter.complete(); } catch (Exception ignored) {}
         } catch (Exception e) {
+            boolean stopped = flag.get() || (e.getMessage() != null && e.getMessage().contains("__CHAT_CANCELLED__"));
             try {
-                emitter.send(SseEmitter.event().name("error").data(Map.of("message", String.valueOf(e.getMessage()))));
+                if (full.length() > 0) {
+                    // 无论手动停止还是流中途异常，已生成部分都落库保留（修复原 catch 丢弃部分回复的问题）
+                    saveAssistantOnce(sessionId, full.toString());
+                    saved = true;
+                    emitter.send(SseEmitter.event().name("done").data(Map.of(
+                            "content", full.toString(),
+                            "stopped", stopped,
+                            "partial", !stopped)));
+                } else if (stopped) {
+                    emitter.send(SseEmitter.event().name("done").data(Map.of("content", "", "stopped", true)));
+                } else {
+                    emitter.send(SseEmitter.event().name("error").data(Map.of("message", String.valueOf(e.getMessage()))));
+                }
             } catch (Exception ignored) {}
-            emitter.complete();
+            try { emitter.complete(); } catch (Exception ignored) {}
+        } finally {
+            if (!saved && !full.isEmpty()) {
+                try { saveAssistantOnce(sessionId, full.toString()); } catch (Exception ignored) {}
+            }
+            cancelFlags.remove(sessionId, flag);
+            releaseStream(sessionId);
         }
+    }
+
+    private void saveAssistantOnce(long sessionId, String content) {
+        jdbc.update("INSERT INTO studio_ai_chat_message(session_id, role, content) VALUES(?,?,?)", sessionId, "assistant", content);
+        jdbc.update("UPDATE studio_ai_chat_session SET updated_at=NOW(3) WHERE id=?", sessionId);
     }
 
     private String buildSystemPrompt(long sessionId) {
@@ -102,8 +176,56 @@ class ChatService {
         for (Map<String, Object> m : menus) {
             menuSb.append("- ").append(m.get("title")).append("（viewKey: ").append(m.get("view_key")).append("）\n");
         }
-        List<Map<String, Object>> sessions = jdbc.queryForList("SELECT context_view_key FROM studio_ai_chat_session WHERE id=?", sessionId);
-        return "你能读取并引用以下系统真实页面与菜单清单，用户问起系统有哪些页面或菜单位置时直接依据此清单回答，不要声称读不到。\n" + menuSb;
+        StringBuilder sb = new StringBuilder("你能读取并引用以下系统真实页面与菜单清单，用户问起系统有哪些页面或菜单位置时直接依据此清单回答，不要声称读不到。\n");
+        sb.append(menuSb);
+
+        List<Map<String, Object>> ctxRows = jdbc.queryForList("SELECT context_view_key, title FROM studio_ai_chat_session WHERE id=?", sessionId);
+        if (!ctxRows.isEmpty()) {
+            String ctxKey = ctxRows.get(0).get("context_view_key") != null ? String.valueOf(ctxRows.get(0).get("context_view_key")).trim() : "";
+            if (!ctxKey.isEmpty()) {
+                sb.append("\n【当前绑定的页面/题目上下文（context_view_key=").append(ctxKey).append("）】\n");
+                try {
+                    if (ctxKey.startsWith("q:") || ctxKey.startsWith("question:")) {
+                        long qid = Long.parseLong(ctxKey.substring(ctxKey.indexOf(':') + 1));
+                        List<Map<String, Object>> qs = jdbc.queryForList("SELECT qid, q_type, max_score, stem_md, answer_md, analysis_md FROM studio_question WHERE id=?", qid);
+                        if (!qs.isEmpty()) sb.append(formatQuestionBrief(qs.get(0), 2500)).append("\n");
+                    } else {
+                        String viewKey = ctxKey.startsWith("view:") ? ctxKey.substring(5) : ctxKey;
+                        List<Map<String, Object>> views = jdbc.queryForList("SELECT id, name FROM studio_view_def WHERE view_key=? LIMIT 1", viewKey);
+                        if (!views.isEmpty()) {
+                            long vid = ((Number) views.get(0).get("id")).longValue();
+                            sb.append("视图名称：").append(views.get(0).get("name")).append("（viewKey: ").append(viewKey).append("）\n");
+                            List<Map<String, Object>> qlist = viewService.viewQuestions(vid);
+                            sb.append("视图题目数量（前15题样本）：").append(qlist.size()).append("\n");
+                            int n = 0;
+                            for (Map<String, Object> qm : qlist) {
+                                if (n++ >= 15) break;
+                                Object idObj = qm.get("id");
+                                if (idObj instanceof Number num) {
+                                    List<Map<String, Object>> fullQ = jdbc.queryForList("SELECT qid, q_type, max_score, stem_md, answer_md, analysis_md FROM studio_question WHERE id=?", num.longValue());
+                                    if (!fullQ.isEmpty()) sb.append("---\n").append(formatQuestionBrief(fullQ.get(0), 700)).append("\n");
+                                }
+                            }
+                        } else {
+                            sb.append("上下文键：").append(ctxKey).append("\n");
+                        }
+                    }
+                } catch (Exception ex) {
+                    sb.append("（上下文读取异常：").append(ex.getMessage()).append("）\n");
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    private String formatQuestionBrief(Map<String, Object> q, int limit) {
+        String stem = String.valueOf(q.get("stem_md") == null ? "" : q.get("stem_md"));
+        String ans = String.valueOf(q.get("answer_md") == null ? "" : q.get("answer_md"));
+        String ana = String.valueOf(q.get("analysis_md") == null ? "" : q.get("analysis_md"));
+        if (stem.length() > limit) stem = stem.substring(0, limit) + "…";
+        if (ans.length() > limit / 2) ans = ans.substring(0, limit / 2) + "…";
+        if (ana.length() > limit) ana = ana.substring(0, limit) + "…";
+        return "题号 " + q.get("qid") + "（" + q.get("q_type") + "，满分 " + q.get("max_score") + "）\n题干：" + stem + "\n答案：" + ans + "\n解析：" + ana;
     }
 
     private void checkOwn(long id) {
@@ -114,6 +236,7 @@ class ChatService {
 
 @RestController
 @RequestMapping("/api/ai/chat")
+@PreAuthorize("hasAuthority('study:self')")
 class ChatController {
     private final ChatService service;
 
@@ -131,8 +254,8 @@ class ChatController {
     }
 
     @PutMapping("/sessions/{id}")
-    public ApiResult<Void> rename(@PathVariable Long id, @RequestBody Map<String, Object> body) {
-        service.renameSession(id, String.valueOf(body.get("title")));
+    public ApiResult<Void> update(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        service.updateSession(id, (String) body.get("title"), (String) body.get("contextViewKey"), body.containsKey("contextViewKey"));
         return ApiResult.ok();
     }
 
@@ -152,15 +275,28 @@ class ChatController {
         return ApiResult.ok(service.postUserMessage(id, String.valueOf(body.get("content"))));
     }
 
+    @PostMapping("/sessions/{id}/stop")
+    public ApiResult<Map<String, Object>> stop(@PathVariable Long id) {
+        service.stopReply(id);
+        return ApiResult.ok(Map.of("stopped", true));
+    }
+
     @GetMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter stream(@RequestParam Long sessionId) {
+        // 幂等保护：同一会话同一时刻只允许一条生成流，重复刷新/并发打开直接 409 拒绝，不重复生成与落库
+        if (!service.tryAcquireStream(sessionId)) {
+            throw new BizException(409, "该会话正在生成回复，请勿重复建立流式连接；如需重试请先停止生成或等待当前回复完成");
+        }
         SseEmitter emitter = new SseEmitter(600_000L);
         org.springframework.security.core.context.SecurityContext securityContext = org.springframework.security.core.context.SecurityContextHolder.getContext();
+        emitter.onCompletion(() -> service.stopReplyInternal(sessionId));
+        emitter.onTimeout(() -> service.stopReplyInternal(sessionId));
         Thread.startVirtualThread(() -> {
             org.springframework.security.core.context.SecurityContextHolder.setContext(securityContext);
             try {
                 service.streamReply(sessionId, emitter);
             } finally {
+                service.releaseStream(sessionId);
                 org.springframework.security.core.context.SecurityContextHolder.clearContext();
             }
         });

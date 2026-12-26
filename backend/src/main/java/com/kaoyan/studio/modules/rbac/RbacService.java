@@ -25,14 +25,17 @@ public class RbacService {
     private final SysPermissionMapper permMapper;
     private final PasswordEncoder passwordEncoder;
     private final SessionRegistry sessionRegistry;
+    private final com.kaoyan.studio.security.SessionTracker sessionTracker;
 
     public RbacService(SysUserMapper userMapper, SysRoleMapper roleMapper, SysPermissionMapper permMapper,
-                       PasswordEncoder passwordEncoder, SessionRegistry sessionRegistry) {
+                       PasswordEncoder passwordEncoder, SessionRegistry sessionRegistry,
+                       com.kaoyan.studio.security.SessionTracker sessionTracker) {
         this.userMapper = userMapper;
         this.roleMapper = roleMapper;
         this.permMapper = permMapper;
         this.passwordEncoder = passwordEncoder;
         this.sessionRegistry = sessionRegistry;
+        this.sessionTracker = sessionTracker;
     }
 
     public List<Map<String, Object>> listUsers() {
@@ -75,7 +78,16 @@ public class RbacService {
         u.setMustChange(Boolean.TRUE.equals(body.get("mustChange")));
         u.setFailedCount(0);
         userMapper.insert(u);
-        bindUserRoles(u.getId(), body.get("roleIds"));
+        Object roleIdsObj = body.get("roleIds");
+        if (!(roleIdsObj instanceof Collection<?> col) || col.isEmpty()) {
+            // 新建账号未显式指定角色时默认绑定 LEARNER，避免登录后零权限连环 403
+            List<SysRole> learnerRoles = roleMapper.selectList(new LambdaQueryWrapper<SysRole>().eq(SysRole::getCode, "LEARNER").last("LIMIT 1"));
+            if (!learnerRoles.isEmpty()) {
+                bindUserRoles(u.getId(), List.of(learnerRoles.get(0).getId()));
+                return u;
+            }
+        }
+        bindUserRoles(u.getId(), roleIdsObj);
         return u;
     }
 
@@ -117,6 +129,28 @@ public class RbacService {
     }
 
     public void kickUser(String id) {
+        SysUser target = userMapper.selectById(id);
+        String username = target != null ? target.getUsername() : null;
+        // 1) 直接遍历活动 HttpSession，使目标用户会话立即失效（对 REST 登录 100% 生效）
+        for (jakarta.servlet.http.HttpSession session : new ArrayList<>(sessionTracker.getActiveSessions())) {
+            try {
+                Object attr = session.getAttribute(
+                        org.springframework.security.web.context.HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY);
+                if (attr instanceof org.springframework.security.core.context.SecurityContext ctx && ctx.getAuthentication() != null) {
+                    Object p = ctx.getAuthentication().getPrincipal();
+                    String pu = p instanceof StudioPrincipal sp ? sp.getUid() : null;
+                    String un = p instanceof StudioPrincipal sp ? sp.getUsername() : String.valueOf(ctx.getAuthentication().getName());
+                    boolean matchUid = pu != null && pu.equals(id);
+                    boolean matchName = username != null && username.equals(un);
+                    if (matchUid || matchName) {
+                        session.invalidate();
+                    }
+                }
+            } catch (IllegalStateException ignored) {
+                // 已失效会话忽略
+            }
+        }
+        // 2) 兜底：同步清理 Spring SessionRegistry 中的会话标记
         for (Object principal : sessionRegistry.getAllPrincipals()) {
             if (principal instanceof StudioPrincipal sp && id.equals(sp.getUid())) {
                 List<SessionInformation> infos = sessionRegistry.getAllSessions(principal, false);

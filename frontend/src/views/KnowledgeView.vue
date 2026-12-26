@@ -6,6 +6,7 @@ import {
 } from 'naive-ui'
 import { opsApi } from '@/api'
 import MarkdownView from '@/components/MarkdownView.vue'
+import MdEditor from '@/components/MdEditor.vue'
 import AppIcon from '@/components/AppIcon.vue'
 
 const route = useRoute()
@@ -16,7 +17,7 @@ const loading = ref(false)
 const list = ref<any[]>([])
 const selectedId = ref<number | null>(null)
 const kw = ref('')
-const catFilter = ref<string | null>(null)
+const catFilter = ref<string | null>(route.query.cat ? String(route.query.cat) : null)
 const collapsedCats = ref<Record<string, boolean>>({})
 const mobileListOpen = ref(false)
 
@@ -81,6 +82,23 @@ function startEdit(doc: any) {
   form.value = { id: doc.id, title: doc.title, category: doc.category || '默认分类', space_key: doc.space_key || 'kb', contentMd: doc.content_md, pinned: !!doc.pinned }
   editing.value = true
 }
+const findKw = ref('')
+const replaceKw = ref('')
+const findMsg = ref('')
+function doFindNext() {
+  if (!findKw.value) { findMsg.value = '请输入查找内容'; return }
+  const cnt = form.value.contentMd.split(findKw.value).length - 1
+  findMsg.value = cnt > 0 ? `共找到 ${cnt} 处匹配` : '未找到匹配内容'
+}
+function doReplaceAll() {
+  if (!findKw.value) { message.warning('请输入查找内容'); return }
+  const parts = form.value.contentMd.split(findKw.value)
+  const cnt = parts.length - 1
+  if (cnt === 0) { findMsg.value = '未找到可替换内容'; return }
+  form.value.contentMd = parts.join(replaceKw.value)
+  findMsg.value = `已替换 ${cnt} 处`
+}
+
 function closeEditor() { editing.value = false }
 
 async function save() {
@@ -118,7 +136,21 @@ function selectDoc(d: any) {
   mobileListOpen.value = false
 }
 
-watch(() => route.query.space, () => { catFilter.value = null; selectedId.value = null }, { immediate: false })
+function setCatFilter(c: string | null) {
+  catFilter.value = c
+  const q: Record<string, any> = { ...route.query }
+  if (c) q.cat = c
+  else delete q.cat
+  router.replace({ path: route.path, query: q }).catch(() => {})
+}
+watch(() => route.query.space, () => {
+  catFilter.value = route.query.cat ? String(route.query.cat) : null
+  selectedId.value = null
+}, { immediate: false })
+watch(() => route.query.cat, (v) => {
+  const next = v ? String(v) : null
+  if (catFilter.value !== next) catFilter.value = next
+}, { immediate: false })
 onMounted(() => load())
 </script>
 
@@ -147,7 +179,7 @@ onMounted(() => load())
             </NInput>
           </div>
           <div class="kb-cats-bar">
-            <span class="kb-all" :class="{ on: !catFilter }" @click="catFilter = null">{{ spaceFilter ? `${spaceFilter} 空间全部` : '全部分类' }} {{ spaceDocs.length }}</span>
+            <span class="kb-all" :class="{ on: !catFilter }" @click="setCatFilter(null)">{{ spaceFilter ? `${spaceFilter} 空间全部` : '全部分类' }} {{ spaceDocs.length }}</span>
             <NButton v-if="spaceFilter" size="tiny" quaternary style="margin-left:6px" @click="router.replace({ path: '/knowledge' })">查看全部空间笔记</NButton>
           </div>
           <div class="kb-cat-tags">
@@ -155,7 +187,7 @@ onMounted(() => load())
               v-for="c in categories" :key="c.name" size="tiny" round
               :bordered="false" :type="catFilter === c.name ? 'primary' : 'default'"
               style="cursor:pointer; margin:0 4px 4px 0"
-              @click="catFilter = catFilter === c.name ? null : c.name"
+              @click="setCatFilter(catFilter === c.name ? null : c.name)"
             >{{ c.name }} {{ c.count }}</NTag>
           </div>
 
@@ -197,16 +229,21 @@ onMounted(() => load())
                 </NFormItem>
               </div>
             </NForm>
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px">
-              <span class="muted-sm">支持 Markdown、数学公式 $$…$$、表格、代码块与图片</span>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:8px">
+              <span class="muted-sm">支持 Markdown、KaTeX 公式、撤销重做（Ctrl+Z / Ctrl+Y）、工具栏或粘贴/拖拽图片插入光标处</span>
               <div style="display:flex; gap:8px">
-                <input ref="fileInput" type="file" accept="image/*" style="display:none" @change="onPickImg" />
-                <NButton size="small" secondary @click="fileInput?.click()">插入图片</NButton>
                 <NButton size="small" @click="closeEditor">取消</NButton>
                 <NButton size="small" type="primary" :loading="saving" @click="save">保存</NButton>
               </div>
             </div>
-            <NInput v-model:value="form.contentMd" type="textarea" :autosize="{ minRows: 20, maxRows: 42 }" placeholder="# 在这里书写你的 Markdown 笔记…" class="kb-md-textarea" />
+            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-bottom:8px; padding:6px 10px; background:var(--paper-bg-soft); border-radius:6px">
+              <NInput v-model:value="findKw" size="tiny" placeholder="查找内容" style="width:170px" @keyup.enter="doFindNext" />
+              <NInput v-model:value="replaceKw" size="tiny" placeholder="替换为" style="width:170px" />
+              <NButton size="tiny" secondary @click="doFindNext">统计匹配</NButton>
+              <NButton size="tiny" secondary @click="doReplaceAll">全部替换</NButton>
+              <span class="muted-sm">{{ findMsg }}</span>
+            </div>
+            <MdEditor v-model="form.contentMd" height="480px" />
           </div>
 
           <!-- 阅读器 -->

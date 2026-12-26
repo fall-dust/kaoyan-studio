@@ -57,7 +57,11 @@ public class AiEngine {
     }
 
     public String callText(String systemPrompt, String userPrompt, int maxTokens) {
-        ProviderConfig cfg = holder.activeProvider();
+        return callTextWithConfig(holder.activeProvider(), systemPrompt, userPrompt, maxTokens);
+    }
+
+    public String callTextWithConfig(ProviderConfig cfg, String systemPrompt, String userPrompt, int maxTokens) {
+        if (cfg == null || cfg.apiKey() == null || cfg.apiKey().isBlank()) throw new BizException("该提供商未配置可用的 API Key");
         OpenAiChatModel model = buildModel(cfg, maxTokens, 0.3);
         List<org.springframework.ai.chat.messages.Message> msgs = new ArrayList<>();
         if (systemPrompt != null && !systemPrompt.isBlank()) msgs.add(new SystemMessage(systemPrompt));
@@ -99,6 +103,10 @@ public class AiEngine {
 
     /** 在当前线程（虚拟线程）内同步读取 OpenAI 兼容 SSE 流，逐 token 回调，无额外线程与队列 */
     public void streamChat(String systemPrompt, String userPrompt, int maxTokens, java.util.function.Consumer<String> onToken) {
+        streamChat(systemPrompt, userPrompt, maxTokens, onToken, null);
+    }
+
+    public void streamChat(String systemPrompt, String userPrompt, int maxTokens, java.util.function.Consumer<String> onToken, java.util.function.BooleanSupplier cancelled) {
         ProviderConfig cfg = holder.activeProvider();
         if (cfg == null || cfg.apiKey() == null || cfg.apiKey().isBlank()) throw new BizException("未配置可用的 AI API Key，请先在「AI 工坊 → 提供商」添加并激活一家模型提供商");
         if (cfg.baseUrl() == null || cfg.baseUrl().isBlank()) throw new BizException("提供商缺少 baseUrl");
@@ -137,6 +145,7 @@ public class AiEngine {
                 }
                 String line;
                 while ((line = reader.readLine()) != null) {
+                    if (cancelled != null && cancelled.getAsBoolean()) throw new BizException("__CHAT_CANCELLED__");
                     String t = line.trim();
                     if (t.isEmpty() || t.startsWith(":")) continue;
                     if (t.startsWith("data:")) t = t.substring(5).trim();

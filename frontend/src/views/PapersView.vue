@@ -3,12 +3,21 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NButton, NInput, NSelect, NSpace, NTag, NModal, NForm, NFormItem, NInputNumber, NSpin, NEmpty, useMessage } from 'naive-ui'
 import { paperApi, viewApi, bankApi } from '@/api'
+import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
+import { useDanger } from '@/composables/useDanger'
 import type { PaperItem } from '@/types'
 import AppIcon from '@/components/AppIcon.vue'
 
 const route = useRoute()
 const router = useRouter()
 const message = useMessage()
+const appStore = useAppStore()
+const auth = useAuthStore()
+const { dangerConfirm } = useDanger()
+function canEditPaper(p: PaperItem) {
+  return (p as any).scopeType === 'USER' || auth.hasPerm('content:write')
+}
 const loading = ref(false)
 const papers = ref<PaperItem[]>([])
 const views = ref<any[]>([])
@@ -35,29 +44,36 @@ async function loadAll() {
   }
 }
 
-const yearOptions = computed(() => {
-  const ys = Array.from(new Set(papers.value.map(p => p.year).filter((y): y is number => !!y))).sort((a, b) => b - a)
-  return ys.map(y => ({ label: `${y} 年`, value: y }))
-})
-const catOptions = computed(() => {
-  const cs = Array.from(new Set(papers.value.map(p => p.category).filter(Boolean))) as string[]
-  return cs.map(c => ({ label: c, value: c }))
-})
-
 const spaceScope = computed(() => {
   const s = String(route.query.scope || '')
   return s === '408' || s === 'math' ? s : null
 })
+const scopedPapers = computed(() => papers.value.filter(p => {
+  if (spaceScope.value && p.category !== spaceScope.value) return false
+  if (route.query.space === 'eng' && !/英|eng/i.test(p.category || p.title)) return false
+  return true
+}))
+const yearOptions = computed(() => {
+  const ys = Array.from(new Set(scopedPapers.value.map(p => p.year).filter((y): y is number => !!y))).sort((a, b) => b - a)
+  return ys.map(y => ({ label: `${y} 年`, value: y }))
+})
+const catOptions = computed(() => {
+  const cs = Array.from(new Set(scopedPapers.value.map(p => p.category).filter(Boolean))) as string[]
+  return cs.map(c => ({ label: categoryLabel(c), value: c }))
+})
 const filteredPapers = computed(() => {
-  return papers.value.filter(p => {
-    if (spaceScope.value && p.category !== spaceScope.value) return false
-    if (route.query.space === 'eng' && !/英|eng/i.test(p.category || p.title)) return false
+  return scopedPapers.value.filter(p => {
     if (yearFilter.value && p.year !== yearFilter.value) return false
     if (catFilter.value && p.category !== catFilter.value) return false
     if (kw.value && !p.title.toLowerCase().includes(kw.value.toLowerCase())) return false
     return true
   })
 })
+function categoryLabel(c?: string | null): string {
+  if (c === '408') return '408'
+  if (c === 'math') return '数学'
+  return String(c || '')
+}
 
 function paperBank(p: PaperItem) {
   return banks.value.find(b => b.kind === 'PAPER' && (b.paperId === p.id || b.name === p.title))
@@ -67,10 +83,12 @@ function paperView(p: PaperItem) {
 }
 
 function openCreate() {
-  form.value = { id: undefined, title: '', year: new Date().getFullYear(), category: '408', fullScore: 150, headline: '', viewKey: '' }
+  const defaultCategory = spaceScope.value || (route.query.space === 'eng' ? '英语' : catFilter.value || '408')
+  form.value = { id: undefined, title: '', year: new Date().getFullYear(), category: defaultCategory, fullScore: 150, headline: '', viewKey: '' }
   showModal.value = true
 }
 function openEdit(p: PaperItem) {
+  if (!canEditPaper(p)) { message.info('公共试卷由平台维护，普通用户可浏览、研习或新建自己的私有试卷'); return }
   form.value = { id: p.id, title: p.title, year: p.year, category: p.category || '408', fullScore: p.fullScore || 150, headline: p.headline || '', viewKey: p.viewKey || '' }
   showModal.value = true
 }
@@ -82,8 +100,8 @@ async function savePaper() {
       await paperApi.update(form.value.id, { ...form.value })
       message.success('试卷信息已更新')
     } else {
-      await paperApi.create({ ...form.value })
-      message.success('已创建试卷及同名题库')
+      await paperApi.create({ ...form.value, scopeType: 'USER' })
+      message.success('已创建私有试卷及同名题库')
     }
     showModal.value = false
     await loadAll()
@@ -99,13 +117,57 @@ async function goStudy(p: PaperItem) {
     if (vb) await viewApi.mount(v.id, { bankIds: [vb.id] })
     await loadAll()
   }
-  router.push(`/view/${encodeURIComponent(v.viewKey)}`)
+  router.push(`/view/${v.id}`)
 }
 
 function goBank(p: PaperItem) {
   const b = paperBank(p)
   if (b) router.push({ path: '/bank-admin', query: { bankId: b.id } })
   else message.info('该试卷暂无同名题库')
+}
+
+function removePaper(p: PaperItem) {
+  dangerConfirm('PAPER_DELETE', { paperId: p.id }, {
+    title: '删除试卷（题目本体保留）',
+    onDone: async () => { await appStore.refreshUndo(); await loadAll() },
+  })
+}
+
+// 卷内调序（写回同名题库成员 sort_order，并同步挂载视图直挂题顺序）
+const showOrderModal = ref(false)
+const orderLoading = ref(false)
+const orderSaving = ref(false)
+const orderPaper = ref<PaperItem | null>(null)
+const orderItems = ref<any[]>([])
+
+async function openOrder(p: PaperItem) {
+  const b = paperBank(p)
+  if (!b) { message.info('该试卷暂无同名题库'); return }
+  orderPaper.value = p
+  orderItems.value = []
+  showOrderModal.value = true
+  orderLoading.value = true
+  try {
+    orderItems.value = [...((await bankApi.questions(b.id)) || [])]
+  } finally { orderLoading.value = false }
+}
+function moveOrderItem(i: number, dir: number) {
+  const j = i + dir
+  if (j < 0 || j >= orderItems.value.length) return
+  const arr = [...orderItems.value]
+  const t = arr[i]; arr[i] = arr[j]; arr[j] = t
+  orderItems.value = arr
+}
+async function saveOrder() {
+  if (!orderPaper.value) return
+  const b = paperBank(orderPaper.value)
+  if (!b) return
+  orderSaving.value = true
+  try {
+    await bankApi.reorderMembers(b.id, orderItems.value.map(q => Number(q.id)), paperView(orderPaper.value)?.id || null)
+    message.success('卷内顺序已保存到同名题库并同步视图顺序')
+    showOrderModal.value = false
+  } catch (e: any) { message.error(e?.message || '保存顺序失败') } finally { orderSaving.value = false }
 }
 </script>
 
@@ -116,9 +178,14 @@ function goBank(p: PaperItem) {
         <h1 class="page-title">试卷库</h1>
         <div class="page-subtitle">每份试卷对应一个独立 ID（code）与同名的子题库 · 年份仅作检索属性</div>
       </div>
-      <NButton type="primary" @click="openCreate">
-        <template #icon><AppIcon name="Plus" :size="16" /></template>新建试卷
-      </NButton>
+      <NSpace size="small">
+        <NButton secondary data-testid="papers-view-manage" @click="router.push('/views')">
+          <template #icon><AppIcon name="Layers" :size="15" /></template>视图与挂载
+        </NButton>
+        <NButton type="primary" data-testid="papers-create" @click="openCreate">
+          <template #icon><AppIcon name="Plus" :size="16" /></template>新建试卷
+        </NButton>
+      </NSpace>
     </div>
 
     <div class="paper-card" style="padding: 14px 16px; margin-bottom: 18px; display:flex; gap:10px; flex-wrap:wrap">
@@ -139,7 +206,7 @@ function goBank(p: PaperItem) {
               <div class="paper-tile-title">{{ p.title }}</div>
               <div class="paper-tile-tags">
                 <NTag v-if="p.year" size="tiny" :bordered="false">{{ p.year }} 年</NTag>
-                <NTag v-if="p.category" size="tiny" type="info" :bordered="false">{{ p.category }}</NTag>
+                <NTag v-if="p.category" size="tiny" type="info" :bordered="false">{{ categoryLabel(p.category) }}</NTag>
                 <span class="muted-sm">编号 {{ p.code }}</span>
               </div>
             </div>
@@ -147,10 +214,12 @@ function goBank(p: PaperItem) {
           <div v-if="p.headline" class="muted-sm" style="margin-top:8px; line-height:1.5">{{ p.headline }}</div>
           <div class="paper-tile-foot">
             <span class="muted-sm">{{ paperBank(p)?.questionCount ?? 0 }} 道题入库 · 同名题库</span>
-            <NSpace size="small">
-              <NButton size="tiny" quaternary @click="openEdit(p)">编辑</NButton>
+            <NSpace size="small" style="flex-wrap:wrap; justify-content:flex-end">
+              <NButton v-if="canEditPaper(p)" size="tiny" quaternary @click="openEdit(p)">编辑</NButton>
+              <NButton v-if="canEditPaper(p)" size="tiny" quaternary :disabled="!paperBank(p)" @click="openOrder(p)">调序</NButton>
               <NButton size="tiny" secondary @click="goBank(p)">同名题库</NButton>
               <NButton size="tiny" type="primary" @click="goStudy(p)">研习</NButton>
+              <NButton v-if="canEditPaper(p)" size="tiny" quaternary type="error" @click="removePaper(p)">删除</NButton>
             </NSpace>
           </div>
         </div>
@@ -184,6 +253,26 @@ function goBank(p: PaperItem) {
           <NButton type="primary" @click="savePaper">保存试卷</NButton>
         </NSpace>
       </template>
+    </NModal>
+
+    <NModal v-model:show="showOrderModal" preset="card" :title="`卷内调序 — ${orderPaper?.title || ''}`" style="width:min(720px,94vw)" :bordered="false">
+      <div class="muted-sm" style="margin-bottom:10px">用上移 / 下移调整本卷题目顺序，保存后写回同名题库成员顺序并同步挂载视图；不修改题干与首刷判分档案。</div>
+      <NSpin :show="orderLoading">
+        <div style="max-height:56vh; overflow-y:auto">
+          <div v-for="(q, i) in orderItems" :key="q.id" style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 0; border-bottom:1px solid var(--border-soft)">
+            <div style="min-width:0; flex:1">
+              <strong style="margin-right:8px">{{ i + 1 }}. {{ q.qid }}</strong>
+              <span class="muted-sm" style="display:inline-block; max-width:520px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:middle">{{ String(q.stemMd || q.stem_md || '').replace(/<[^>]+>|\$/g, '').slice(0, 46) }}</span>
+            </div>
+            <NSpace :size="4">
+              <NButton size="tiny" secondary :disabled="i === 0" @click="moveOrderItem(i, -1)">上移</NButton>
+              <NButton size="tiny" secondary :disabled="i === orderItems.length - 1" @click="moveOrderItem(i, 1)">下移</NButton>
+            </NSpace>
+          </div>
+          <NEmpty v-if="!orderItems.length && !orderLoading" description="题库暂无题目" />
+        </div>
+      </NSpin>
+      <template #footer><NSpace justify="end"><NButton @click="showOrderModal = false">取消</NButton><NButton type="primary" :loading="orderSaving" :disabled="!orderItems.length" @click="saveOrder">保存卷内顺序</NButton></NSpace></template>
     </NModal>
   </div>
 </template>

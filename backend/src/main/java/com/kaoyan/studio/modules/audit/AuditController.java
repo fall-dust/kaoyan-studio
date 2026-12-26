@@ -12,6 +12,7 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/audit")
+@PreAuthorize("hasAuthority('audit:read') or hasAuthority('system:admin')")
 public class AuditController {
     private final AuditService auditService;
 

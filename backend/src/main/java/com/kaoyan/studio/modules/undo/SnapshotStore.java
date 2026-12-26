@@ -30,6 +30,7 @@ public class SnapshotStore {
         PK_MAP.put("studio_view_def", List.of("id"));
         PK_MAP.put("studio_view_bank", List.of("view_id", "bank_id"));
         PK_MAP.put("studio_view_question", List.of("view_id", "question_id"));
+        PK_MAP.put("studio_tag_category", List.of("id"));
         PK_MAP.put("studio_tag", List.of("id"));
         PK_MAP.put("studio_question_tag", List.of("question_id", "tag_id"));
         PK_MAP.put("studio_question_user_meta", List.of("uid", "question_id"));
@@ -39,6 +40,14 @@ public class SnapshotStore {
         PK_MAP.put("studio_drill_state", List.of("uid", "question_id"));
         PK_MAP.put("studio_paper_score", List.of("uid", "paper_id"));
         PK_MAP.put("studio_menu_node", List.of("id"));
+        PK_MAP.put("studio_card_module", List.of("id"));
+        PK_MAP.put("studio_card_module_field", List.of("id"));
+        PK_MAP.put("studio_data_module", List.of("id"));
+        PK_MAP.put("studio_data_module_field", List.of("id"));
+        PK_MAP.put("studio_data_module_record", List.of("id"));
+        PK_MAP.put("studio_kb_doc", List.of("id"));
+        PK_MAP.put("studio_daily_line", List.of("id"));
+        PK_MAP.put("studio_sys_file", List.of("id"));
     }
 
     public record Changes(Map<String, List<Map<String, Object>>> deleted,

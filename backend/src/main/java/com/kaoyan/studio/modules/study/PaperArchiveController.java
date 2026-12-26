@@ -44,22 +44,17 @@ public class PaperArchiveController {
     public ApiResult<Map<String, Object>> directory(@RequestParam(required = false) String viewKey,
                                                    @RequestParam(required = false) Long viewId) {
         String uid = CurrentUser.uid();
-        List<Map<String, Object>> vrows;
-        if (viewKey != null && !viewKey.isBlank()) {
-            vrows = jdbc.queryForList("SELECT * FROM studio_view_def WHERE view_key=? LIMIT 1", viewKey);
-        } else if (viewId != null) {
-            vrows = jdbc.queryForList("SELECT * FROM studio_view_def WHERE id=? LIMIT 1", viewId);
-        } else {
-            throw new BizException("请指定 viewKey 或 viewId");
-        }
+        List<Map<String, Object>> vrows = com.kaoyan.studio.modules.paper.ViewService.resolveViewRows(jdbc, viewKey, viewId);
+        if (viewKey == null && viewId == null) throw new BizException("请指定 viewKey 或 viewId");
         if (vrows.isEmpty()) throw new BizException(404, "视图不存在");
         Map<String, Object> v = vrows.get(0);
         Long vid = ((Number) v.get("id")).longValue();
+        viewService.assertViewReadable(vid);
 
         List<Long> qids = viewService.resolveQuestionIds(vid);
         if (qids.isEmpty() && v.get("paper_id") != null) {
             qids = jdbc.queryForList(
-                    "SELECT question_id FROM studio_view_question WHERE view_id=? ORDER BY sort_order, id",
+                    "SELECT question_id FROM studio_view_question WHERE view_id=? ORDER BY sort_order, question_id",
                     Long.class, vid);
         }
 
@@ -74,6 +69,7 @@ public class PaperArchiveController {
                 Map<String, Object> p = ps.get(0);
                 Map<String, Object> pi = new LinkedHashMap<>();
                 pi.put("id", p.get("id")); pi.put("code", p.get("code")); pi.put("title", p.get("title"));
+                pi.put("category", p.get("category"));
                 pi.put("year", p.get("year")); pi.put("fullScore", p.get("full_score")); pi.put("qCount", p.get("q_count"));
                 pi.put("headline", str(p.get("headline")));
                 pi.put("extra", parseJson(str(p.get("extra_json"))));

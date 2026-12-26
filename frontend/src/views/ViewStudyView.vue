@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  NSpin, NEmpty, NButton, NTabs, NTabPane, NInput, NTag, NDrawer, NDrawerContent, NSpace, NTooltip, NAlert, NProgress, useMessage,
+  NSpin, NEmpty, NButton, NTabs, NTabPane, NInput, NTag, NDrawer, NDrawerContent, NSpace, NTooltip, NAlert, NProgress, NCheckbox, NPagination, useMessage,
 } from 'naive-ui'
 import { studyApi, aiApi, opsApi, paperApi, viewApi } from '@/api'
 import PracticeWorkspace from '@/components/PracticeWorkspace.vue'
@@ -15,6 +15,11 @@ const router = useRouter()
 const message = useMessage()
 
 const viewKey = computed(() => decodeURIComponent(String(route.params.viewKey || '')))
+// 视图身份以数值主键 view.id 为准；URL 中的 viewKey 参数只作为入口承载，纯数字按主键查，旧 slug 加载后原位替换为 /view/<viewId>
+const isNumericViewRef = computed(() => /^\d+$/.test(viewKey.value))
+function fetchDirectory() {
+  return isNumericViewRef.value ? studyApi.directory({ viewId: Number(viewKey.value) }) : studyApi.directory({ viewKey: viewKey.value })
+}
 const loading = ref(true)
 const data = ref<any>(null)
 const entries = ref<any[]>([])
@@ -56,7 +61,6 @@ const filteredItems = computed(() => {
   const k = String(kw.value || '').trim().toLowerCase()
   return entries.value.filter(q => {
     if (filterKey.value === 'wrongAll' && q.state !== 'wrong' && q.state !== 'part') return false
-    if (filterKey.value === 'wrong' && q.state !== 'wrong') return false
     if (filterKey.value === 'part' && q.state !== 'part') return false
     if (filterKey.value === 'right' && q.state !== 'right') return false
     if (filterKey.value === 'blank' && q.state !== 'blank') return false
@@ -122,7 +126,7 @@ async function preloadQueue(ids: number[], concurrency = 4) {
 
 async function refreshDirectorySoft() {
   try {
-    const d = await studyApi.directory({ viewKey: viewKey.value })
+    const d = await fetchDirectory()
     const prevStay = new Map<number, number>(entries.value.map(e => [e.id, Number(e.staySeconds || 0)]))
     summary.value = d.summary || {}
     entries.value = (d.entries || []).map((e: any) => {
@@ -139,13 +143,19 @@ watch(() => entries.value.filter(e => e.answerRecord?.score).map(e => `${e.id}:$
 async function load() {
   loading.value = true
   try {
-    const d = await studyApi.directory({ viewKey: viewKey.value })
+    const d = await fetchDirectory()
     data.value = d
     summary.value = d.summary || {}
     entries.value = d.entries || []
     entries.value.forEach((e, i) => { expandedMap[e.id] = i < 8 })
     const first8 = entries.value.slice(0, 8).map(e => e.id)
     preloadQueue(first8, 4) // 后台预读前 8 个 inode，不阻塞首屏目录渲染
+    cardPage.value = 1
+    if (!isNumericViewRef.value && d.view?.id) {
+      // 旧年份 slug 或别名地址自动规范化为纯数值视图主键 URL，watch 中会做同 ID 去重不重复加载
+      router.replace({ path: `/view/${d.view.id}`, query: route.query })
+    }
+    restoreTodos()
     loadSiblings()
   } catch (e: any) {
     message.error(e?.message || '加载试卷做题目录失败')
@@ -153,40 +163,53 @@ async function load() {
   } finally { loading.value = false }
 }
 
-// 年份切换胶囊（同类别其它已建卷）
-const siblingItems = ref<{ paperId: number; year: number | string; label: string; viewKey: string; active: boolean }[]>([])
+// 年份切换胶囊（同类别其它已建卷，内部以数值 paperId / viewId 关联）
+const siblingItems = ref<{ paperId: number; year: number | string; label: string; viewId: number; active: boolean }[]>([])
 async function loadSiblings() {
   siblingItems.value = []
   if (!paperObj.value) return
   try {
     const [ps, vs] = await Promise.all([paperApi.list(), viewApi.list()])
-    const isMath = String(paperObj.value.title || '').includes('数学') || paperObj.value.extra?.legacySubject === 'math'
+    const curCat = paperObj.value.category
+    const curIsMath = curCat ? String(curCat) === 'math' : (String(paperObj.value.title || '').includes('数学') || paperObj.value.extra?.legacySubject === 'math')
     const samePapers = (ps || []).filter((p: any) => {
-      const pm = String(p.title || '').includes('数学') || p.extra?.legacySubject === 'math'
-      return pm === isMath && p.year
-    }).sort((a: any, b: any) => Number(a.year) - Number(b.year))
+      const pm = p.category ? String(p.category) === 'math' : (String(p.title || '').includes('数学') || p.extra?.legacySubject === 'math')
+      return pm === curIsMath && p.year
+    }).sort((a: any, b: any) => Number(a.year) - Number(b.year) || Number(a.id) - Number(b.id))
     const out: any[] = []
     for (const p of samePapers) {
       const v = (vs || []).find((x: any) => Number(x.paperId) === Number(p.id) && String(x.kind || '').includes('paper')) || (vs || []).find((x: any) => Number(x.paperId) === Number(p.id))
-      if (v) out.push({ paperId: Number(p.id), year: p.year, label: `${p.year}`, viewKey: v.viewKey, active: v.viewKey === viewKey.value })
+      if (v) out.push({ paperId: Number(p.id), year: p.year, label: `${p.year}`, viewId: Number(v.id), active: Number(v.id) === Number(viewObj.value?.id) })
     }
     siblingItems.value = out
   } catch {}
 }
-function switchPaperYear(vk: string) {
-  if (vk === viewKey.value) return
-  router.push({ path: `/view/${encodeURIComponent(vk)}` })
+function switchPaperYear(s: { viewId: number; paperId: number }) {
+  if (Number(s.paperId) === Number(viewObj.value?.paperId) && Number(s.viewId) === Number(viewObj.value?.id)) return
+  router.push({ path: `/view/${s.viewId}` })
 }
 
 // 答题卡 / 定位跳题
+// 长卷卡片流分页（降低整卷一次性挂载的 DOM 规模；答题卡保留全量定位）
+const cardPage = ref(1)
+const cardPageSize = 20
+const pagedCards = computed(() => filteredItems.value.slice((cardPage.value - 1) * cardPageSize, cardPage.value * cardPageSize))
+watch([filterKey, kw], () => { cardPage.value = 1 })
+watch(() => filteredItems.value.length, () => {
+  const maxP = Math.max(1, Math.ceil(filteredItems.value.length / cardPageSize))
+  if (cardPage.value > maxP) cardPage.value = maxP
+})
+
 function isExpanded(q: any) { return !!expandedMap[q.id] }
 function toggleCard(q: any) { expandedMap[q.id] = !expandedMap[q.id]; if (expandedMap[q.id]) ensureInode(q.id) }
 function setExpandAll(expand: boolean) {
-  const targets = expand ? filteredItems.value : entries.value
+  const targets = expand ? pagedCards.value : entries.value
   targets.forEach(q => { expandedMap[q.id] = expand })
-  if (expand) preloadQueue(filteredItems.value.map(q => q.id), 4)
+  if (expand) preloadQueue(pagedCards.value.map(q => q.id), 4)
 }
 function scrollToQ(q: any) {
+  const idx = filteredItems.value.findIndex(x => x.id === q.id)
+  if (idx >= 0) cardPage.value = Math.floor(idx / cardPageSize) + 1
   expandedMap[q.id] = true
   activeAnchorId.value = q.id
   showSheetMobile.value = false
@@ -284,6 +307,29 @@ async function loadDashForBlocks() {
   if (dash408.value || !isCustomBlocksView.value) return
   try { dash408.value = await opsApi.statsDashboard('408') } catch {}
 }
+// 自定义工作台 checklist：按当前登录用户（uid）持久化勾选到后端 user-kv，跨设备不串状态
+const todoStateMap = ref<Record<string, boolean>>({})
+const todoKey = computed(() => 'wb-todo:' + String(viewObj.value?.viewKey || viewKey.value).replace(/[^A-Za-z0-9_.:-]/g, '_'))
+async function restoreTodos() {
+  try {
+    const r: any = await opsApi.userKvGet(todoKey.value)
+    const map = (r && typeof r.value === 'object' && r.value) ? r.value as Record<string, boolean> : {}
+    todoStateMap.value = { ...map }
+    blocks.value.forEach((b: any, bi: number) => {
+      if (b.kind === 'checklist' && Array.isArray(b.items)) {
+        b.items.forEach((it: any, i: number) => {
+          const k = `${bi}:${i}`
+          if (Object.prototype.hasOwnProperty.call(map, k)) it.done = map[k]
+        })
+      }
+    })
+  } catch {}
+}
+async function toggleTodoItem(b: any, bi: number, ii: number, done: boolean) {
+  if (b?.items?.[ii]) b.items[ii].done = done
+  todoStateMap.value = { ...todoStateMap.value, [`${bi}:${ii}`]: done }
+  try { await opsApi.userKvPut(todoKey.value, todoStateMap.value) } catch { message.warning('待办状态保存失败，请重试') }
+}
 function metricVal(dataKey: string) {
   const d = dash408.value
   if (dataKey === 'countdown.days') {
@@ -320,7 +366,9 @@ function openLink(href: string) {
 
 watch(isCustomBlocksView, v => { if (v) loadDashForBlocks() }, { immediate: true })
 watch(topMode, m => { if (m === 'reports') loadReports() })
-watch(viewKey, () => {
+watch(viewKey, (nv) => {
+  // 旧 slug 规范化跳转到同一视图数值主键时，无需整页重拉
+  if (data.value?.view?.id != null && String(data.value.view.id) === String(nv)) return
   topMode.value = String(route.query.mode || '') === 'practice' ? 'practice' : 'archive'
   filterKey.value = 'all'; kw.value = ''
   Object.keys(expandedMap).forEach(k => delete expandedMap[Number(k)])
@@ -370,7 +418,7 @@ onBeforeUnmount(() => {
             <button
               v-for="s in siblingItems" :key="s.paperId"
               class="yr-pill" :class="{ on: s.active }"
-              @click="switchPaperYear(s.viewKey)"
+              @click="switchPaperYear(s)"
             >{{ s.year }}</button>
           </div>
 
@@ -410,7 +458,7 @@ onBeforeUnmount(() => {
           <div v-if="isCustomBlocksView" class="wb-blocks">
             <div class="wb-grid">
               <div
-                v-for="b in blocks" :key="b.id"
+                v-for="(b, bi) in blocks" :key="b.id || bi"
                 class="paper-card wb-block"
                 :style="{ gridColumn: b.span && Number(b.span) <= 6 ? 'span 6' : 'span 12' }"
               >
@@ -432,8 +480,9 @@ onBeforeUnmount(() => {
                 </div>
                 <ul v-if="b.kind === 'checklist' && b.items" class="wb-check">
                   <li v-for="(it, i) in b.items" :key="i" :class="{ done: it.done }">
-                    <NTag size="tiny" :type="it.done ? 'success' : 'default'" :bordered="false">{{ it.done ? '已完成' : '待办' }}</NTag>
-                    <span>{{ it.label }}</span>
+                    <NCheckbox :checked="!!it.done" size="small" @update:checked="(v: boolean) => toggleTodoItem(b, bi, i, v)">
+                      <span :style="it.done ? 'text-decoration:line-through; color:var(--ink-muted)' : ''">{{ it.label }}</span>
+                    </NCheckbox>
                   </li>
                 </ul>
                 <table v-if="b.kind === 'table'" class="wb-table">
@@ -509,12 +558,12 @@ onBeforeUnmount(() => {
             <div class="v-cards">
               <template v-if="filteredItems.length">
                 <ArchiveQuestionCard
-                  v-for="(q, idx) in filteredItems"
+                  v-for="(q, i) in pagedCards"
                   :key="q.id"
                   :item="q"
                   :detail="inodeCache[q.id] || null"
                   :loading-detail="!!inodeLoading[q.id]"
-                  :seq="idx + 1"
+                  :seq="(cardPage - 1) * cardPageSize + i + 1"
                   :expanded="isExpanded(q)"
                   :view-id="viewObj.id"
                   @toggle="toggleCard(q)"
@@ -528,6 +577,10 @@ onBeforeUnmount(() => {
               </template>
               <div v-else class="paper-card" style="padding:40px">
                 <NEmpty description="当前筛选条件下没有题目，可切换上方分类查看全部判卷记录" />
+              </div>
+              <div v-if="filteredItems.length > cardPageSize" style="display:flex; justify-content:center; align-items:center; gap:12px; margin-top:14px">
+                <NPagination v-model:page="cardPage" :page-size="cardPageSize" :item-count="filteredItems.length" size="small" />
+                <span class="muted-sm">每页 {{ cardPageSize }} 题 · 共 {{ filteredItems.length }} 题（答题卡点击任意题号自动跳页）</span>
               </div>
             </div>
           </div>

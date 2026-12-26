@@ -24,6 +24,8 @@ public class Paper {
     @TableField(typeHandler = JacksonTypeHandler.class)
     private Object extraJson;
     private String viewKey;
+    private String scopeType;
+    private String uid;
     @TableField(fill = FieldFill.INSERT)
     private LocalDateTime createdAt;
     @TableField(fill = FieldFill.INSERT_UPDATE)

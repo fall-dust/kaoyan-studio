@@ -3,7 +3,9 @@ package com.kaoyan.studio.modules.bank;
 import com.kaoyan.studio.common.ApiResult;
 import com.kaoyan.studio.modules.bank.entity.Bank;
 import com.kaoyan.studio.modules.bank.entity.BankGroup;
+import com.kaoyan.studio.security.OwnershipGuard;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.security.access.prepost.PreAuthorize;
 
 import java.util.List;
 import java.util.Map;
@@ -12,12 +14,15 @@ import java.util.Map;
 public class BankController {
     private final BankService bankService;
     private final QuestionService questionService;
+    private final OwnershipGuard guard;
 
-    public BankController(BankService bankService, QuestionService questionService) {
+    public BankController(BankService bankService, QuestionService questionService, OwnershipGuard guard) {
         this.bankService = bankService;
         this.questionService = questionService;
+        this.guard = guard;
     }
 
+    @PreAuthorize("hasAnyAuthority('content:read','study:self')")
     @GetMapping("/api/banks")
     public ApiResult<Map<String, Object>> list() {
         return ApiResult.ok(Map.of(
@@ -26,11 +31,13 @@ public class BankController {
         ));
     }
 
+    @PreAuthorize("hasAnyAuthority('library:own','content:write')")
     @PostMapping("/api/banks")
     public ApiResult<Bank> create(@RequestBody Map<String, Object> body) {
         Bank b = new Bank();
         b.setName(String.valueOf(body.get("name")));
         b.setKind(body.get("kind") != null ? String.valueOf(body.get("kind")) : "CUSTOM");
+        if (body.get("scopeType") != null) b.setScopeType(String.valueOf(body.get("scopeType")));
         if (body.get("groupId") != null) b.setGroupId(Long.valueOf(String.valueOf(body.get("groupId"))));
         if (body.get("paperId") != null) b.setPaperId(Long.valueOf(String.valueOf(body.get("paperId"))));
         b.setColor(body.get("color") != null ? String.valueOf(body.get("color")) : "#1f5c5a");
@@ -39,8 +46,10 @@ public class BankController {
         return ApiResult.ok(bankService.saveBank(b, qids));
     }
 
+    @PreAuthorize("hasAnyAuthority('library:own','content:write')")
     @PutMapping("/api/banks/{id}")
     public ApiResult<Bank> update(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        guard.assertBankWritable(id);
         Bank b = bankService.getBank(id);
         if (body.get("name") != null) b.setName(String.valueOf(body.get("name")));
         if (body.get("groupId") != null || body.containsKey("groupId")) {
@@ -52,6 +61,7 @@ public class BankController {
         return ApiResult.ok(bankService.saveBank(b, null));
     }
 
+    @PreAuthorize("hasAnyAuthority('content:read','study:self')")
     @GetMapping("/api/banks/{id}/questions")
     public ApiResult<List<Map<String, Object>>> bankQuestions(@PathVariable Long id,
                                                              @RequestParam(required = false) String keyword,
@@ -59,24 +69,37 @@ public class BankController {
         return ApiResult.ok(questionService.listByBank(id, keyword, qType));
     }
 
+    @PreAuthorize("hasAnyAuthority('library:own','content:write')")
     @PostMapping("/api/banks/{id}/members")
     public ApiResult<Void> addMembers(@PathVariable Long id, @RequestBody Map<String, Object> body) {
         bankService.addMembers(id, UndoListHelper.longs(body.get("questionIds")));
         return ApiResult.ok();
     }
 
+    @PreAuthorize("hasAnyAuthority('library:own','content:write')")
+    @PostMapping("/api/banks/{id}/reorder")
+    public ApiResult<Void> reorderMembers(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        Long viewId = body.get("viewId") != null ? Long.valueOf(String.valueOf(body.get("viewId"))) : null;
+        bankService.reorderMembers(id, UndoListHelper.longs(body.get("questionIds")), viewId);
+        return ApiResult.ok();
+    }
+
+    @PreAuthorize("hasAnyAuthority('content:read','study:self')")
     @GetMapping("/api/bank-groups")
     public ApiResult<List<BankGroup>> groups() {
         return ApiResult.ok(bankService.listGroups());
     }
 
+    @PreAuthorize("hasAnyAuthority('library:own','content:write')")
     @PostMapping("/api/bank-groups")
     public ApiResult<BankGroup> saveGroup(@RequestBody BankGroup group) {
         return ApiResult.ok(bankService.saveGroup(group));
     }
 
+    @PreAuthorize("hasAnyAuthority('library:own','content:write')")
     @PutMapping("/api/bank-groups/{id}")
     public ApiResult<BankGroup> updateGroup(@PathVariable Long id, @RequestBody BankGroup group) {
+        guard.assertGroupWritable(id);
         group.setId(id);
         return ApiResult.ok(bankService.saveGroup(group));
     }

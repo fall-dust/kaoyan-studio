@@ -95,12 +95,31 @@ export function renderMarkdown(text?: string | null): string {
     mathSlots.push(`<div class="katex-display-wrap">${renderTex(tex, true)}</div>`)
     return `MATHSLOTZXQV${idx}QWERTZ`
   })
-  // \[ ... \] 数学块
-  src = src.replace(/\\\[([\s\S]+?)\\\]/g, (_, tex) => {
-    const idx = mathSlots.length
-    mathSlots.push(`<div class="katex-display-wrap">${renderTex(tex, true)}</div>`)
-    return `MATHSLOTZXQV${idx}QWERTZ`
-  })
+  // \[ ... \] 数学块：仅当含 LaTeX 命令或数学关系/上下标运算（=、^、_）才判为行间公式；
+  // 汇编操作数 R\[rd\]、R\[rs1\]、IR\[31:20\]、R\[01H\] 等 Markdown 转义方括号一律保留字面方括号。
+  // 采用「最内层无嵌套 \[ \] 优先 + 占位符」循环处理，支持 M\[R\[rs1\] + imm\] 嵌套且不会二次转义 HTML 实体。
+  const bracketSlots: string[] = []
+  for (let iter = 0; iter < 8; iter++) {
+    let changed = false
+    src = src.replace(/\\\[([^[\]]{0,240}?)\\\]/g, (_, tex) => {
+      changed = true
+      const rawInner = String(tex || '')
+      const t = rawInner.trim()
+      const hasLatexCmd = /\\[a-zA-Z]{2,}/.test(rawInner)
+      const hasMathRelOrScript = /[=^_]/.test(t)
+      const resolvedInner = rawInner.replace(/BRKLSLOTZXQV(\d+)QWERTZ/g, (_, bi) => bracketSlots[Number(bi)] || '')
+      const resolvedT = resolvedInner.trim()
+      if (hasLatexCmd || (hasMathRelOrScript && !/^\s*[^=\s]{1,8}\s*=\s*FFFF/i.test(t))) {
+        const idx = mathSlots.length
+        mathSlots.push(`<div class="katex-display-wrap">${renderTex(resolvedInner, true)}</div>`)
+        return `MATHSLOTZXQV${idx}QWERTZ`
+      }
+      const bIdx = bracketSlots.length
+      bracketSlots.push(`[${resolvedT}]`)
+      return `BRKLSLOTZXQV${bIdx}QWERTZ`
+    })
+    if (!changed) break
+  }
 
   // 4) inline math $...$（开闭内侧不允许空白，不允许跨行与嵌套 $）
   src = src.replace(/\$(?!\s)([^$\n]{1,1500}?)(?<!\s)\$/g, (_, tex) => {
@@ -118,6 +137,7 @@ export function renderMarkdown(text?: string | null): string {
 
   let html = md.render(src)
 
+  html = html.replace(/BRKLSLOTZXQV(\d+)QWERTZ/g, (_, i) => { const raw = bracketSlots[Number(i)] || '[]'; return `&#91;${escapeHtml(raw.slice(1, -1))}&#93;` })
   html = html.replace(/MATHSLOTZXQV(\d+)QWERTZ/g, (_, i) => mathSlots[Number(i)] || '')
   html = html.replace(/CODEBLOCKZXQV(\d+)QWERTZ/g, (_, i) => codeSlots[Number(i)] || '')
 
