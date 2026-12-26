@@ -9,10 +9,13 @@ import PracticeWorkspace from '@/components/PracticeWorkspace.vue'
 import ArchiveQuestionCard from '@/components/ArchiveQuestionCard.vue'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
 import AppIcon from '@/components/AppIcon.vue'
+import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
 const router = useRouter()
 const message = useMessage()
+const auth = useAuthStore()
+const canWriteContent = computed(() => auth.hasPerm('content:write'))
 
 const viewKey = computed(() => decodeURIComponent(String(route.params.viewKey || '')))
 // 视图身份以数值主键 view.id 为准；URL 中的 viewKey 参数只作为入口承载，纯数字按主键查，旧 slug 加载后原位替换为 /view/<viewId>
@@ -518,7 +521,7 @@ onBeforeUnmount(() => {
               </NInput>
               <NButton size="small" quaternary @click="setExpandAll(true)">全部展开</NButton>
               <NButton size="small" quaternary @click="setExpandAll(false)">全部收起</NButton>
-              <NTooltip>
+              <NTooltip v-if="canWriteContent">
                 <template #trigger>
                   <NButton size="small" secondary type="primary" :loading="batchGen.running" @click="generateAllAi">
                     一键解析<template v-if="batchGen.running"> ({{ batchGen.done }}/{{ batchGen.total }})</template>

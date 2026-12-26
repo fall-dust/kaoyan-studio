@@ -317,6 +317,7 @@ public class AiService {
     // ---------------- 固定 DAG 分步生成任务（每步一次模型调用，可单步重试） ----------------
 
     public Map<String, Object> createTask(long questionId, List<String> moduleTitles) {
+        if (!hasAuth("content:write") && !hasAuth("system:admin")) throw new BizException(403, "全局题卡解析生成任务仅内容管理员可发起");
         Question q = questionMapper.selectById(questionId);
         if (q == null) throw new BizException(404, "题目不存在");
         List<String> steps = moduleTitles == null || moduleTitles.isEmpty()
@@ -376,6 +377,7 @@ public class AiService {
     }
 
     public void retryStep(long taskId, String stepKey) {
+        if (!hasAuth("content:write") && !hasAuth("system:admin")) throw new BizException(403, "全局题卡解析步骤重试仅内容管理员可操作");
         checkTaskAccess(taskId);
         if (runningTasks.contains(taskId)) throw new BizException(409, "任务正在执行中，请等待完成或先取消任务");
         jdbc.update("UPDATE studio_ai_task_step SET state='PENDING' WHERE task_id=? AND step_key=?", taskId, stepKey);

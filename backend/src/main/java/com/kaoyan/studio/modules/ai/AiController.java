@@ -133,7 +133,7 @@ public class AiController {
     }
 
     @PostMapping("/tasks")
-    @PreAuthorize("hasAuthority('ai:use')")
+    @PreAuthorize("hasAuthority('content:write')")
     public ApiResult<Map<String, Object>> createTask(@RequestBody Map<String, Object> body) {
         long qid = Long.parseLong(String.valueOf(body.get("questionId")));
         @SuppressWarnings("unchecked")
@@ -152,7 +152,7 @@ public class AiController {
     }
 
     @PostMapping("/tasks/{id}/retry-step")
-    @PreAuthorize("hasAuthority('ai:use')")
+    @PreAuthorize("hasAuthority('content:write')")
     public ApiResult<Map<String, Object>> retryStep(@PathVariable Long id, @RequestBody Map<String, Object> body) {
         aiService.retryStep(id, String.valueOf(body.get("stepKey")));
         return ApiResult.ok(aiService.taskDetail(id));

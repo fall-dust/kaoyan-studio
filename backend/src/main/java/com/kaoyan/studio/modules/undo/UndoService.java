@@ -135,7 +135,7 @@ public class UndoService {
                 warning = "取消后该视图将实时减少对应来源题目（若某题同时被其他整库挂载覆盖，仍会保留在视图中）。";
             }
             case "GROUP_DELETE" -> {
-                List<Long> gids = toLongList(payload.get("groupIds"));
+                List<Long> gids = toLongList(payload.get("groupIds") != null ? payload.get("groupIds") : payload.get("ids"));
                 if (gids.isEmpty()) throw new BizException("请先选择要删除的分组");
                 Integer bankCount = countByIds("studio_bank", "group_id", gids);
                 impact.put("groupCount", gids.size());
@@ -331,7 +331,7 @@ public class UndoService {
                 }
             }
             case "GROUP_DELETE" -> {
-                List<Long> gids = toLongList(payload.get("groupIds"));
+                List<Long> gids = toLongList(payload.get("groupIds") != null ? payload.get("groupIds") : payload.get("ids"));
                 String in = inSql(gids);
                 List<Object> gArgs = new ArrayList<>(gids);
                 gArgs.add(uid);

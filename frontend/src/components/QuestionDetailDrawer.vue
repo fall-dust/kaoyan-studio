@@ -7,6 +7,7 @@ import MarkdownView from './MarkdownView.vue'
 import QuestionEditModal from './QuestionEditModal.vue'
 import { useDanger, refreshTick } from '@/composables/useDanger'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { useRouter } from 'vue-router'
 
 const props = defineProps<{ show: boolean; questionId?: number | null }>()
@@ -14,6 +15,8 @@ const emit = defineEmits<{ (e: 'update:show', v: boolean): void; (e: 'changed'):
 
 const router = useRouter()
 const message = useMessage()
+const auth = useAuthStore()
+const canWriteContent = computed(() => auth.hasPerm('content:write'))
 const { dangerConfirm } = useDanger()
 
 const loading = ref(false)
@@ -207,7 +210,7 @@ function parseImgs(im: any): string[] {
         <div v-if="detail" style="padding-bottom: 60px">
           <!-- 顶部操作栏 -->
           <NSpace style="margin-bottom: 14px" align="center" :wrap="true">
-            <NButton size="small" type="primary" @click="showEdit = true">
+            <NButton v-if="canWriteContent" size="small" type="primary" @click="showEdit = true">
               <template #icon><span>✎</span></template>编辑题目
             </NButton>
             <NButton size="small" secondary :type="detail.myMeta?.starred ? 'warning' : 'default'" @click="toggleStar">
@@ -216,13 +219,13 @@ function parseImgs(im: any): string[] {
             <NButton size="small" secondary :type="detail.myMeta?.inPool ? 'error' : 'success'" @click="togglePool">
               {{ detail.myMeta?.inPool ? '移出错题池' : '加入错题池' }}
             </NButton>
-            <NButton size="small" type="error" ghost @click="deleteThis">删除题目</NButton>
+            <NButton v-if="canWriteContent" size="small" type="error" ghost @click="deleteThis">删除题目</NButton>
           </NSpace>
 
           <div style="display:flex; align-items:center; gap:8px; margin-bottom:14px; flex-wrap:wrap">
             <span class="muted-sm">标签：</span>
-            <NSelect v-model:value="selectedTagIds" multiple size="small" :options="tagOptions" placeholder="给题目打标签（同类同色）" style="flex:1; min-width:220px" />
-            <NButton size="small" tertiary :loading="savingTags" @click="saveTags">保存标签</NButton>
+            <NSelect v-if="canWriteContent" v-model:value="selectedTagIds" multiple size="small" :options="tagOptions" placeholder="给题目打标签（同类同色）" style="flex:1; min-width:220px" />
+            <NButton v-if="canWriteContent" size="small" tertiary :loading="savingTags" @click="saveTags">保存标签</NButton>
             <span v-for="t in detail.tags" :key="t.id" class="tag-chip" :style="{ background: (t.color || '#224d48') + '20', color: t.color || 'var(--brand)' }">{{ t.name }}</span>
           </div>
 
@@ -296,22 +299,24 @@ function parseImgs(im: any): string[] {
                     <div class="muted-sm">{{ v.model }} · {{ v.created_at }}</div>
                   </div>
                   <NSpace size="small">
-                    <NButton size="tiny" quaternary @click="viewAiVersionDetail(v)">预览并勾选模块</NButton>
-                    <NButton v-if="!(v.is_active === 1 || v.is_active === true)" size="tiny" secondary @click="activateAiVersion(v.id)">设为生效</NButton>
-                    <NButton size="tiny" tertiary type="primary" @click="applyAiVersion(v.id)">全量回填</NButton>
-                    <NButton size="tiny" quaternary type="error" @click="deleteAiVersion(v)">删除</NButton>
+                    <NButton size="tiny" quaternary @click="viewAiVersionDetail(v)">{{ canWriteContent ? '预览并勾选模块' : '预览模块' }}</NButton>
+                    <template v-if="canWriteContent">
+                      <NButton v-if="!(v.is_active === 1 || v.is_active === true)" size="tiny" secondary @click="activateAiVersion(v.id)">设为生效</NButton>
+                      <NButton size="tiny" tertiary type="primary" @click="applyAiVersion(v.id)">全量回填</NButton>
+                      <NButton size="tiny" quaternary type="error" @click="deleteAiVersion(v)">删除</NButton>
+                    </template>
                   </NSpace>
                 </div>
               </div>
               <div v-if="selectedAiVersion" style="margin-top:12px; padding:12px; background:var(--paper-bg-soft); border-radius:8px">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px">
-                  <strong>版本 #{{ selectedAiVersion.id || selectedAiVersion._vid }} 模块预览（勾选后部分回填）</strong>
+                  <strong>版本 #{{ selectedAiVersion.id || selectedAiVersion._vid }} {{ canWriteContent ? '模块预览（勾选后部分回填）' : '模块预览（只读）' }}</strong>
                   <NSpace size="small">
-                    <NButton size="tiny" type="primary" :disabled="!selectedBlockIndices.length" @click="applyAiVersion(selectedAiVersion.id || selectedAiVersion._vid, true)">回填勾选模块（{{ selectedBlockIndices.length }}）</NButton>
+                    <NButton v-if="canWriteContent" size="tiny" type="primary" :disabled="!selectedBlockIndices.length" @click="applyAiVersion(selectedAiVersion.id || selectedAiVersion._vid, true)">回填勾选模块（{{ selectedBlockIndices.length }}）</NButton>
                     <NButton size="tiny" quaternary @click="selectedAiVersion = null">关闭</NButton>
                   </NSpace>
                 </div>
-                <NCheckboxGroup v-model:value="selectedBlockIndices">
+                <NCheckboxGroup v-if="canWriteContent" v-model:value="selectedBlockIndices">
                   <div v-for="(b, idx) in (selectedAiVersion.blocks || [])" :key="idx" style="margin-bottom:12px; padding:8px 10px; background:var(--paper-card); border-radius:6px; border:1px solid var(--border-soft)">
                     <NCheckbox :value="idx">
                       <span style="font-weight:600; font-size:13px; color:var(--brand)">{{ b.title || ('模块 ' + (idx + 1)) }}</span>
@@ -319,6 +324,12 @@ function parseImgs(im: any): string[] {
                     <MarkdownView :text="blockText(b)" compact />
                   </div>
                 </NCheckboxGroup>
+                <template v-else>
+                  <div v-for="(b, idx) in (selectedAiVersion.blocks || [])" :key="idx" style="margin-bottom:12px; padding:8px 10px; background:var(--paper-card); border-radius:6px; border:1px solid var(--border-soft)">
+                    <div style="font-weight:600; font-size:13px; color:var(--brand); margin-bottom:4px">{{ b.title || ('模块 ' + (idx + 1)) }}</div>
+                    <MarkdownView :text="blockText(b)" compact />
+                  </div>
+                </template>
               </div>
             </NTabPane>
 

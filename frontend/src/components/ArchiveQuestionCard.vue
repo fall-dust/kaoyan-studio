@@ -7,6 +7,7 @@ import {
 import { questionApi, studyApi, aiApi } from '@/api'
 import { useDanger } from '@/composables/useDanger'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import MarkdownView from './MarkdownView.vue'
 import MdEditor from './MdEditor.vue'
 import AppIcon from './AppIcon.vue'
@@ -25,6 +26,8 @@ const props = defineProps<{
   expanded: boolean
   viewId?: number | null
 }>()
+const auth = useAuthStore()
+const canWriteContent = computed(() => auth.hasPerm('content:write'))
 const emit = defineEmits<{
   (e: 'toggle'): void
   (e: 'need-inode'): void
@@ -662,14 +665,14 @@ function onHeaderClick() { emit('toggle') }
             <!-- AI -->
             <div v-else-if="activeTab === 'ai'">
               <div class="ai-ops-bar">
-                <NButton size="small" type="primary" :loading="genLoading" @click="generateAi">✨ AI 生成 / 重编解析</NButton>
+                <NButton v-if="canWriteContent" size="small" type="primary" :loading="genLoading" @click="generateAi">✨ AI 生成 / 重编解析</NButton>
                 <NButton size="small" secondary @click="emit('reload-inode')">刷新版本列表</NButton>
-                <NButton size="small" quaternary @click="router.push('/ai/studio')">去 AI 工坊 →</NButton>
+                <NButton v-if="canWriteContent" size="small" quaternary @click="router.push('/ai/studio')">去 AI 工坊 →</NButton>
               </div>
               <div v-if="detail.activeAiVersion" class="active-ver-box">
                 当前生效：#{{ detail.activeAiVersion.id }} · {{ detail.activeAiVersion.model || detail.activeAiVersion.provider || 'AI' }} · {{ String(detail.activeAiVersion.created_at || detail.activeAiVersion.createdAt || '').slice(0, 16).replace('T', ' ') }}
               </div>
-              <NEmpty v-if="!(detail.aiVersions || []).length" size="small" description="暂无历史 AI 解析版本，点击上方按钮生成" style="padding:16px 0" />
+              <NEmpty v-if="!(detail.aiVersions || []).length" size="small" :description="canWriteContent ? '暂无历史 AI 解析版本，点击上方按钮生成' : '暂无 AI 解析版本'" style="padding:16px 0" />
               <div v-for="v in (detail.aiVersions || [])" :key="v.id" class="ver-card">
                 <div class="ver-head">
                   <NTag size="tiny" :type="v.is_active || v.isActive ? 'success' : 'default'" :bordered="false">{{ (v.is_active || v.isActive) ? '生效中' : '版本 #' + v.id }}</NTag>
@@ -677,14 +680,16 @@ function onHeaderClick() { emit('toggle') }
                   <span class="muted-sm">{{ String(v.created_at || v.createdAt || '').slice(0, 16).replace('T', ' ') }}</span>
                 </div>
                 <div class="ver-btns">
-                  <NButton size="tiny" quaternary @click="viewVersion(v.id)">{{ expandVerId === v.id ? '收起模块预览' : '预览模块并勾选回填' }}</NButton>
-                  <NButton v-if="!(v.is_active || v.isActive)" size="tiny" secondary type="primary" @click="activateVersion(v.id)">设为生效</NButton>
-                  <NButton size="tiny" secondary :loading="verBusyId === v.id" @click="applyVersion(v.id, false)">{{ verCheckedMap[v.id] && verCheckedMap[v.id].length < (verDetailMap[v.id]?.blocks?.length || 0) ? `回填勾选模块 (${verCheckedMap[v.id].length})` : '回填全部模块' }}</NButton>
-                  <NButton size="tiny" tertiary type="error" @click="deleteVersion(v)">删除版本</NButton>
+                  <NButton size="tiny" quaternary @click="viewVersion(v.id)">{{ expandVerId === v.id ? '收起模块预览' : (canWriteContent ? '预览模块并勾选回填' : '预览解析模块') }}</NButton>
+                  <template v-if="canWriteContent">
+                    <NButton v-if="!(v.is_active || v.isActive)" size="tiny" secondary type="primary" @click="activateVersion(v.id)">设为生效</NButton>
+                    <NButton size="tiny" secondary :loading="verBusyId === v.id" @click="applyVersion(v.id, false)">{{ verCheckedMap[v.id] && verCheckedMap[v.id].length < (verDetailMap[v.id]?.blocks?.length || 0) ? `回填勾选模块 (${verCheckedMap[v.id].length})` : '回填全部模块' }}</NButton>
+                    <NButton size="tiny" tertiary type="error" @click="deleteVersion(v)">删除版本</NButton>
+                  </template>
                 </div>
                 <div v-if="expandVerId === v.id" class="ver-preview">
-                  <div style="margin-bottom:8px" class="muted-sm">勾选要回填的模块（默认全选；图示 SVG 与 Markdown 均原样渲染预览）：</div>
-                  <NCheckboxGroup v-model:value="verCheckedMap[v.id]">
+                  <div style="margin-bottom:8px" class="muted-sm">{{ canWriteContent ? '勾选要回填的模块（默认全选；图示 SVG 与 Markdown 均原样渲染预览）：' : '模块内容预览（只读）：' }}</div>
+                  <NCheckboxGroup v-if="canWriteContent" v-model:value="verCheckedMap[v.id]">
                     <div v-for="(b, bi) in (verDetailMap[v.id]?.blocks || [])" :key="bi" class="ver-blk">
                       <NCheckbox :value="bi" style="display:block; margin-bottom:4px">
                         <span class="ver-blk-title" style="display:inline">{{ b.title || '模块 ' + (bi + 1) }}</span>
@@ -692,6 +697,12 @@ function onHeaderClick() { emit('toggle') }
                       <MarkdownView :text="blockContent(b)" compact />
                     </div>
                   </NCheckboxGroup>
+                  <template v-else>
+                    <div v-for="(b, bi) in (verDetailMap[v.id]?.blocks || [])" :key="bi" class="ver-blk" style="margin-bottom:10px">
+                      <div class="ver-blk-title" style="font-weight:600; margin-bottom:4px">{{ b.title || '模块 ' + (bi + 1) }}</div>
+                      <MarkdownView :text="blockContent(b)" compact />
+                    </div>
+                  </template>
                   <div v-if="!(verDetailMap[v.id]?.blocks || []).length" class="muted-sm">该版本无可展示模块</div>
                 </div>
               </div>

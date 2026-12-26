@@ -238,7 +238,8 @@ public class QuestionService {
             av.put("blocks", parseJson(String.valueOf(av.remove("blocks_json")), new TypeReference<List<Map<String, Object>>>() {}));
             m.put("activeAiVersion", av);
         }
-        m.put("mountedViews", jdbc.queryForList("SELECT DISTINCT v.id, v.view_key AS viewKey, v.name, (CASE WHEN v.id IN (SELECT view_id FROM studio_view_question WHERE question_id=?) THEN 1 ELSE 0 END) AS directMount FROM studio_view_def v WHERE v.id IN (SELECT view_id FROM studio_view_question WHERE question_id=?) OR v.id IN (SELECT vb.view_id FROM studio_view_bank vb JOIN studio_bank_item bi ON bi.bank_id=vb.bank_id WHERE bi.question_id=?) ORDER BY v.id", id, id, id));
+        String viewerUid = CurrentUser.uidOrNull();
+        m.put("mountedViews", jdbc.queryForList("SELECT DISTINCT v.id, v.view_key AS viewKey, v.name, (CASE WHEN v.id IN (SELECT view_id FROM studio_view_question WHERE question_id=?) THEN 1 ELSE 0 END) AS directMount FROM studio_view_def v WHERE (v.scope_type='SYSTEM' OR (v.scope_type='USER' AND v.uid=?)) AND (v.id IN (SELECT view_id FROM studio_view_question WHERE question_id=?) OR v.id IN (SELECT vb.view_id FROM studio_view_bank vb JOIN studio_bank_item bi ON bi.bank_id=vb.bank_id WHERE bi.question_id=?)) ORDER BY v.id", id, viewerUid == null ? "" : viewerUid, id, id));
         m.put("allFields", true);
         return m;
     }
