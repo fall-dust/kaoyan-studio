@@ -62,7 +62,7 @@ function onClick(e: MouseEvent) {
 .q-md pre code { background: transparent; padding: 0; font-family: Consolas, 'Courier New', monospace; }
 .q-md code { background: var(--paper-bg-soft); padding: 1px 5px; border-radius: 4px; font-family: Consolas, 'Courier New', monospace; font-size: 0.9em; }
 .q-md img { max-width: 100%; height: auto; background: #fff; border-radius: 8px; padding: 6px; border: 1px solid var(--border-soft); cursor: zoom-in; vertical-align: middle; }
-.q-md svg { max-width: 100%; height: auto; background: #fff; border-radius: 8px; padding: 8px; border: 1px solid var(--border-soft); display: block; margin: 8px auto; box-sizing: border-box; }
+.q-md svg:not(.katex svg) { max-width: 100%; height: auto; background: #fff; border-radius: 8px; padding: 8px; border: 1px solid var(--border-soft); display: block; margin: 8px auto; box-sizing: border-box; }
 .q-md table { border-collapse: collapse; width: 100%; margin: 0.6em 0; font-size: 13.5px; display: block; overflow-x: auto; }
 .q-md th, .q-md td { border: 1px solid var(--border-soft); padding: 6px 10px; text-align: left; }
 .q-md th { background: var(--paper-bg-soft); font-weight: 600; }

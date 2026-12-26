@@ -48,7 +48,7 @@ public class QuestionController {
         return ApiResult.ok(questionService.detail(id));
     }
 
-    @PreAuthorize("hasAuthority('content:write')")
+    @PreAuthorize("hasAnyAuthority('content:write','library:own')")
     @PostMapping("/api/questions")
     public ApiResult<Question> create(@RequestBody Map<String, Object> body) {
         Question q = new Question();
@@ -60,7 +60,7 @@ public class QuestionController {
         return ApiResult.ok(saved);
     }
 
-    @PreAuthorize("hasAuthority('content:write')")
+    @PreAuthorize("hasAnyAuthority('content:write','library:own')")
     @PutMapping("/api/questions/{id}")
     public ApiResult<Question> update(@PathVariable Long id, @RequestBody Map<String, Object> body) {
         Question q = new Question();

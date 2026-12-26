@@ -538,7 +538,13 @@ public class OpsController implements ApplicationRunner {
     public ApiResult<Map<String, Object>> overview() {
         String uid = CurrentUser.uid();
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("questionTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_question", Integer.class));
+        var authObj = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        boolean canManageContent = authObj != null && authObj.getAuthorities().stream()
+                .anyMatch(a -> "content:write".equals(a.getAuthority()) || "system:admin".equals(a.getAuthority()));
+        String readableQSql = "(q.uid=? OR q.id IN (SELECT bi.question_id FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE b.scope_type='SYSTEM' OR (b.scope_type='USER' AND b.uid=?)))";
+        out.put("questionTotal", canManageContent
+                ? jdbc.queryForObject("SELECT COUNT(*) FROM studio_question", Integer.class)
+                : jdbc.queryForObject("SELECT COUNT(*) FROM studio_question q WHERE " + readableQSql, Integer.class, uid, uid));
         out.put("bankTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_bank WHERE scope_type='SYSTEM' OR (scope_type='USER' AND uid=?)", Integer.class, uid));
         out.put("paperTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_paper WHERE scope_type='SYSTEM' OR (scope_type='USER' AND uid=?)", Integer.class, uid));
         out.put("bankGroupTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_bank_group WHERE scope_type='SYSTEM' OR (scope_type='USER' AND uid=?)", Integer.class, uid));
@@ -549,7 +555,9 @@ public class OpsController implements ApplicationRunner {
         out.put("studySeconds", jdbc.queryForObject("SELECT COALESCE(SUM(seconds),0) FROM studio_study_time_log WHERE uid=?", Integer.class, uid));
         out.put("todaySeconds", jdbc.queryForObject("SELECT COALESCE(SUM(seconds),0) FROM studio_study_time_log WHERE uid=? AND DATE(created_at)=CURDATE()", Integer.class, uid));
         out.put("avgScoreRatio", jdbc.queryForObject("SELECT ROUND(COALESCE(SUM(got_score)/NULLIF(SUM(max_score),0),0)*100, 1) FROM studio_answer_record WHERE uid=?", BigDecimal.class, uid));
-        out.put("byType", jdbc.queryForList("SELECT q_type AS qType, COUNT(*) AS count FROM studio_question GROUP BY q_type"));
+        out.put("byType", canManageContent
+                ? jdbc.queryForList("SELECT q_type AS qType, COUNT(*) AS count FROM studio_question GROUP BY q_type")
+                : jdbc.queryForList("SELECT q_type AS qType, COUNT(*) AS count FROM studio_question q WHERE " + readableQSql + " GROUP BY q_type", uid, uid));
         out.put("drillDist", jdbc.queryForList("SELECT state, COUNT(*) AS count FROM studio_drill_state WHERE uid=? GROUP BY state", uid));
         out.put("recentReports", jdbc.queryForList("SELECT id, title, created_at FROM studio_report_file WHERE uid=? ORDER BY id DESC LIMIT 6", uid));
         return ApiResult.ok(out);

@@ -157,7 +157,7 @@ public class PaperArchiveController {
             if (hasNote) noted++;
             if (hasAiMap.getOrDefault(id, false)) hasAiCount++;
 
-            String stemPlain = plain(str(r.get("stem_prefix")));
+            String stemPlain = briefPlain(str(r.get("stem_prefix")));
             Map<String, Object> ar = new LinkedHashMap<>();
             ar.put("graded", graded);
             ar.put("score", r.get("got_score") != null ? got : null);
@@ -313,6 +313,126 @@ public class PaperArchiveController {
     private static String plain(String html) {
         if (html == null) return "";
         return html.replaceAll("<[^>]+>", " ").replaceAll("\\$+", " ").replaceAll("\\s+", " ").trim();
+    }
+
+    private static int matchBrace(String s, int openIdx) {
+        int depth = 0;
+        for (int i = openIdx; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '{') depth++;
+            else if (c == '}') { depth--; if (depth == 0) return i; }
+        }
+        return -1;
+    }
+
+    private static boolean simpleFracArg(String s) {
+        return s.matches("[0-9a-zA-Z\\u0370-\\u03ff\\u0391-\\u03a9.+^]+");
+    }
+
+    /** 从最末一个 \frac 开始展开（最末者必为最内层，两个参数不含嵌套 \frac，循环必终止）。 */
+    private static String expandFracs(String s) {
+        int guard = 0;
+        while (guard++ < 200) {
+            int idx = s.lastIndexOf("\\frac");
+            if (idx < 0) break;
+            int p = idx + 5;
+            while (p < s.length() && Character.isWhitespace(s.charAt(p))) p++;
+            if (p >= s.length() || s.charAt(p) != '{') {
+                s = s.substring(0, idx) + s.substring(idx + 5);
+                continue;
+            }
+            int c1 = matchBrace(s, p);
+            if (c1 < 0) break;
+            int q = c1 + 1;
+            while (q < s.length() && Character.isWhitespace(s.charAt(q))) q++;
+            if (q >= s.length() || s.charAt(q) != '{') {
+                s = s.substring(0, idx) + s.substring(idx + 5);
+                continue;
+            }
+            int c2 = matchBrace(s, q);
+            if (c2 < 0) break;
+            String a = s.substring(p + 1, c1).trim();
+            String b = s.substring(q + 1, c2).trim();
+            if (a.contains("\\frac") || b.contains("\\frac")) {
+                s = s.substring(0, idx) + s.substring(idx + 5);
+                continue;
+            }
+            String aa = simpleFracArg(a) ? a : "(" + a + ")";
+            String bb = simpleFracArg(b) ? b : "(" + b + ")";
+            s = s.substring(0, idx) + aa + "/" + bb + s.substring(c2 + 1);
+        }
+        return s;
+    }
+
+    private static String expandSqrts(String s) {
+        int guard = 0;
+        String key = "\\sqrtCMD";
+        while (guard++ < 200) {
+            int idx = s.lastIndexOf(key);
+            if (idx < 0) break;
+            int p = idx + key.length();
+            String opt = null;
+            if (p < s.length() && s.charAt(p) == '[') {
+                int cb = s.indexOf(']', p + 1);
+                if (cb > 0) { opt = s.substring(p + 1, cb); p = cb + 1; }
+            }
+            while (p < s.length() && Character.isWhitespace(s.charAt(p))) p++;
+            if (p >= s.length() || s.charAt(p) != '{') {
+                s = s.substring(0, idx) + "√" + s.substring(idx + key.length());
+                continue;
+            }
+            int c = matchBrace(s, p);
+            if (c < 0) break;
+            String inner = s.substring(p + 1, c).trim();
+            String rep = opt != null ? "√" + opt + "(" + inner + ")" : (inner.length() == 1 ? "√" + inner : "√(" + inner + ")");
+            s = s.substring(0, idx) + rep + s.substring(c + 1);
+        }
+        return s;
+    }
+
+    /** 折叠摘要/卡片内搜索专用：用花括号配对把题干 LaTeX 结构转为可读纯文本，避免折叠卡片露出 \dfrac、\begin 源码（不影响原 stem_md 与判卷）。 */
+    private static String briefPlain(String md) {
+        if (md == null) return "";
+        String s = md.replaceAll("!\\[[^\\]]*\\]\\([^)]*\\)", " [图] ").replaceAll("<[^>]+>", " ");
+        s = s.replace("\\{", "\uE000").replace("\\}", "\uE001");
+        s = s.replaceAll("\\\\\\\\\\s*", " ; ");
+        s = s.replaceAll("\\\\[,;:!\\s]", " ");
+        s = s.replace("\\left.", "").replace("\\right.", "").replace("\\left", "").replace("\\right", "");
+        s = s.replaceAll("\\\\begin\\{(pmatrix|bmatrix)\\}", " \uE002 ")
+             .replaceAll("\\\\end\\{(pmatrix|bmatrix)\\}", " \uE003 ")
+             .replace("\\begin{cases}", " \uE000 ").replace("\\end{cases}", " \uE001 ");
+        s = s.replaceAll("\\\\begin\\{[a-zA-Z]+\\*?\\}|\\\\end\\{[a-zA-Z]+\\*?\\}", " ");
+        s = s.replace("&", " , ");
+        s = s.replaceAll("\\\\underline\\s*\\{[^{}]*\\}", " ______ ")
+             .replaceAll("\\\\(?:hspace|quad|qquad|hfill)(?:\\{[^{}]*\\})?", " ");
+        s = s.replaceAll("\\\\[dt]frac", "\\\\frac");
+        s = s.replaceAll("\\\\(?:mathrm|mathbf|boldsymbol|text|operatorname)\\s*\\{", "{");
+        String[][] preMap = {
+            {"\\arcsin", "arcsin "}, {"\\arctan", "arctan "}, {"\\arccos", "arccos "},
+            {"\\ln", "ln "}, {"\\log", "log "}, {"\\sin", "sin "}, {"\\cos", "cos "}, {"\\tan", "tan "},
+            {"\\lim", "lim "}, {"\\sqrt", "\\sqrtCMD"},
+        };
+        for (String[] kv : preMap) s = s.replace(kv[0], kv[1]);
+        s = expandSqrts(s);
+        s = expandFracs(s);
+        s = s.replaceAll("\\^\\s*\\{([^{}]+)\\}", "^($1)").replaceAll("_\\s*\\{([^{}]+)\\}", "_($1)");
+        s = s.replaceAll("\\^\\s*([0-9]+)", "^$1");
+        s = s.replaceAll("\\^\\s*([a-zA-Z])", "^($1)");
+        s = s.replaceAll("\\^\\(([^()]+)\\)(?=[a-zA-Z0-9])", "^($1) ");
+        String[][] syms = {
+            {"\\times", "×"}, {"\\div", "÷"}, {"\\neq", "≠"}, {"\\ne", "≠"}, {"\\le", "≤"}, {"\\ge", "≥"},
+            {"\\infty", "∞"}, {"\\pm", "±"}, {"\\iint", "∬"}, {"\\int", "∫"}, {"\\sum", "Σ"}, {"\\pi", "π"},
+            {"\\alpha", "α"}, {"\\beta", "β"}, {"\\lambda", "λ"}, {"\\theta", "θ"}, {"\\xi", "ξ"}, {"\\eta", "η"},
+            {"\\Delta", "Δ"}, {"\\partial", "∂"}, {"\\rightarrow", "→"}, {"\\to", "→"}, {"\\cdot", "·"}, {"\\sim", "∼"},
+        };
+        for (String[] kv : syms) s = s.replace(kv[0], kv[1]);
+        s = s.replaceAll("\\\\[a-zA-Z]+\\*?", "").replace("\\", "");
+        s = s.replaceAll("\\{([^{}]*)\\}", "($1)");
+        s = s.replace("\uE000", "{").replace("\uE001", "}").replace("\uE002", "(").replace("\uE003", ")");
+        s = s.replace("$", "").replace("(d)", "d");
+        s = s.replaceAll(",\\s*,+", ",").replaceAll(",\\s*}", " }");
+        return s.replaceAll("\\s+([，。；、：）)\\]},])", "$1").replaceAll("([（(])\\s+", "$1")
+                .replaceAll("（\\s+）", "（　）").replaceAll("\\s{2,}", " ").trim();
     }
 
     private static String str(Object o) { return o == null ? "" : String.valueOf(o); }

@@ -210,7 +210,7 @@ function parseImgs(im: any): string[] {
         <div v-if="detail" style="padding-bottom: 60px">
           <!-- 顶部操作栏 -->
           <NSpace style="margin-bottom: 14px" align="center" :wrap="true">
-            <NButton v-if="canWriteContent" size="small" type="primary" @click="showEdit = true">
+            <NButton v-if="canWriteContent || (detail.scopeType === 'USER' && detail.uid === auth.user?.uid)" size="small" type="primary" @click="showEdit = true">
               <template #icon><span>✎</span></template>编辑题目
             </NButton>
             <NButton size="small" secondary :type="detail.myMeta?.starred ? 'warning' : 'default'" @click="toggleStar">

@@ -26,16 +26,19 @@ public class RbacService {
     private final PasswordEncoder passwordEncoder;
     private final SessionRegistry sessionRegistry;
     private final com.kaoyan.studio.security.SessionTracker sessionTracker;
+    private final com.kaoyan.studio.modules.bank.BankService bankService;
 
     public RbacService(SysUserMapper userMapper, SysRoleMapper roleMapper, SysPermissionMapper permMapper,
                        PasswordEncoder passwordEncoder, SessionRegistry sessionRegistry,
-                       com.kaoyan.studio.security.SessionTracker sessionTracker) {
+                       com.kaoyan.studio.security.SessionTracker sessionTracker,
+                       @org.springframework.context.annotation.Lazy com.kaoyan.studio.modules.bank.BankService bankService) {
         this.userMapper = userMapper;
         this.roleMapper = roleMapper;
         this.permMapper = permMapper;
         this.passwordEncoder = passwordEncoder;
         this.sessionRegistry = sessionRegistry;
         this.sessionTracker = sessionTracker;
+        this.bankService = bankService;
     }
 
     public List<Map<String, Object>> listUsers() {
@@ -84,10 +87,12 @@ public class RbacService {
             List<SysRole> learnerRoles = roleMapper.selectList(new LambdaQueryWrapper<SysRole>().eq(SysRole::getCode, "LEARNER").last("LIMIT 1"));
             if (!learnerRoles.isEmpty()) {
                 bindUserRoles(u.getId(), List.of(learnerRoles.get(0).getId()));
+                try { bankService.getOrCreateWrongBank(u.getId()); } catch (Exception ignored) {}
                 return u;
             }
         }
         bindUserRoles(u.getId(), roleIdsObj);
+        try { bankService.getOrCreateWrongBank(u.getId()); } catch (Exception ignored) {}
         return u;
     }
 

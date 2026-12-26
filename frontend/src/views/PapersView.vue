@@ -88,10 +88,13 @@ function openCreate() {
   showModal.value = true
 }
 function openEdit(p: PaperItem) {
-  if (!canEditPaper(p)) { message.info('公共试卷由平台维护，普通用户可浏览、研习或新建自己的私有试卷'); return }
+  if (!canEditPaper(p)) { message.info('只能编辑本人创建的试卷'); return }
   form.value = { id: p.id, title: p.title, year: p.year, category: p.category || '408', fullScore: p.fullScore || 150, headline: p.headline || '', viewKey: p.viewKey || '' }
   showModal.value = true
 }
+
+const justCreatedPaper = ref<PaperItem | null>(null)
+const showCreatedModal = ref(false)
 
 async function savePaper() {
   if (!form.value.title.trim()) { message.warning('试卷名称不能为空'); return }
@@ -100,8 +103,13 @@ async function savePaper() {
       await paperApi.update(form.value.id, { ...form.value })
       message.success('试卷信息已更新')
     } else {
-      await paperApi.create({ ...form.value, scopeType: 'USER' })
+      const created: any = await paperApi.create({ ...form.value, scopeType: 'USER' })
       message.success('已创建私有试卷及同名题库')
+      showModal.value = false
+      await loadAll()
+      justCreatedPaper.value = papers.value.find(p => p.id === created?.id) || (created as PaperItem)
+      showCreatedModal.value = true
+      return
     }
     showModal.value = false
     await loadAll()
@@ -217,14 +225,14 @@ async function saveOrder() {
             <NSpace size="small" style="flex-wrap:wrap; justify-content:flex-end">
               <NButton v-if="canEditPaper(p)" size="tiny" quaternary @click="openEdit(p)">编辑</NButton>
               <NButton v-if="canEditPaper(p)" size="tiny" quaternary :disabled="!paperBank(p)" @click="openOrder(p)">调序</NButton>
-              <NButton size="tiny" secondary @click="goBank(p)">同名题库</NButton>
+              <NButton v-if="canEditPaper(p)" size="tiny" secondary type="info" :disabled="!paperBank(p)" @click="goBank(p)">加题/录题</NButton>
               <NButton size="tiny" type="primary" @click="goStudy(p)">研习</NButton>
               <NButton v-if="canEditPaper(p)" size="tiny" quaternary type="error" @click="removePaper(p)">删除</NButton>
             </NSpace>
           </div>
         </div>
       </div>
-      <NEmpty v-if="!filteredPapers.length && !loading" description="暂无符合条件的试卷" style="padding:40px 0" />
+      <NEmpty v-if="!filteredPapers.length && !loading" :description="kw || yearFilter || catFilter ? '没有匹配筛选条件的试卷' : '暂无试卷：点击右上角「新建试卷」创建你的第一份试卷，再往里录入或添加题目'" style="padding:40px 0" />
     </NSpin>
 
     <NModal v-model:show="showModal" preset="card" :title="form.id ? '编辑试卷信息' : '新建试卷'" style="width: min(560px, 92vw)" :bordered="false">
@@ -251,6 +259,19 @@ async function saveOrder() {
         <NSpace justify="end">
           <NButton @click="showModal = false">取消</NButton>
           <NButton type="primary" @click="savePaper">保存试卷</NButton>
+        </NSpace>
+      </template>
+    </NModal>
+
+    <NModal v-model:show="showCreatedModal" preset="card" title="试卷已创建，接下来往里面放题目" style="width: min(520px, 92vw)" :bordered="false" data-testid="paper-created-modal">
+      <div style="line-height:1.8; color:var(--ink-secondary)">
+        已为你的试卷「<strong>{{ justCreatedPaper?.title }}</strong>」自动建好同名私有题库。你可以往里<strong>手动录入私有题</strong>，或从自己的其它题库<strong>跨库选题</strong>；放好后即可进入研习页作答。
+      </div>
+      <template #footer>
+        <NSpace justify="end">
+          <NButton @click="showCreatedModal = false">稍后处理</NButton>
+          <NButton v-if="justCreatedPaper" secondary type="primary" data-testid="paper-created-gostudy" @click="showCreatedModal = false; goStudy(justCreatedPaper)">直接研习</NButton>
+          <NButton v-if="justCreatedPaper" type="primary" data-testid="paper-created-gobank" @click="showCreatedModal = false; goBank(justCreatedPaper)">去录题 / 加题</NButton>
         </NSpace>
       </template>
     </NModal>

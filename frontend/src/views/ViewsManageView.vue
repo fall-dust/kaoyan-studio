@@ -215,7 +215,7 @@ const subsystemOptions = computed(() => subsystems.value.map(s => ({ label: s.na
             </div>
           </div>
         </div>
-        <NEmpty v-if="!sec.list.length && !loading" size="small" :description="sec.key === 'mine' ? '暂无我的定制视图，可点击右上角新建' : '当前筛选条件下暂无公共试卷视图'" style="padding:18px 0 26px" />
+        <NEmpty v-if="!sec.list.length && !loading" size="small" :description="sec.key === 'mine' ? '暂无我的定制视图，可点击右上角新建' : '当前筛选条件下暂无试卷视图，新建试卷会自动生成你的私有研习视图'" style="padding:18px 0 26px" />
       </section>
       <NEmpty v-if="!loading && !myViews.length && !publicViews.length" description="没有符合条件的视图" style="padding:40px 0" />
     </NSpin>

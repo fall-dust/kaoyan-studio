@@ -359,7 +359,7 @@ const viewOptions = computed(() => buildViewGroupOptions(
     <div class="page-head">
       <div>
         <h1 class="page-title">题库管理工作台</h1>
-        <div class="page-subtitle">题目是独立对象 · 题库只是收纳容器 · 个人私有错题库 + 公共试卷题库（共享只读）+ 我的自建题库</div>
+        <div class="page-subtitle">题目是独立对象 · 题库只是收纳容器 · 默认错题库 + 我的私有题库（自建 / 试卷同名库），自由组卷与挂载</div>
       </div>
       <NSpace>
         <NButton @click="openNewGroup">
@@ -462,7 +462,7 @@ const viewOptions = computed(() => buildViewGroupOptions(
 
           <div v-if="canWriteSystem || canEditBank(currentBank)" class="bank-actions-row">
             <NSpace>
-              <NButton v-if="canWriteSystem" type="primary" size="small" @click="openNewQuestion">
+              <NButton v-if="canEditBank(currentBank)" type="primary" size="small" data-testid="bank-create-question" @click="openNewQuestion">
                 <template #icon><AppIcon name="Plus" :size="14" /></template>新建题目到此库
               </NButton>
               <NButton v-if="canEditBank(currentBank)" size="small" secondary @click="openPicker('copy')">
@@ -526,7 +526,7 @@ const viewOptions = computed(() => buildViewGroupOptions(
               </div>
               <div class="q-ops">
                 <NButton size="tiny" secondary type="primary" @click="openDetail(q)">详情</NButton>
-                <NButton v-if="canWriteSystem" size="tiny" @click="openEditQuestion(q)">编辑</NButton>
+                <NButton v-if="canWriteSystem || (q.scopeType === 'USER' && q.uid === auth.user?.uid)" size="tiny" @click="openEditQuestion(q)">编辑</NButton>
                 <NButton size="tiny" quaternary :type="q.myMeta?.starred ? 'warning' : 'default'" @click="toggleStarOne(q)" title="加星/取消星标">★</NButton>
                 <NButton v-if="selectedBankId && canEditBank(currentBank)" size="tiny" quaternary type="info" title="移至其它题库：从当前库移出并加入所选目标库（可撤回）" @click="openMoveToBank([q.id])">移至题库</NButton>
                 <NButton v-if="selectedBankId && canEditBank(currentBank)" size="tiny" quaternary type="warning" @click="removeFromBank([q.id])">移出库</NButton>

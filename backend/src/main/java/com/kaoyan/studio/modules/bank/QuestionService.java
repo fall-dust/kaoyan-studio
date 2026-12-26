@@ -7,6 +7,7 @@ import com.kaoyan.studio.common.BizException;
 import com.kaoyan.studio.common.CurrentUser;
 import com.kaoyan.studio.modules.bank.entity.*;
 import com.kaoyan.studio.modules.bank.mapper.*;
+import com.kaoyan.studio.security.OwnershipGuard;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,10 +27,12 @@ public class QuestionService {
     private final BankService bankService;
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
+    private final OwnershipGuard guard;
 
     public QuestionService(QuestionMapper questionMapper, TagMapper tagMapper, TagCategoryMapper tagCategoryMapper,
                            QuestionTagMapper questionTagMapper, QuestionUserMetaMapper metaMapper,
-                           BankService bankService, JdbcTemplate jdbc, ObjectMapper objectMapper) {
+                           BankService bankService, JdbcTemplate jdbc, ObjectMapper objectMapper,
+                           OwnershipGuard guard) {
         this.questionMapper = questionMapper;
         this.tagMapper = tagMapper;
         this.tagCategoryMapper = tagCategoryMapper;
@@ -38,6 +41,7 @@ public class QuestionService {
         this.bankService = bankService;
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
+        this.guard = guard;
     }
 
     /** 列表/卡片统一富化：tags、用户meta、首刷结果、复现四态、题库归属（不含来源试卷列） */
@@ -123,6 +127,9 @@ public class QuestionService {
         m.put("modules", q.getModules());
         m.put("meta", q.getMeta());
         m.put("sourceNote", q.getSourceNote());
+        m.put("scopeType", q.getScopeType());
+        m.put("uid", q.getUid());
+        m.put("mine", q.getUid() != null && q.getUid().equals(CurrentUser.uidOrNull()));
         m.put("qrev", q.getQrev());
         m.put("updatedAt", q.getUpdatedAt());
         m.put("tags", tags);
@@ -161,8 +168,11 @@ public class QuestionService {
 
     public List<Map<String, Object>> listByIdsInOrder(List<Long> ids, boolean withAnswer) {
         if (ids.isEmpty()) return List.of();
-        Map<Long, Question> map = questionMapper.selectBatchIds(ids).stream().collect(Collectors.toMap(Question::getId, q -> q));
-        List<Question> ordered = ids.stream().map(map::get).filter(Objects::nonNull).toList();
+        Set<Long> readable = guard.filterReadableIds(ids);
+        List<Long> safeIds = ids.stream().filter(readable::contains).distinct().toList();
+        if (safeIds.isEmpty()) return List.of();
+        Map<Long, Question> map = questionMapper.selectBatchIds(safeIds).stream().collect(Collectors.toMap(Question::getId, q -> q));
+        List<Question> ordered = safeIds.stream().map(map::get).filter(Objects::nonNull).toList();
         return enrich(ordered, withAnswer);
     }
 
@@ -178,6 +188,11 @@ public class QuestionService {
         if (baseIds != null) {
             if (baseIds.isEmpty()) return List.of();
             q.in(Question::getId, baseIds);
+        }
+        if (!guard.canManageContent()) {
+            String uid = CurrentUser.uidOrNull();
+            String safeUid = (uid != null && uid.matches("[A-Za-z0-9_-]+")) ? uid : "__none__";
+            q.inSql(Question::getId, "(SELECT bi.question_id FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE b.scope_type='SYSTEM' OR (b.scope_type='USER' AND b.uid='" + safeUid + "') UNION ALL SELECT id FROM studio_question WHERE uid='" + safeUid + "')");
         }
         q.orderByAsc(Question::getQid);
         return filter(enrich(questionMapper.selectList(q), true), keyword, qType, tagId, starred, inPool);
@@ -218,6 +233,7 @@ public class QuestionService {
 
     /** 题目全量详情：所有字段 + 标签 + 个人备注 + 首刷档案 + 复现状态 + AI 版本 + 所属题库 + 被挂载视图 */
     public Map<String, Object> detail(long id) {
+        guard.assertQuestionReadable(id);
         Question q = questionMapper.selectById(id);
         if (q == null) throw new BizException(404, "题目不存在：" + id);
         Map<String, Object> m = enrich(List.of(q), true).get(0);
@@ -266,32 +282,64 @@ public class QuestionService {
         if (body.getQType() == null || body.getQType().isBlank()) body.setQType("choice");
         if (body.getMaxScore() == null) body.setMaxScore("choice".equals(body.getQType()) || "fill".equals(body.getQType()) ? new BigDecimal("2") : new BigDecimal("10"));
         String uid = CurrentUser.uidOrNull();
+        boolean sysWriter = guard.canManageContent();
+        boolean isInsert = body.getId() == null;
 
-        if (body.getQid() == null || body.getQid().isBlank()) {
-            body.setQid("q-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10));
-        }
-        if (body.getId() == null) {
-            Long exists = questionMapper.selectCount(new LambdaQueryWrapper<Question>().eq(Question::getQid, body.getQid()));
-            if (exists > 0) throw new BizException("题目编号 " + body.getQid() + " 已存在，请换一个编号");
+        if (isInsert) {
+            if (sysWriter) {
+                if (body.getScopeType() == null || body.getScopeType().isBlank()) body.setScopeType("SYSTEM");
+                if (!"USER".equals(body.getScopeType())) body.setUid(null);
+                else if (body.getUid() == null) body.setUid(uid);
+                if (body.getQid() == null || body.getQid().isBlank()) {
+                    body.setQid("q-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10));
+                }
+                Long exists = questionMapper.selectCount(new LambdaQueryWrapper<Question>().eq(Question::getQid, body.getQid()));
+                if (exists > 0) throw new BizException("题目编号 " + body.getQid() + " 已存在，请换一个编号");
+            } else {
+                body.setScopeType("USER");
+                body.setUid(uid);
+                body.setQid(privateQid(uid, body.getQid() == null ? "" : body.getQid().trim()));
+            }
             body.setQrev(1L);
             body.setCreatedBy(uid);
             questionMapper.insert(body);
         } else {
+            guard.assertQuestionWritable(body.getId());
             Question old = questionMapper.selectById(body.getId());
             if (old == null) throw new BizException(404, "题目不存在");
+            if (body.getQid() == null || body.getQid().isBlank()) body.setQid(old.getQid());
             if (questionMapper.selectCount(new LambdaQueryWrapper<Question>().eq(Question::getQid, body.getQid()).ne(Question::getId, body.getId())) > 0) {
                 throw new BizException("题目编号 " + body.getQid() + " 与其他题目重复");
             }
+            body.setScopeType(old.getScopeType());
+            body.setUid(old.getUid());
             body.setQrev((old.getQrev() == null ? 1L : old.getQrev()) + 1);
             body.setCreatedBy(old.getCreatedBy());
             questionMapper.updateById(body);
         }
 
-        if (tagIds != null) replaceTags(body.getId(), tagIds);
+        if (tagIds != null && (isInsert || sysWriter)) replaceTags(body.getId(), tagIds);
         if (bankIds != null) {
-            for (Long bid : new HashSet<>(bankIds)) bankService.addMembers(bid, List.of(body.getId()));
+            for (Long bid : new HashSet<>(bankIds)) {
+                if (bid != null) bankService.addMembers(bid, List.of(body.getId()));
+            }
         }
         return body;
+    }
+
+    /** 私有题 qid 加归属前缀，避免不同用户自定义编号撞全局 UNIQUE 约束 */
+    private String privateQid(String uid, String custom) {
+        String cleanUid = (uid == null ? "anon" : uid).replaceAll("[^A-Za-z0-9]", "");
+        String prefix = "u" + cleanUid.substring(0, Math.min(8, cleanUid.length())) + "-";
+        String base = custom.isEmpty() ? "q" + UUID.randomUUID().toString().replace("-", "").substring(0, 8) : custom;
+        for (int i = 0; i < 10; i++) {
+            String suffix = i == 0 ? "" : "-" + UUID.randomUUID().toString().replace("-", "").substring(0, 4);
+            int maxBase = Math.max(8, 80 - prefix.length() - suffix.length());
+            String cand = prefix + base.substring(0, Math.min(base.length(), maxBase)) + suffix;
+            Long exists = questionMapper.selectCount(new LambdaQueryWrapper<Question>().eq(Question::getQid, cand));
+            if (exists == 0) return cand;
+        }
+        return prefix + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
     }
 
     @Transactional
@@ -303,6 +351,7 @@ public class QuestionService {
     public void setMeta(Long questionId, Map<String, Object> patch) {
         String uid = CurrentUser.uidOrNull();
         if (uid == null) throw new BizException(401, "请先登录");
+        guard.assertQuestionReadable(questionId);
         List<Map<String, Object>> exist = jdbc.queryForList("SELECT * FROM studio_question_user_meta WHERE uid=? AND question_id=?", uid, questionId);
         QuestionUserMeta meta = new QuestionUserMeta();
         meta.setUid(uid);
@@ -334,6 +383,7 @@ public class QuestionService {
     public void setPoolState(Long questionId, String action) {
         String uid = CurrentUser.uidOrNull();
         if (uid == null) throw new BizException(401, "请先登录");
+        guard.assertQuestionReadable(questionId);
         switch (action) {
             case "in" -> setMeta(questionId, Map.of("inPool", true));
             case "out" -> setMeta(questionId, Map.of("inPool", false));

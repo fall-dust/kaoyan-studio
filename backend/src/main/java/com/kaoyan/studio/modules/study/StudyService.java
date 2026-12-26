@@ -40,13 +40,15 @@ public class StudyService {
     private final String reportEngDir;
     private final String uploadDir;
     private final TransactionTemplate txTemplate;
+    private final com.kaoyan.studio.security.OwnershipGuard guard;
 
     public StudyService(JdbcTemplate jdbc, QuestionMapper questionMapper, AiService aiService,
                         ViewService viewService, PaperService paperService, ObjectMapper objectMapper,
                         PlatformTransactionManager transactionManager,
                         @Value("${kaoyan.report-dir}") String reportDir,
                         @Value("${kaoyan.report-eng-dir}") String reportEngDir,
-                        @Value("${kaoyan.upload-dir}") String uploadDir) {
+                        @Value("${kaoyan.upload-dir}") String uploadDir,
+                        com.kaoyan.studio.security.OwnershipGuard guard) {
         this.jdbc = jdbc;
         this.questionMapper = questionMapper;
         this.aiService = aiService;
@@ -57,6 +59,7 @@ public class StudyService {
         this.reportDir = reportDir;
         this.reportEngDir = reportEngDir;
         this.uploadDir = uploadDir;
+        this.guard = guard;
     }
 
     /**
@@ -69,6 +72,7 @@ public class StudyService {
         long questionId = Long.parseLong(String.valueOf(body.get("questionId")));
         Question q = questionMapper.selectById(questionId);
         if (q == null) throw new BizException(404, "题目不存在");
+        guard.assertQuestionReadable(questionId);
 
         String userAnswer = body.get("userAnswer") != null ? String.valueOf(body.get("userAnswer")) : "";
         Double maxScore = q.getMaxScore() != null ? q.getMaxScore().doubleValue() : 2.0;
@@ -190,6 +194,7 @@ public class StudyService {
         Long viewId = body.get("viewId") != null ? Long.valueOf(String.valueOf(body.get("viewId"))) : null;
         Question q = questionMapper.selectById(questionId);
         if (q == null) throw new BizException(404, "题目不存在");
+        guard.assertQuestionReadable(questionId);
 
         String contentMd = body.get("contentMd") != null ? String.valueOf(body.get("contentMd")) : "";
         @SuppressWarnings("unchecked")

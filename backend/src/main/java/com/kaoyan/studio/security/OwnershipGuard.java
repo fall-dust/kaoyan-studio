@@ -153,6 +153,65 @@ public class OwnershipGuard {
         throw new BizException(403, "只能修改本人的私有试卷");
     }
 
+    // ==================== 题目（私有题归属隔离） ====================
+
+    /** 题目可读：内容管理员可读全部；否则为本人私有题，或位于当前用户可读的题库（本人 USER 库 / 公共 SYSTEM 库）中。 */
+    public void assertQuestionReadable(long questionId) {
+        if (canManageContent()) return;
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT id, uid FROM studio_question WHERE id=?", questionId);
+        if (rows.isEmpty()) throw new BizException(404, "题目不存在：" + questionId);
+        String uid = requireUid();
+        if (Objects.equals(String.valueOf(rows.get(0).get("uid")), uid)) return;
+        Integer cnt = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id " +
+                        "WHERE bi.question_id=? AND (b.scope_type='SYSTEM' OR (b.scope_type='USER' AND b.uid=?))",
+                Integer.class, questionId, uid);
+        if (cnt != null && cnt > 0) return;
+        throw new BizException(403, "无权访问该私有题目");
+    }
+
+    public void assertQuestionsReadable(java.util.Collection<Long> questionIds) {
+        if (questionIds == null || questionIds.isEmpty() || canManageContent()) return;
+        for (Long qid : new java.util.LinkedHashSet<>(questionIds)) {
+            if (qid != null) assertQuestionReadable(qid);
+        }
+    }
+
+    /** 批量过滤不可读题目 id（内容管理员原样返回） */
+    public java.util.Set<Long> filterReadableIds(java.util.List<Long> ids) {
+        if (ids == null || ids.isEmpty()) return java.util.Set.of();
+        if (canManageContent()) return new java.util.LinkedHashSet<>(ids);
+        String uid = requireUid();
+        String in = "(" + String.join(",", ids.stream().map(x -> "?").toList()) + ")";
+        List<Object> args = new java.util.ArrayList<>(ids);
+        args.add(uid);
+        args.add(uid);
+        return new java.util.HashSet<>(jdbc.queryForList(
+                "SELECT id FROM studio_question WHERE id IN " + in + " AND (uid=? OR id IN (" +
+                        "SELECT bi.question_id FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id " +
+                        "WHERE b.scope_type='SYSTEM' OR (b.scope_type='USER' AND b.uid=?)))",
+                args.toArray()).stream().map(r -> ((Number) r.get("id")).longValue()).toList());
+    }
+
+    /** 题目可写：SYSTEM 题仅内容管理员；USER 私有题仅归属本人（需 library:own 或 content:write）。 */
+    public void assertQuestionWritable(long questionId) {
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT id, scope_type, uid FROM studio_question WHERE id=?", questionId);
+        if (rows.isEmpty()) throw new BizException(404, "题目不存在：" + questionId);
+        Map<String, Object> r = rows.get(0);
+        if (isSystem(r)) {
+            if (!canManageSystem()) throw new BizException(403, "公共题目仅内容管理员可修改");
+            return;
+        }
+        String uid = requireUid();
+        if (canUseLibrary() && Objects.equals(String.valueOf(r.get("uid")), uid)) return;
+        throw new BizException(403, "只能修改本人的私有题目");
+    }
+
+    /** 内容管理员可管理全局公共题（content:write 或 system:admin） */
+    public boolean canManageContent() {
+        return canManageSystem();
+    }
+
     // ==================== 视图 ====================
 
     public Map<String, Object> viewRow(long viewId) {

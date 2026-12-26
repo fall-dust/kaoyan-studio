@@ -186,6 +186,7 @@ public class ViewService {
         for (Long qid : new LinkedHashSet<>(questionIds)) {
             Integer c = jdbc.queryForObject("SELECT COUNT(*) FROM studio_question WHERE id=?", Integer.class, qid);
             if (c == null || c == 0) throw new BizException("题目不存在：" + qid);
+            guard.assertQuestionReadable(qid);
             Integer exist = jdbc.queryForObject("SELECT COUNT(*) FROM studio_view_question WHERE view_id=? AND question_id=?", Integer.class, viewId, qid);
             if (exist != null && exist > 0) continue;
             order += 10;

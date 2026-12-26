@@ -24,13 +24,16 @@ public class UndoService {
     private final SnapshotStore snapshots;
     private final AuditService auditService;
     private final ObjectMapper objectMapper;
+    private final com.kaoyan.studio.security.OwnershipGuard guard;
 
-    public UndoService(UndoBatchMapper batchMapper, JdbcTemplate jdbc, SnapshotStore snapshots, AuditService auditService, ObjectMapper objectMapper) {
+    public UndoService(UndoBatchMapper batchMapper, JdbcTemplate jdbc, SnapshotStore snapshots, AuditService auditService,
+                       ObjectMapper objectMapper, com.kaoyan.studio.security.OwnershipGuard guard) {
         this.batchMapper = batchMapper;
         this.jdbc = jdbc;
         this.snapshots = snapshots;
         this.auditService = auditService;
         this.objectMapper = objectMapper;
+        this.guard = guard;
     }
 
     /** 预演：只查不改，计算真实影响范围并生成待确认批次 */
@@ -638,6 +641,7 @@ public class UndoService {
     private void requirePermissionForAction(String actionType, Map<String, Object> payload) {
         if ("POOL_SET".equals(actionType)) {
             if (!hasAuth("study:self")) throw new BizException(403, "当前账号缺少学习权限（study:self）");
+            guard.assertQuestionsReadable(toLongList(payload.get("questionIds")));
             return;
         }
         if ("OPS_DELETE".equals(actionType) && "kb".equals(String.valueOf(payload.get("kind")))) {
@@ -658,6 +662,7 @@ public class UndoService {
             case "BANK_ITEM_ADD", "BANK_ITEM_REMOVE" -> {
                 if (!hasContainerPerm()) throw new BizException(403, "当前账号缺少题库管理权限（library:own）");
                 assertContainerTargetsWritable("studio_bank", List.of(requiredLong(payload, "bankId")), "题库");
+                if ("BANK_ITEM_ADD".equals(actionType)) guard.assertQuestionsReadable(toLongList(payload.get("questionIds")));
                 return;
             }
             case "BANK_MOVE" -> {
@@ -666,6 +671,7 @@ public class UndoService {
                 if (payload.get("sourceBankId") != null) {
                     assertContainerTargetsWritable("studio_bank", List.of(Long.valueOf(String.valueOf(payload.get("sourceBankId")))), "来源题库");
                 }
+                guard.assertQuestionsReadable(toLongList(payload.get("questionIds")));
                 return;
             }
             case "GROUP_DELETE" -> {

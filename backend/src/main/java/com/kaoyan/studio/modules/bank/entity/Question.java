@@ -34,6 +34,8 @@ public class Question {
     @TableField(value = "meta_json", typeHandler = JacksonTypeHandler.class)
     private Map<String, Object> meta;
     private String sourceNote;
+    private String scopeType;
+    private String uid;
     private Long qrev;
     private String createdBy;
     @TableField(fill = FieldFill.INSERT)

@@ -225,6 +225,7 @@ public class BankService {
     @Transactional
     public void addMembers(Long bankId, List<Long> questionIds) {
         guard.assertBankWritable(bankId);
+        guard.assertQuestionsReadable(questionIds);
         String uid = CurrentUser.uidOrNull();
         if (questionIds == null) return;
         Integer maxOrder = jdbc.queryForObject("SELECT COALESCE(MAX(sort_order),0) FROM studio_bank_item WHERE bank_id=?", Integer.class, bankId);
