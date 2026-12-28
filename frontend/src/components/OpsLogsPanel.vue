@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { nextTick, onMounted, ref, watch } from 'vue'
 import { NTabs, NTabPane, NInput, NButton, NSpace, NTag, NSelect, NSpin, useMessage } from 'naive-ui'
 import { opsApi } from '@/api'
 
@@ -13,6 +13,23 @@ const logLines = ref(300)
 const logsLoading = ref(false)
 const logsInfo = ref<any>(null)
 const logsText = ref('')
+const logPreRef = ref<HTMLElement | null>(null)
+let initialLogScrolled = false
+
+function scrollLogsToBottomOnce() {
+  if (initialLogScrolled) return
+  nextTick(() => {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const el = logPreRef.value
+        if (el && el.clientHeight > 0) {
+          el.scrollTop = el.scrollHeight
+          initialLogScrolled = true
+        }
+      })
+    })
+  })
+}
 
 async function loadLogs() {
   logsLoading.value = true
@@ -21,6 +38,7 @@ async function loadLogs() {
     logsInfo.value = r
     logsText.value = Array.isArray(r?.lines) ? r.lines.join('\n') : String(r?.content || r?.text || r?.message || '')
     if (!r?.exists) message.warning('日志文件尚未生成：' + (r?.file || ''))
+    scrollLogsToBottomOnce()
   } finally { logsLoading.value = false }
 }
 
@@ -54,6 +72,12 @@ function resetAudit() {
 function fmtTime(v: any) { return v ? String(v).replace('T', ' ').slice(0, 19) : '—' }
 
 onMounted(() => { loadLogs(); loadAudit() })
+watch(activeTab, (v) => {
+  if (v === 'logs' && !initialLogScrolled) {
+    if (logsText.value) scrollLogsToBottomOnce()
+    else loadLogs()
+  }
+})
 </script>
 
 <template>
@@ -69,7 +93,7 @@ onMounted(() => { loadLogs(); loadAudit() })
         <span class="muted-sm" v-if="logsInfo">文件：{{ logsInfo.file }} · 显示 {{ logsInfo.count ?? '—' }} 行</span>
       </div>
       <NSpin :show="logsLoading">
-        <pre class="log-pre">{{ logsText || '（日志内容为空）' }}</pre>
+        <pre ref="logPreRef" class="log-pre">{{ logsText || '（日志内容为空）' }}</pre>
       </NSpin>
     </NTabPane>
 

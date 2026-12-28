@@ -8,7 +8,8 @@ import {
   LogOut, KeyRound, Paperclip, Eye, Send, Pin, Star, Tag, Clock, AlertTriangle, GripVertical, Copy, MoveRight,
   SquarePen, RefreshCw, Home, Inbox, FileSpreadsheet, FileDown, ArrowLeft, Maximize2, Minimize2, Filter,
   Bookmark, Play, Pause, SquareCheck, CircleCheck, CircleX, SkipForward, Info, Link2, Lock, Unlock, Save,
-  MoreHorizontal, ChevronUp, Ellipsis, Archive, GraduationCap, Target, ListOrdered, Flag,
+  MoreHorizontal, ChevronUp, Ellipsis, Archive, GraduationCap, Target, ListOrdered, Flag, Compass, ArrowUp, ArrowDown,
+  ThumbsUp, Heart, ImagePlus,
 } from '@lucide/vue'
 
 const ICONS: Record<string, any> = {
@@ -19,7 +20,8 @@ const ICONS: Record<string, any> = {
   LogOut, KeyRound, Paperclip, Eye, Send, Pin, Star, Tag, Clock, AlertTriangle, GripVertical, Copy, MoveRight,
   SquarePen, RefreshCw, Home, Inbox, FileSpreadsheet, FileDown, ArrowLeft, Maximize2, Minimize2, Filter,
   Bookmark, Play, Pause, SquareCheck, CircleCheck, CircleX, SkipForward, Info, Link2, Lock, Unlock, Save,
-  MoreHorizontal, ChevronUp, Ellipsis, Archive, GraduationCap, Target, ListOrdered, Flag,
+  MoreHorizontal, ChevronUp, Ellipsis, Archive, GraduationCap, Target, ListOrdered, Flag, Compass, ArrowUp, ArrowDown,
+  ThumbsUp, Heart, ImagePlus,
   // 常见别名兜底
   Dashboard: LayoutDashboard, ChartBar: ChartColumn, BarChart: ChartColumn, File: FileText, Doc: FileText,
   Bot: Sparkles, Robot: Sparkles, Magic: Wand2, Edit: Pencil, Edit3: SquarePen, Delete: Trash2, PlusCircle: Plus,

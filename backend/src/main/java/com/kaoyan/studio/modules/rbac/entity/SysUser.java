@@ -17,6 +17,7 @@ public class SysUser {
     @JsonIgnore
     private String passwordHash;
     private String displayName;
+    private String avatarUrl;
     private String email;
     private String status;
     private Boolean mustChange;

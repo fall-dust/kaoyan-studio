@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { authApi } from '@/api'
+import { refreshDictCatalog, resetDictCatalogCache } from '@/utils/subjectScope'
 import type { UserInfo } from '@/types'
 
 export const useAuthStore = defineStore('auth', {
@@ -15,8 +16,10 @@ export const useAuthStore = defineStore('auth', {
     async fetchMe() {
       try {
         this.user = await authApi.me()
+        await refreshDictCatalog(true)
       } catch {
         this.user = null
+        resetDictCatalogCache()
       }
       this.loaded = true
       return this.user
@@ -24,11 +27,13 @@ export const useAuthStore = defineStore('auth', {
     async login(username: string, password: string) {
       await authApi.login(username, password)
       this.loaded = false
+      resetDictCatalogCache()
       return this.fetchMe()
     },
     async logout() {
       try { await authApi.logout() } catch {}
       this.user = null
+      resetDictCatalogCache()
     },
     hasPerm(code?: string) {
       if (!code) return true

@@ -1,15 +1,26 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { NButton, NInput, NSelect, NSpace, NTag, NCheckbox, NModal, NForm, NFormItem, NColorPicker, NDropdown, NSpin, NEmpty, NPagination, NTabs, NTabPane, useMessage, NAlert } from 'naive-ui'
+import { NButton, NInput, NSelect, NSpace, NTag, NCheckbox, NModal, NForm, NFormItem, NColorPicker, NDropdown, NSpin, NPagination, NTabs, NTabPane, NAlert, useMessage } from 'naive-ui'
+import AppEmpty from '@/components/AppEmpty.vue'
 import { bankApi, questionApi, viewApi, undoApi } from '@/api'
 import { buildViewGroupOptions } from '@/utils/viewScope'
 import type { Bank, BankGroup, QuestionItem, TagCategory, TagItem } from '@/types'
 import MarkdownView from '@/components/MarkdownView.vue'
 import QuestionEditModal from '@/components/QuestionEditModal.vue'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
+import FavoriteButton from '@/components/FavoriteButton.vue'
 import CrossBankPickerModal from '@/components/CrossBankPickerModal.vue'
+import MoveQuestionToBankModal from '@/components/MoveQuestionToBankModal.vue'
+import TagManagePanel from '@/components/TagManagePanel.vue'
+import ResourceGroupSider from '@/components/ResourceGroupSider.vue'
 import AppIcon from '@/components/AppIcon.vue'
+import SortModeSelect from '@/components/SortModeSelect.vue'
+import { sortByMode, pickSortOptions } from '@/utils/sortItems'
+import { useSortMode } from '@/composables/useSortMode'
+import { useSpaceParam } from '@/utils/spaceEnv'
+import { SUBJECT_CODE_OPTIONS, subjectLabel, subjectTagType } from '@/utils/subjectScope'
+import { QTYPE_OPTIONS, qTypeLabel } from '@/utils/questionOptions'
 import { useDanger, refreshTick } from '@/composables/useDanger'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -37,10 +48,32 @@ const collapsedMap = ref<Partial<Record<number | 'ungrouped', boolean>>>({})
 
 // 右侧筛选与分页
 const kw = ref(String(route.query.kw || ''))
-const qType = ref<string | null>(null)
+const subject = ref<string | null>(route.query.subject ? String(route.query.subject) : null)
+const subjectOptions = computed(() => SUBJECT_CODE_OPTIONS.map(o => ({ label: o.label, value: o.value })))
+const displayedBanks = computed<Bank[]>(() => {
+  const s = subject.value
+  if (!s) return banks.value
+  return banks.value
+    .filter((b: any) => Number(b.subjectCounts?.[s] || 0) > 0)
+    .map((b: any) => ({ ...b, questionCount: Number(b.subjectCounts?.[s] || 0) }))
+})
+const qType = ref<string | null>(route.query.qType ? String(route.query.qType) : null)
+const filterTipDismissed = ref(false)
+const matchingBankCount = computed(() => banks.value.filter(b => !subject.value || Number((b as any).subjectCounts?.[subject.value!] || 0) > 0).length)
 const tagId = ref<number | null>(null)
+let questionLoadSeq = 0
 const onlyStarred = ref(false)
 const onlyInPool = ref(false)
+const intersectBankIds = ref<number[]>([])
+const intersectOptions = computed(() => {
+  const sel = selectedBankId.value
+  return banks.value
+    .filter(b => Number(b.id) !== Number(sel))
+    .map(b => ({
+      label: `${b.name}（${b.questionCount ?? 0} 题）`,
+      value: Number(b.id),
+    }))
+})
 const page = ref(1)
 const pageSize = ref(15)
 const checkedIds = ref<number[]>([])
@@ -57,7 +90,7 @@ const pickerMode = ref<'copy' | 'move'>('copy')
 const showGroupModal = ref(false)
 const groupForm = ref<{ id?: number; name: string; color: string }>({ name: '', color: '#224d48' })
 const showBankModal = ref(false)
-const bankForm = ref<{ id?: number; name: string; kind: 'PAPER' | 'CUSTOM'; groupId: number | null; color: string; descr: string }>({ name: '', kind: 'CUSTOM', groupId: null, color: '#224d48', descr: '' })
+const bankForm = ref<{ id?: number; name: string; kind: string; groupId: number | null; color: string; descr: string }>({ name: '', kind: 'CUSTOM', groupId: null, color: '#224d48', descr: '' })
 
 // 挂载到视图
 const showMountModal = ref(false)
@@ -67,38 +100,129 @@ const mountQuestionIds = ref<number[]>([])
 
 const currentBank = computed(() => banks.value.find(b => b.id === selectedBankId.value) || null)
 
+// 分类与题库多方式排序（自定义 sortOrder 可拖拽，或按拼音/时间/数量只读排序）
+const bankGroupSort = useSortMode('banks.groups', 'manual')
+const bankItemSort = useSortMode('banks.items', 'manual')
+const bankGroupSortOptions = pickSortOptions(
+  ['manual', '自定义顺序（可拖拽）'],
+  ['name-asc', '拼音 A → Z'], ['name-desc', '拼音 Z → A'],
+  ['created-desc', '创建时间（新 → 旧）'], ['created-asc', '创建时间（旧 → 新）'],
+  ['updated-desc', '最近更新'], ['count-desc', '题库数（多 → 少）'],
+)
+const bankItemSortOptions = pickSortOptions(
+  ['manual', '自定义顺序（可拖拽）'],
+  ['name-asc', '拼音 A → Z'], ['name-desc', '拼音 Z → A'],
+  ['created-desc', '创建时间（新 → 旧）'], ['created-asc', '创建时间（旧 → 新）'],
+  ['updated-desc', '最近更新'], ['count-desc', '题目数（多 → 少）'],
+)
+
+const sortedBankGroups = computed(() => sortByMode(groups.value, bankGroupSort.value, {
+  countOf: g => banks.value.filter(b => b.groupId === g.id).length,
+}))
+
 const groupSections = computed(() => {
   const kwLower = bankFilterKw.value.trim().toLowerCase()
   const matchBank = (b: Bank) => {
     if (kwLower && !b.name.toLowerCase().includes(kwLower) && !(b.descr || '').toLowerCase().includes(kwLower)) return false
     return true
   }
-  const list: Array<{ key: number | string; title: string; color: string; group: BankGroup | null; banks: Bank[]; allCount: number }> = groups.value.slice().sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0)).map(g => ({
+  const list: Array<{ key: number | string; title: string; color: string; group: BankGroup | null; banks: Bank[]; allCount: number }> = sortedBankGroups.value.map(g => ({
     key: g.id as number,
     title: g.name,
     color: g.color || '#224d48',
     group: g,
-    banks: banks.value.filter(b => b.groupId === g.id && matchBank(b)),
+    banks: sortByMode(banks.value.filter(b => b.groupId === g.id && matchBank(b)), bankItemSort.value),
     allCount: banks.value.filter(b => b.groupId === g.id).length,
   })).filter(s => s.banks.length || !kwLower)
-  const ungrouped = banks.value.filter(b => !b.groupId || !groups.value.some(g => g.id === b.groupId)).filter(matchBank)
+  const ungrouped = sortByMode(banks.value.filter(b => !b.groupId || !groups.value.some(g => g.id === b.groupId)).filter(matchBank), bankItemSort.value)
   list.push({ key: 'ungrouped', title: '未分类', color: '#7c8b88', group: null, banks: ungrouped, allCount: ungrouped.length })
   return list
 })
 
+// ================= 左侧分组与题库结构持久化（拖拽交互统一在 ResourceGroupSider 内处理） =================
+async function commitStructure(groupsPayload: any[], banksPayload: any[]) {
+  // 乐观更新：松手立即按新位置渲染，接口失败再回滚
+  const prevGroups = groups.value.map((g: any) => ({ ...g }))
+  const prevBanks = banks.value.map((b: any) => ({ ...b }))
+  if (groupsPayload.length) {
+    const soMap = new Map(groupsPayload.map((x: any) => [Number(x.id), Number(x.sortOrder)]))
+    groups.value = groups.value.map((g: any) => soMap.has(Number(g.id)) ? { ...g, sortOrder: soMap.get(Number(g.id)) } : g)
+  }
+  if (banksPayload.length) {
+    const bMap = new Map(banksPayload.map((x: any) => [Number(x.id), x]))
+    banks.value = banks.value.map((b: any) => {
+      const u: any = bMap.get(Number(b.id))
+      return u ? { ...b, groupId: u.groupId ?? null, sortOrder: Number(u.sortOrder ?? b.sortOrder) } : b
+    })
+  }
+  try {
+    await bankApi.reorderStructure({ groups: groupsPayload, banks: banksPayload })
+    await Promise.all([loadBanks(), appStore.loadBanks().catch(() => {})])
+  } catch (e: any) {
+    groups.value = prevGroups
+    banks.value = prevBanks
+    message.error(e?.message || '排序保存失败')
+    await loadBanks()
+  }
+}
+
+async function onSiderCommitStructure(groupsPayload: any[], itemsPayload: any[]) {
+  await commitStructure(groupsPayload, itemsPayload)
+}
+
 const totalPages = computed(() => Math.max(1, Math.ceil(questions.value.length / pageSize.value)))
 const pagedQuestions = computed(() => questions.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
 
+const bankIdParam = useSpaceParam('bankId', '')
 onMounted(async () => {
   await Promise.all([loadBanks(), loadTags()])
-  const qBankId = Number(route.query.bankId || 0)
+  const qBankId = Number(bankIdParam.value || 0)
   if (qBankId) selectedBankId.value = qBankId
   else if (!selectedBankId.value && banks.value.length) {
     const wrong = banks.value.find(b => b.kind === 'WRONG')
     selectedBankId.value = (wrong || banks.value[0]).id
   }
   if (selectedBankId.value) await loadQuestions()
+  // 从「科目与题型」查看绑定题目跳入时：优先选中「非错题库」中匹配题最多的题库（错题库只是错题集合，不代表全量归属）
+  if ((route.query.subject || route.query.qType) && banks.value.length) {
+    const sub = subject.value || ''
+    const nonWrong = banks.value.filter(b => b.kind !== 'WRONG')
+    let target: any = null
+    if (sub) {
+      const scored = nonWrong
+        .map(b => ({ b, n: Number((b as any).subjectCounts?.[sub] || 0) }))
+        .filter(x => x.n > 0)
+        .sort((a, b) => b.n - a.n)
+      target = scored[0]?.b || null
+      if (!target) {
+        // 非错题库暂无该科题时，再退到含该科的其它题库
+        const w = banks.value.find((b: any) => Number(b.subjectCounts?.[sub] || 0) > 0)
+        target = w || null
+      }
+    } else {
+      const params = { qType: qType.value || undefined }
+      for (const b of nonWrong.slice(0, 16)) {
+        try {
+          const list = await bankApi.questions(b.id, params)
+          if (Array.isArray(list) && list.length) { target = b; break }
+        } catch {}
+      }
+    }
+    if (target) {
+      selectedBankId.value = target.id
+      page.value = 1
+      await loadQuestions()
+    }
+  }
   viewList.value = await viewApi.list().catch(() => [])
+})
+
+watch(bankIdParam, async v => {
+  const id = Number(v || 0)
+  if (id && id !== selectedBankId.value && banks.value.some(b => Number(b.id) === id)) {
+    selectedBankId.value = id
+    await loadQuestions()
+  }
 })
 
 watch(refreshTick, () => {
@@ -124,32 +248,61 @@ async function loadTags() {
     tagCategories.value = res.categories || []
   } catch {}
 }
+const showTagManager = ref(false)
+async function onTagManagerChanged() {
+  await loadTags()
+  await loadQuestions()
+}
 
 async function selectBank(b: Bank) {
   selectedBankId.value = b.id
   checkedIds.value = []
   page.value = 1
+  if (intersectBankIds.value.includes(b.id)) intersectBankIds.value = intersectBankIds.value.filter(x => x !== b.id)
   router.replace({ path: '/bank-admin', query: { bankId: b.id } })
   await loadQuestions()
 }
 
+function onIntersectChange() {
+  page.value = 1
+  checkedIds.value = []
+  loadQuestions()
+}
+
+function onSubjectChange() {
+  page.value = 1
+  checkedIds.value = []
+  loadQuestions()
+}
+
+
 async function loadQuestions() {
-  if (!selectedBankId.value) { questions.value = []; return }
+  const seq = ++questionLoadSeq
+  const bankId = selectedBankId.value
+  if (!bankId) { questions.value = []; return }
   listLoading.value = true
   try {
-    const q = await bankApi.questions(selectedBankId.value, { keyword: kw.value || undefined, qType: qType.value || undefined })
+    const q = await bankApi.questions(bankId, {
+      keyword: kw.value || undefined,
+      subject: subject.value || undefined,
+      qType: qType.value || undefined,
+      intersectBankIds: intersectBankIds.value.length ? intersectBankIds.value.join(',') : undefined,
+    })
+    if (seq !== questionLoadSeq || selectedBankId.value !== bankId) return
     let list = q || []
     if (tagId.value) list = list.filter(x => x.tags?.some(t => t.id === tagId.value))
     if (onlyStarred.value) list = list.filter(x => x.myMeta?.starred)
     if (onlyInPool.value) list = list.filter(x => x.myMeta?.inPool)
     questions.value = list
+    const maxPage = Math.max(1, Math.ceil(list.length / pageSize.value))
+    if (page.value > maxPage) page.value = maxPage
   } finally {
-    listLoading.value = false
+    if (seq === questionLoadSeq) listLoading.value = false
   }
 }
 
 const tagOptions = computed(() => allTags.value.map(t => ({ label: `${t.name}`, value: t.id })))
-const groupOptions = computed(() => [{ label: '未分组', value: null }, ...groups.value.map(g => ({ label: g.name, value: g.id }))])
+const groupOptions = computed(() => [{ label: '未分组', value: null }, ...sortedBankGroups.value.map(g => ({ label: g.name, value: g.id }))])
 
 function toggleSelectAllPage(checked: boolean) {
   const ids = pagedQuestions.value.map(q => q.id)
@@ -169,7 +322,7 @@ function openNewBank(groupId: number | null = null) {
 }
 
 function openEditBank(b: Bank) {
-  bankForm.value = { id: b.id, name: b.name, kind: (b.kind === 'WRONG' ? 'CUSTOM' : b.kind) as any, groupId: b.groupId, color: b.color || '#224d48', descr: b.descr || '' }
+  bankForm.value = { id: b.id, name: b.name, kind: b.kind === 'WRONG' ? 'WRONG' : 'CUSTOM', groupId: b.groupId, color: b.color || '#224d48', descr: b.descr || '' }
   showBankModal.value = true
 }
 
@@ -202,7 +355,7 @@ async function saveBank() {
 }
 
 function deleteBank(b: Bank) {
-  if (b.kind === 'WRONG') { message.warning('错题库是你个人的错题总库，不可删除'); return }
+  if (b.kind === 'WRONG') { message.warning('错题库不可删除'); return }
   dangerConfirm('BANK_DELETE', { ids: [b.id] }, {
     title: `删除题库「${b.name}」？`,
     onDone: async () => {
@@ -272,7 +425,7 @@ async function onPickQuestions(ids: number[], sourceBankId?: number) {
   if (pickerMode.value === 'copy') {
     await undoApi.executeDirect('BANK_ITEM_ADD', { bankId: selectedBankId.value, questionIds: ids })
     await appStore.refreshUndo()
-    message.success(`已把 ${ids.length} 道题加入当前题库（原题库仍保留，可在底部撤回）`)
+    message.success(`已把 ${ids.length} 道题加入当前题库（原题库仍保留，可在右上角点击「撤回」图标还原）`)
     await loadBanks()
     await loadQuestions()
   } else if (sourceBankId) {
@@ -297,38 +450,14 @@ function deleteQuestions(qIds: number[]) {
   })
 }
 
-// 移至其它题库（单题与批量共用同一弹窗和 BANK_MOVE 撤回通道）
+// 移至其它题库（单题与批量、详情抽屉共用 MoveQuestionToBankModal）
 const showMoveModal = ref(false)
-const moveTargetBankId = ref<number | null>(null)
 const moveQuestionIds = ref<number[]>([])
-const moveBankOptions = computed(() => banks.value
-  .filter(b => b.id !== selectedBankId.value && b.kind !== 'WRONG' && canEditBank(b))
-  .map(b => ({ label: `${b.name}（${b.scopeType === 'SYSTEM' ? '公共题库' : '我的题库'}）`, value: b.id })))
 
 function openMoveToBank(qIds: number[]) {
   if (!selectedBankId.value || !canEditBank(currentBank.value)) return
   moveQuestionIds.value = qIds.slice()
-  moveTargetBankId.value = null
   showMoveModal.value = true
-}
-
-function submitMoveToBank() {
-  if (!moveTargetBankId.value) { message.warning('请选择目标题库'); return }
-  if (!selectedBankId.value || !moveQuestionIds.value.length) return
-  const targetId = moveTargetBankId.value
-  const targetName = banks.value.find(b => b.id === targetId)?.name || '目标题库'
-  const sourceName = currentBank.value?.name || '当前题库'
-  const count = moveQuestionIds.value.length
-  showMoveModal.value = false
-  dangerConfirm('BANK_MOVE', { targetBankId: targetId, sourceBankId: selectedBankId.value, questionIds: moveQuestionIds.value }, {
-    title: `把 ${count} 道题从「${sourceName}」移至「${targetName}」？`,
-    onDone: () => { checkedIds.value = [] },
-  })
-}
-
-async function toggleStarOne(q: QuestionItem) {
-  await questionApi.meta(q.id, { starred: !q.myMeta?.starred })
-  await loadQuestions()
 }
 
 function openMountToView(qIds?: number[]) {
@@ -359,7 +488,7 @@ const viewOptions = computed(() => buildViewGroupOptions(
     <div class="page-head">
       <div>
         <h1 class="page-title">题库管理工作台</h1>
-        <div class="page-subtitle">题目是独立对象 · 题库只是收纳容器 · 默认错题库 + 我的私有题库（自建 / 试卷同名库），自由组卷与挂载</div>
+        <div class="page-subtitle">题目是独立对象 · 题库只是普通收纳容器（试卷同名库也是普通题库）· 支持拖拽调整分类与题库顺序、自由组卷与挂载</div>
       </div>
       <NSpace>
         <NButton @click="openNewGroup">
@@ -372,66 +501,26 @@ const viewOptions = computed(() => buildViewGroupOptions(
     </div>
 
     <div class="bank-layout">
-      <!-- 左侧：严格两级「自定义分类 → 题库」收纳栏 -->
-      <aside class="bank-sidebar paper-card">
-        <div class="side-toolbar">
-          <NInput v-model:value="bankFilterKw" size="small" placeholder="搜索分类或题库名…" clearable>
-            <template #prefix><AppIcon name="Search" :size="13" /></template>
-          </NInput>
-        </div>
-
-        <NSpin :show="banksLoading" class="side-spin">
-          <div class="side-scroll">
-            <div v-for="sec in groupSections" :key="sec.key" class="group-block">
-              <div class="group-head" :class="{ 'is-plain': !sec.group }" @click="sec.group ? toggleGroupCollapsed(sec.group) : (collapsedMap.ungrouped = !collapsedMap.ungrouped)">
-                <AppIcon :name="(sec.group ? (collapsedMap[sec.key] ?? !!sec.group.collapsed) : collapsedMap.ungrouped) ? 'ChevronRight' : 'ChevronDown'" :size="14" />
-                <span class="group-dot" :style="{ background: sec.color }" />
-                <span class="group-title">{{ sec.title }}</span>
-                <span class="group-cnt" :title="`该分类下 ${sec.allCount} 个题库`">{{ sec.allCount }}</span>
-                <NDropdown
-                  v-if="sec.group && canEditGroup(sec.group)" trigger="click"
-                  :options="[
-                    { label: '重命名 / 换颜色', key: 'edit' },
-                    { label: '解散此分类（题库移入未分类，可回撤）', key: 'del' },
-                  ]"
-                  @select="(k: string) => k === 'edit' ? openEditGroup(sec.group!) : deleteGroup(sec.group!)"
-                >
-                  <button class="icon-mini group-more" title="分类操作" @click.stop><AppIcon name="MoreHorizontal" :size="13" /></button>
-                </NDropdown>
-              </div>
-
-              <template v-if="!(sec.group ? (collapsedMap[sec.key] ?? !!sec.group.collapsed) : collapsedMap.ungrouped)">
-                <div
-                  v-for="b in sec.banks"
-                  :key="b.id"
-                  class="bank-item"
-                  :class="{ active: selectedBankId === b.id }"
-                  @click="selectBank(b)"
-                >
-                  <div class="bank-item-main">
-                    <div class="bank-item-name">{{ b.name }}</div>
-                  </div>
-                  <span class="bank-q-cnt">{{ b.questionCount ?? 0 }} 题</span>
-                  <NDropdown
-                    v-if="canEditBank(b)"
-                    trigger="click"
-                    :options="[
-                      { label: '重命名 / 移到其它分类', key: 'edit' },
-                      ...(b.kind !== 'WRONG' ? [{ label: '删除题库（危险·可回撤）', key: 'del' }] : []),
-                    ]"
-                    @select="(k: string) => k === 'edit' ? openEditBank(b) : deleteBank(b)"
-                  >
-                    <NButton size="tiny" quaternary circle class="bank-op" title="题库操作" @click.stop>
-                      <template #icon><AppIcon name="MoreHorizontal" :size="13" /></template>
-                    </NButton>
-                  </NDropdown>
-                </div>
-                <div v-if="!sec.banks.length" class="muted-sm" style="padding:4px 32px">分类下还没有题库</div>
-              </template>
-            </div>
-          </div>
-        </NSpin>
-      </aside>
+      <!-- 左侧：与收藏/笔记统一的两级「自定义分类 → 题库」收纳组件 -->
+      <ResourceGroupSider
+        :groups="groups"
+        :items="displayedBanks"
+        :selected-id="selectedBankId"
+        item-label="题库"
+        storage-key="banks"
+        :item-count-text="(b: any) => `${b.questionCount ?? 0} 题`"
+        :can-edit-item-fn="canEditBank"
+        :can-edit-group-fn="canEditGroup"
+        group-delete-label="解散此分类（题库移入未分类，可回撤）"
+        item-edit-label="重命名 / 移到其它分类"
+        item-delete-label="删除题库（危险·可回撤）"
+        @select="selectBank"
+        @edit-group="openEditGroup"
+        @delete-group="deleteGroup"
+        @edit-item="openEditBank"
+        @delete-item="deleteBank"
+        @commit-structure="onSiderCommitStructure"
+      />
 
       <!-- 右侧：题库成员与题目管理 -->
       <section class="bank-main">
@@ -440,8 +529,8 @@ const viewOptions = computed(() => buildViewGroupOptions(
             <div>
               <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
                 <h2 class="bank-current-name">{{ currentBank.name }}</h2>
-                  <NTag size="small" :bordered="false" :type="currentBank.kind === 'WRONG' ? 'error' : currentBank.kind === 'PAPER' ? 'info' : 'success'">
-                  {{ currentBank.kind === 'WRONG' ? '我的错题库' : currentBank.kind === 'PAPER' ? (currentBank.scopeType === 'USER' ? '私有试卷题库' : '公共试卷题库') : (currentBank.scopeType === 'USER' ? '我的自建库' : '公共自建库') }}
+                  <NTag size="small" :bordered="false" :type="currentBank.kind === 'WRONG' ? 'error' : currentBank.scopeType === 'USER' ? 'success' : 'info'">
+                  {{ currentBank.kind === 'WRONG' ? '错题库（不可删除）' : (currentBank.scopeType === 'USER' ? '我的私有题库' : '公共共享题库') }}
                 </NTag>
                 <span class="muted">共 {{ questions.length }} 道题</span>
               </div>
@@ -475,17 +564,58 @@ const viewOptions = computed(() => buildViewGroupOptions(
           </div>
         </div>
 
+        <NAlert
+          v-if="(subject || qType) && !filterTipDismissed"
+          type="info"
+          size="small"
+          closable
+          :bordered="false"
+          style="margin-bottom:10px"
+          @close="filterTipDismissed = true"
+        >
+          正在按{{ subject ? `科目「${subjectLabel(subject)}」` : '' }}{{ qType ? `题型「${qTypeLabel(qType)}」` : '' }}筛选。当前显示题库「<b>{{ currentBank?.name }}</b>」内匹配的 <b>{{ questions.length }}</b> 道题；左侧已只列出含该科目的题库（共 {{ matchingBankCount }} 个），点击左侧其它题库可切换查看其下的匹配题。
+        </NAlert>
+
         <!-- 筛选工具栏 -->
         <div class="paper-card filter-card">
           <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center">
             <NInput v-model:value="kw" size="small" placeholder="搜题干 / qid / 章节" clearable style="width:230px" @keyup.enter="loadQuestions" @clear="loadQuestions">
               <template #prefix><AppIcon name="Search" :size="13" /></template>
             </NInput>
-            <NSelect v-model:value="qType" size="small" clearable placeholder="全部题型" style="width:130px" :options="[{label:'选择题',value:'choice'},{label:'填空题',value:'fill'},{label:'主观题',value:'essay'}]" @update:value="loadQuestions" />
+            <NSelect v-model:value="subject" size="small" clearable placeholder="全部科目" style="width:130px" :options="subjectOptions" @update:value="onSubjectChange" />
+
+            <NSelect v-model:value="qType" size="small" clearable placeholder="全部题型" style="width:130px" :options="QTYPE_OPTIONS" @update:value="loadQuestions" />
             <NSelect v-model:value="tagId" size="small" clearable filterable placeholder="按标签筛选" style="width:160px" :options="tagOptions" @update:value="loadQuestions" />
+            <NButton size="small" secondary @click="showTagManager = true">
+              <template #icon><AppIcon name="Tag" :size="13" /></template>标签管理
+            </NButton>
+            <NButton size="small" secondary @click="router.push('/subject-type-admin')">
+              <template #icon><AppIcon name="Settings" :size="13" /></template>我的科目
+            </NButton>
             <NCheckbox v-model:checked="onlyStarred" size="small" @update:checked="loadQuestions">仅星标</NCheckbox>
             <NCheckbox v-model:checked="onlyInPool" size="small" @update:checked="loadQuestions">仅错题池</NCheckbox>
             <NButton size="small" secondary type="primary" @click="loadQuestions">刷新列表</NButton>
+          </div>
+          <div style="display:flex; gap:10px; align-items:center; margin-top:8px; flex-wrap:wrap">
+            <span class="muted-sm" style="white-space:nowrap; font-size:12px">与多题库取交集</span>
+            <NSelect
+              :value="intersectBankIds"
+              size="small"
+              multiple
+              filterable
+              clearable
+              placeholder="选择其它题库（可多选，取当前题库与所选题库的共同题目）"
+              style="min-width:260px; flex:1; max-width:680px"
+              :options="intersectOptions"
+              @update:value="(v: number[]) => { intersectBankIds = v || []; onIntersectChange() }"
+            />
+            <NTag v-if="intersectBankIds.length" size="small" type="info" closable @close="() => { intersectBankIds = []; onIntersectChange() }">
+              交集筛选中：当前库 ∩ {{ intersectBankIds.length }} 个题库
+            </NTag>
+
+            <NTag v-if="subject" size="small" :type="subjectTagType(subject)" closable @close="subject = null; onSubjectChange()">
+              科目：{{ subjectLabel(subject) }}（左侧仅显示含此科的题库）
+            </NTag>
           </div>
 
           <div v-if="checkedIds.length" class="batch-bar">
@@ -511,13 +641,15 @@ const viewOptions = computed(() => buildViewGroupOptions(
               <div class="q-body" @dblclick="openDetail(q)">
                 <div class="q-meta-row">
                   <NTag size="tiny" type="info" :bordered="false">{{ q.qid }}</NTag>
-                  <NTag size="tiny" :bordered="false">{{ q.qType === 'choice' ? '选择题' : q.qType === 'fill' ? '填空题' : '主观题' }}</NTag>
+                  <NTag v-if="q.subjectCode" size="tiny" :bordered="false" :type="subjectTagType(q.subjectCode)">{{ subjectLabel(q.subjectCode) }}</NTag>
+                  <NTag size="tiny" :bordered="false">{{ qTypeLabel(q.qType) }}</NTag>
                   <span class="muted-sm">{{ q.maxScore }} 分</span>
                   <span v-if="q.chapterName" class="muted-sm">· {{ q.chapterName }}</span>
                   <span v-if="q.myMeta?.inPool" class="pool-dot" title="在错题池中">在错题池</span>
                   <span v-if="q.myMeta?.starred" class="star-mark" title="已加星">★</span>
                   <!-- 标签只显示标签名，同类标签同色 -->
                   <span v-for="t in (q.tags || [])" :key="t.id" class="tag-chip" :style="{ background: (t.color || '#224d48') + '1c', color: t.color || 'var(--brand)' }">{{ t.name }}</span>
+
                   <NTag v-if="q.drillStatus && q.drillStatus !== 'UNSEEN'" size="tiny" :bordered="false" :type="q.drillStatus === 'OK' ? 'success' : q.drillStatus === 'WRONG' ? 'error' : 'warning'">
                     {{ q.drillStatus === 'OK' ? '复现对' : q.drillStatus === 'WRONG' ? '复现错' : '跳过' }}
                   </NTag>
@@ -527,14 +659,14 @@ const viewOptions = computed(() => buildViewGroupOptions(
               <div class="q-ops">
                 <NButton size="tiny" secondary type="primary" @click="openDetail(q)">详情</NButton>
                 <NButton v-if="canWriteSystem || (q.scopeType === 'USER' && q.uid === auth.user?.uid)" size="tiny" @click="openEditQuestion(q)">编辑</NButton>
-                <NButton size="tiny" quaternary :type="q.myMeta?.starred ? 'warning' : 'default'" @click="toggleStarOne(q)" title="加星/取消星标">★</NButton>
+                <FavoriteButton :question-id="Number(q.id)" :starred="!!q.myMeta?.starred" variant="tiny" @changed="() => loadQuestions()" />
                 <NButton v-if="selectedBankId && canEditBank(currentBank)" size="tiny" quaternary type="info" title="移至其它题库：从当前库移出并加入所选目标库（可撤回）" @click="openMoveToBank([q.id])">移至题库</NButton>
                 <NButton v-if="selectedBankId && canEditBank(currentBank)" size="tiny" quaternary type="warning" @click="removeFromBank([q.id])">移出库</NButton>
                 <NButton v-if="canWriteSystem" size="tiny" quaternary type="error" @click="deleteQuestions([q.id])">删除</NButton>
               </div>
             </div>
           </div>
-          <NEmpty v-else-if="!listLoading" description="当前题库暂无匹配题目，可点击上方「新建题目到此库」或「跨库选题加入」" style="padding:40px 0" />
+          <AppEmpty v-else-if="!listLoading" :description="subject ? `当前题库在「${subjectLabel(subject)}」科目下暂无匹配题目，可切换或清空科目筛选` : '当前题库暂无匹配题目，可点击上方「新建题目到此库」或「跨库选题加入」'" style="padding:40px 0" />
         </NSpin>
 
         <div style="display:flex; justify-content:flex-end; margin-top:16px">
@@ -549,33 +681,8 @@ const viewOptions = computed(() => buildViewGroupOptions(
     <!-- 全字段详情 -->
     <QuestionDetailDrawer v-model:show="showDetail" :question-id="detailId" @changed="loadBanks(); loadQuestions()" />
 
-    <!-- 移至其它题库（选择目标库） -->
-    <NModal v-model:show="showMoveModal" preset="card" title="移至其它题库" style="width: min(480px, 92vw)" :bordered="false">
-      <div style="display:flex; flex-direction:column; gap:12px">
-        <div style="font-size:13px; color:var(--ink-secondary)">
-          将把选中的 <strong>{{ moveQuestionIds.length }}</strong> 道题从「{{ currentBank?.name }}」移出，并加入目标题库末尾。
-        </div>
-        <NSelect
-          v-model:value="moveTargetBankId"
-          :options="moveBankOptions"
-          filterable
-          clearable
-          placeholder="选择目标题库（可输入名称搜索）…"
-        />
-        <NAlert v-if="!moveBankOptions.length" type="info" :bordered="false" title="暂无其它可移入的题库">
-          错题总库由错题状态自动维护，不作为手动移动目标；公共题库也只有管理员可写入。你可以先点右上角「新建题库」建一个自己的题库。
-        </NAlert>
-        <NAlert v-else type="info" :bordered="false">
-          题目本体、个人作答记录与星标不受影响，只调整两个题库的成员归属；完成后可在底部撤回条一键撤销。
-        </NAlert>
-      </div>
-      <template #footer>
-        <NSpace justify="end">
-          <NButton @click="showMoveModal = false">取消</NButton>
-          <NButton type="primary" :disabled="!moveTargetBankId" @click="submitMoveToBank">确认移至</NButton>
-        </NSpace>
-      </template>
-    </NModal>
+    <!-- 移至其它题库（公共组件，与题目详情抽屉同一套交互与撤回通道） -->
+    <MoveQuestionToBankModal v-model:show="showMoveModal" :question-ids="moveQuestionIds" :default-source-bank-id="selectedBankId" lock-source @saved="checkedIds = []; loadBanks(); loadQuestions()" />
 
     <!-- 跨题库选题 -->
     <CrossBankPickerModal v-model:show="showPicker" :title="pickerMode === 'copy' ? '跨题库任选题目加入本库（共享题目对象）' : '跨题库选择题移动到本库'" :exclude-bank-id="selectedBankId" :single-source-bank="pickerMode === 'move'" @pick="onPickQuestions" />
@@ -642,6 +749,10 @@ const viewOptions = computed(() => buildViewGroupOptions(
         </NSpace>
       </template>
     </NModal>
+
+    <NModal v-model:show="showTagManager" preset="card" title="标签管理" style="width:min(920px,94vw)" :bordered="false">
+      <TagManagePanel @changed="onTagManagerChanged" />
+    </NModal>
   </div>
 </template>
 
@@ -653,6 +764,9 @@ const viewOptions = computed(() => buildViewGroupOptions(
 .side-spin :deep(.n-spin-content) { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .side-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 8px; }
 .side-toolbar { padding: 12px 12px 8px; border-bottom: 1px solid var(--border-soft); }
+.side-sort-rows { margin-top: 8px; display: flex; flex-direction: column; gap: 5px; }
+.side-sort-flex { width: 100%; display: flex; }
+.side-sort-flex :deep(.n-select) { flex: 1; width: auto !important; }
 .group-more { opacity: 0; transition: opacity .15s; margin-left: 2px; }
 .group-head:hover .group-more { opacity: 1; }
 .group-head.is-plain .group-title { color: var(--ink-muted); font-weight: 500; }
@@ -676,9 +790,15 @@ const viewOptions = computed(() => buildViewGroupOptions(
 .bank-item { display: flex; align-items: center; gap: 8px; padding: 8px 8px; margin: 2px 0; border-radius: 8px; cursor: pointer; border: 1px solid transparent; }
 .bank-item:hover { background: var(--paper-bg-soft); }
 .bank-item.active { background: var(--brand-soft); border-color: var(--brand-border); }
+.side-grip { display:inline-flex; align-items:center; color:var(--ink-muted); opacity:.45; cursor:grab; flex-shrink:0; padding:2px 0; border-radius:4px; }
+.side-grip:hover { opacity:1; color:var(--brand); }
+.bank-item:hover .side-grip, .group-head:hover .side-grip { opacity:.9; }
+.bank-item.bank-drop-over { box-shadow: 0 -2px 0 var(--brand); }
+.group-block.side-drop-over > .group-head { outline: 1.5px dashed var(--brand); background: var(--brand-soft); }
 .bank-color-bar { width: 3px; height: 28px; border-radius: 3px; flex-shrink: 0; }
 .bank-item-main { flex: 1; min-width: 0; }
-.bank-item-name { font-size: 13px; color: var(--ink-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.bank-item-name { font-size: 13px; color: var(--ink-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; display: flex; align-items: center; gap: 4px; }
+.bank-lock-ic { flex-shrink: 0; color: var(--ink-muted); }
 .bank-item-meta { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
 .kind-mini { font-size: 10px; padding: 0 4px; border-radius: 3px; }
 .kind-mini.wrong { background: var(--accent-soft); color: var(--accent); }
@@ -706,3 +826,4 @@ const viewOptions = computed(() => buildViewGroupOptions(
 
 @media (max-width: 920px) { .bank-layout { grid-template-columns: 1fr; } .bank-sidebar { position: sticky; height: 280px; max-height: 280px; } }
 </style>
+

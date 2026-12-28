@@ -5,8 +5,7 @@ import com.kaoyan.studio.modules.audit.AuditService;
 import com.kaoyan.studio.modules.bank.entity.Question;
 import com.kaoyan.studio.modules.bank.entity.Tag;
 import com.kaoyan.studio.modules.bank.entity.TagCategory;
-import com.kaoyan.studio.modules.bank.mapper.TagCategoryMapper;
-import com.kaoyan.studio.modules.bank.mapper.TagMapper;
+
 import org.springframework.web.bind.annotation.*;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -18,17 +17,16 @@ import java.util.*;
 public class QuestionController {
     private final com.kaoyan.studio.modules.undo.UndoService undoService;
     private final QuestionService questionService;
-    private final TagMapper tagMapper;
-    private final TagCategoryMapper tagCategoryMapper;
+    private final TagService tagService;
     private final AuditService auditService;
 
-    public QuestionController(QuestionService questionService, TagMapper tagMapper,
-                              TagCategoryMapper tagCategoryMapper, AuditService auditService, com.kaoyan.studio.modules.undo.UndoService undoService) {
+    public QuestionController(QuestionService questionService, TagService tagService,
+                              com.kaoyan.studio.modules.undo.UndoService undoService,
+                              AuditService auditService) {
         this.questionService = questionService;
-        this.tagMapper = tagMapper;
-        this.tagCategoryMapper = tagCategoryMapper;
+        this.tagService = tagService;
+        this.undoService = undoService;
         this.auditService = auditService;
-            this.undoService = undoService;
     }
 
     @PreAuthorize("hasAnyAuthority('content:read','study:self')")
@@ -38,8 +36,9 @@ public class QuestionController {
                                                       @RequestParam(required = false) String qType,
                                                       @RequestParam(required = false) Long tagId,
                                                       @RequestParam(required = false) Boolean starred,
-                                                      @RequestParam(required = false) Boolean inPool) {
-        return ApiResult.ok(questionService.search(bankId, keyword, qType, tagId, starred, inPool));
+                                                      @RequestParam(required = false) Boolean inPool,
+                                                      @RequestParam(required = false) String scope) {
+        return ApiResult.ok(questionService.search(bankId, keyword, qType, tagId, starred, inPool, scope));
     }
 
     @PreAuthorize("hasAnyAuthority('content:read','study:self')")
@@ -66,10 +65,7 @@ public class QuestionController {
         Question q = new Question();
         q.setId(id);
         fill(q, body);
-        // 未传的字段保留旧值
-        if (!body.containsKey("stemMd") || q.getStemMd() == null) {
-            throw new com.kaoyan.studio.common.BizException("题干 stemMd 不能为空");
-        }
+        // 未传的字段保留旧值（题干缺失时由 QuestionService 回退旧值并校验非空）
         List<Long> tagIds = body.get("tagIds") != null ? BankController.UndoListHelper.longs(body.get("tagIds")) : null;
         List<Long> bankIds = body.get("bankIds") != null ? BankController.UndoListHelper.longs(body.get("bankIds")) : null;
         Question saved = questionService.saveQuestion(q, tagIds, bankIds);
@@ -85,6 +81,10 @@ public class QuestionController {
         q.setSubNo(strOrNull(b.get("subNo")));
         q.setChapterName(strOrNull(b.get("chapterName")));
         q.setBookName(strOrNull(b.get("bookName")));
+        if (b.containsKey("subjectCode")) {
+            q.setSubjectCode(strOrNull(b.get("subjectCode")));
+            q.setSubjectCodeProvided(true);
+        }
         if (b.get("maxScore") != null) q.setMaxScore(new java.math.BigDecimal(String.valueOf(b.get("maxScore"))));
         q.setStemMd(strOrNull(b.get("stemMd")));
         if (b.get("opts") instanceof List<?> list) q.setOpts(new ArrayList<>(list));
@@ -104,9 +104,8 @@ public class QuestionController {
 
     @PreAuthorize("hasAuthority('study:self')")
     @PostMapping("/api/questions/{id}/meta")
-    public ApiResult<Void> setMeta(@PathVariable Long id, @RequestBody Map<String, Object> body) {
-        questionService.setMeta(id, body);
-        return ApiResult.ok();
+    public ApiResult<Map<String, Object>> setMeta(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        return ApiResult.ok(questionService.setMeta(id, body));
     }
 
     @PreAuthorize("hasAuthority('study:self')")
@@ -116,59 +115,45 @@ public class QuestionController {
         return ApiResult.ok();
     }
 
-    @PreAuthorize("hasAnyAuthority('content:read','study:self')")
+    @PreAuthorize("isAuthenticated()")
     @GetMapping("/api/tags")
     public ApiResult<Map<String, Object>> tags() {
-        return ApiResult.ok(Map.of(
-                "categories", tagCategoryMapper.selectList(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<TagCategory>().orderByAsc(TagCategory::getSortOrder)),
-                "tags", tagMapper.selectList(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<Tag>().orderByAsc(Tag::getSortOrder, Tag::getId))
-        ));
+        return ApiResult.ok(tagService.catalog());
     }
 
-    @PreAuthorize("hasAuthority('content:write')")
+    @PreAuthorize("isAuthenticated()")
     @PostMapping("/api/tag-categories")
-    public ApiResult<TagCategory> saveCategory(@RequestBody TagCategory body) {
-        if (body.getName() == null || body.getName().isBlank()) throw new com.kaoyan.studio.common.BizException("分类名不能为空");
-        if (body.getColor() == null) body.setColor("#1f5c5a");
-        tagCategoryMapper.insertOrUpdate(body);
-        return ApiResult.ok(body);
+    public ApiResult<Map<String, Object>> saveCategory(@RequestBody TagCategory body) {
+        return ApiResult.ok(tagService.saveCategory(body));
     }
 
-    @PreAuthorize("hasAuthority('content:write')")
+    @PreAuthorize("isAuthenticated()")
     @DeleteMapping("/api/tag-categories/{id}")
     public ApiResult<Map<String, Object>> deleteCategory(@PathVariable Long id) {
-        return ApiResult.ok(undoService.executeDirect("OPS_DELETE", Map.of("kind", "tag-category", "id", id)));
+        undoService.executeDirect("OPS_DELETE", Map.of("kind", "tag-category", "id", id));
+        return ApiResult.ok(Map.of("deleted", true));
     }
 
-    @PreAuthorize("hasAuthority('content:write')")
+    @PreAuthorize("isAuthenticated()")
     @PostMapping("/api/tags")
-    public ApiResult<Tag> saveTag(@RequestBody Tag body) {
-        if (body.getName() == null || body.getName().isBlank()) throw new com.kaoyan.studio.common.BizException("标签名不能为空");
-        if (body.getCategoryId() == null) {
-            TagCategory first = tagCategoryMapper.selectList(null).stream().findFirst().orElse(null);
-            if (first == null) {
-                first = new TagCategory();
-                first.setName("默认标签");
-                first.setColor("#1f5c5a");
-                tagCategoryMapper.insert(first);
-            }
-            body.setCategoryId(first.getId());
-        }
-        tagMapper.insertOrUpdate(body);
-        return ApiResult.ok(body);
+    public ApiResult<Map<String, Object>> saveTag(@RequestBody Tag body) {
+        return ApiResult.ok(tagService.saveTag(body));
     }
 
-    @PreAuthorize("hasAuthority('content:write')")
+    @PreAuthorize("isAuthenticated()")
     @DeleteMapping("/api/tags/{id}")
     public ApiResult<Map<String, Object>> deleteTag(@PathVariable Long id) {
-        return ApiResult.ok(undoService.executeDirect("OPS_DELETE", Map.of("kind", "tag", "id", id)));
+        undoService.executeDirect("OPS_DELETE", Map.of("kind", "tag", "id", id));
+        return ApiResult.ok(Map.of("deleted", true));
     }
 
-    // 标签写入的是全局 studio_question_tag，属于公共 L2 组织信息，收紧为内容管理员；个人分类覆盖走 /meta 的 chapterOverride
-    @PreAuthorize("hasAuthority('content:write')")
+    // 我的标签按 uid 隔离：写本人对可读题目的标签映射，不修改他人的标签或原题公共属性
+    @PreAuthorize("isAuthenticated()")
     @PutMapping("/api/questions/{id}/tags")
     public ApiResult<Void> setQuestionTags(@PathVariable Long id, @RequestBody Map<String, Object> body) {
         questionService.replaceTags(id, BankController.UndoListHelper.longs(body.get("tagIds")));
         return ApiResult.ok();
     }
+
 }
+

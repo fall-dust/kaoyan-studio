@@ -16,38 +16,44 @@ import java.util.regex.Pattern;
 public class SnapshotStore {
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
+    private final Map<String, Set<String>> liveColumnsCache = new java.util.concurrent.ConcurrentHashMap<>();
 
     private static final Pattern SAFE_NAME = Pattern.compile("^[a-zA-Z0-9_]+$");
 
     /** 支持快照的表 -> 主键列列表（顺序固定：父表在前、子表在后） */
     public static final Map<String, List<String>> PK_MAP = new LinkedHashMap<>();
     static {
-        PK_MAP.put("studio_paper", List.of("id"));
         PK_MAP.put("studio_bank_group", List.of("id"));
+        PK_MAP.put("studio_view_group", List.of("id"));
         PK_MAP.put("studio_bank", List.of("id"));
         PK_MAP.put("studio_question", List.of("id"));
         PK_MAP.put("studio_bank_item", List.of("id"));
         PK_MAP.put("studio_view_def", List.of("id"));
-        PK_MAP.put("studio_view_bank", List.of("view_id", "bank_id"));
-        PK_MAP.put("studio_view_question", List.of("view_id", "question_id"));
+        PK_MAP.put("studio_view_source", List.of("view_id", "bank_id"));
+        PK_MAP.put("studio_view_item", List.of("view_id", "question_id"));
+        PK_MAP.put("z_archive_studio_view_bank", List.of("view_id", "bank_id"));
+        PK_MAP.put("z_archive_studio_view_question", List.of("view_id", "question_id"));
+        PK_MAP.put("studio_study_session", List.of("id"));
+        PK_MAP.put("studio_study_session_item", List.of("id"));
+        PK_MAP.put("studio_drill_progress", List.of("uid", "view_id"));
         PK_MAP.put("studio_tag_category", List.of("id"));
         PK_MAP.put("studio_tag", List.of("id"));
-        PK_MAP.put("studio_question_tag", List.of("question_id", "tag_id"));
+        PK_MAP.put("studio_question_tag", List.of("uid", "question_id", "tag_id"));
         PK_MAP.put("studio_question_user_meta", List.of("uid", "question_id"));
-        PK_MAP.put("studio_ai_answer_version", List.of("id"));
+        PK_MAP.put("studio_wrong_pool_item", List.of("uid", "question_id"));
         PK_MAP.put("studio_answer_record", List.of("uid", "question_id"));
         PK_MAP.put("studio_practice_attempt", List.of("id"));
         PK_MAP.put("studio_drill_state", List.of("uid", "question_id"));
-        PK_MAP.put("studio_paper_score", List.of("uid", "paper_id"));
+        PK_MAP.put("studio_drill_round", List.of("id"));
+        PK_MAP.put("studio_drill_round_item", List.of("id"));
         PK_MAP.put("studio_menu_node", List.of("id"));
-        PK_MAP.put("studio_card_module", List.of("id"));
-        PK_MAP.put("studio_card_module_field", List.of("id"));
-        PK_MAP.put("studio_data_module", List.of("id"));
-        PK_MAP.put("studio_data_module_field", List.of("id"));
-        PK_MAP.put("studio_data_module_record", List.of("id"));
         PK_MAP.put("studio_kb_doc", List.of("id"));
         PK_MAP.put("studio_daily_line", List.of("id"));
         PK_MAP.put("studio_sys_file", List.of("id"));
+        PK_MAP.put("studio_fav_folder", List.of("id"));
+        PK_MAP.put("studio_fav_item", List.of("id"));
+        PK_MAP.put("studio_note", List.of("id"));
+        PK_MAP.put("studio_note_question", List.of("id"));
     }
 
     public record Changes(Map<String, List<Map<String, Object>>> deleted,
@@ -193,6 +199,8 @@ public class SnapshotStore {
 
     private void insertRow(String table, Map<String, Object> row) {
         checkTable(table);
+        row = filterLiveColumns(table, row);
+        if (row.isEmpty()) return;
         StringBuilder cols = new StringBuilder();
         StringBuilder marks = new StringBuilder();
         List<Object> args = new ArrayList<>();
@@ -210,17 +218,29 @@ public class SnapshotStore {
     private void restoreUpdate(String table, Map<String, Object> row) {
         checkTable(table);
         List<String> pk = PK_MAP.get(table);
+        Map<String, Object> filtered = filterLiveColumns(table, row);
         List<String> sets = new ArrayList<>();
         List<Object> args = new ArrayList<>();
-        for (Map.Entry<String, Object> e : row.entrySet()) {
+        for (Map.Entry<String, Object> e : filtered.entrySet()) {
             if (pk.contains(e.getKey())) continue;
             if (!SAFE_NAME.matcher(e.getKey()).matches()) continue;
             sets.add("`" + e.getKey() + "` = ?");
             args.add(normalizeArg(e.getValue()));
         }
-        for (String c : pk) args.add(row.get(c));
+        for (String c : pk) args.add(filtered.get(c) != null ? filtered.get(c) : row.get(c));
         if (sets.isEmpty()) return;
         String where = pk.stream().map(c -> "`" + c + "` = ?").reduce((a, b) -> a + " AND " + b).orElse("");
         jdbc.update("UPDATE " + table + " SET " + String.join(", ", sets) + " WHERE " + where, args.toArray());
+    }
+
+    /** 跨迁移恢复旧快照时跳过已被后续版本删除的列（如 V45 移除的笔记 is_public/public_at），避免撤回 SQL 报未知列 */
+    private Map<String, Object> filterLiveColumns(String table, Map<String, Object> row) {
+        Set<String> cols = liveColumnsCache.computeIfAbsent(table, t ->
+                new HashSet<>(jdbc.queryForList("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?", String.class, t)));
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> e : row.entrySet()) {
+            if (cols.contains(e.getKey())) out.put(e.getKey(), e.getValue());
+        }
+        return out;
     }
 }

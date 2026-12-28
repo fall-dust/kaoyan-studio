@@ -30,7 +30,7 @@ export function useDanger() {
     dangerState.payload = payload
     dangerState.title = opts?.title || '危险操作确认'
     dangerState.content = ''
-    dangerState.confirmText = '确认执行（可在底部撤回）'
+    dangerState.confirmText = '确认执行（可在右上角撤回）'
     dangerState.onDone = opts?.onDone || null
     dangerState.preview = null
     dangerState.show = true

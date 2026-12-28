@@ -18,14 +18,16 @@ import java.util.Map;
 @RestController
 public class StudyController {
     private final StudyService studyService;
+    private final DrillRoundService drillRoundService;
     private final JdbcTemplate jdbc;
     private final String reportDir;
     private final String reportEngDir;
 
-    public StudyController(StudyService studyService, JdbcTemplate jdbc,
+    public StudyController(StudyService studyService, DrillRoundService drillRoundService, JdbcTemplate jdbc,
                            @org.springframework.beans.factory.annotation.Value("${kaoyan.report-dir}") String reportDir,
                            @org.springframework.beans.factory.annotation.Value("${kaoyan.report-eng-dir}") String reportEngDir) {
         this.studyService = studyService;
+        this.drillRoundService = drillRoundService;
         this.jdbc = jdbc;
         this.reportDir = reportDir;
         this.reportEngDir = reportEngDir;
@@ -46,43 +48,22 @@ public class StudyController {
 
     @PostMapping("/api/drill/submit")
     public ApiResult<Map<String, Object>> drillSubmit(@RequestBody Map<String, Object> body) {
-        return ApiResult.ok(studyService.submitDrill(body));
+        return ApiResult.ok(drillRoundService.submitLegacy(body, false));
     }
 
     @PostMapping("/api/drill/skip")
     public ApiResult<Map<String, Object>> drillSkip(@RequestBody Map<String, Object> body) {
-        Map<String, Object> copy = new java.util.HashMap<>(body);
-        copy.put("skip", true);
-        return ApiResult.ok(studyService.submitDrill(copy));
+        return ApiResult.ok(drillRoundService.submitLegacy(body, true));
     }
 
     @PostMapping("/api/drill/reset-state")
-    public ApiResult<Void> resetState(@RequestBody Map<String, Object> body) {
-        studyService.resetDrillState(Long.parseLong(String.valueOf(body.get("questionId"))), (String) body.get("viewKey"));
-        return ApiResult.ok();
-    }
-
-    @PostMapping("/api/drill/reset-view")
-    public ApiResult<Void> resetView(@RequestBody Map<String, Object> body) {
-        studyService.resetViewDrill(Long.parseLong(String.valueOf(body.get("viewId"))), String.valueOf(body.getOrDefault("scope", "all")));
-        return ApiResult.ok();
-    }
-
-    @PostMapping("/api/drill/progress")
-    public ApiResult<Void> saveProgress(@RequestBody Map<String, Object> body) {
-        studyService.saveProgress(Long.parseLong(String.valueOf(body.get("viewId"))), body);
-        return ApiResult.ok();
-    }
-
-    @GetMapping("/api/drill/progress/{viewId}")
-    public ApiResult<List<Map<String, Object>>> progress(@PathVariable Long viewId) {
-        return ApiResult.ok(studyService.progressOf(viewId));
+    public ApiResult<Map<String, Object>> resetState(@RequestBody Map<String, Object> body) {
+        return ApiResult.ok(drillRoundService.resetLatestProjection(Long.parseLong(String.valueOf(body.get("questionId")))));
     }
 
     @GetMapping("/api/drill/attempts")
     public ApiResult<List<Map<String, Object>>> attempts(@RequestParam Long questionId) {
-        return ApiResult.ok(jdbc.queryForList("SELECT id, verdict, score, content_md, images_json, ai_review_json, created_at FROM studio_practice_attempt WHERE uid=? AND question_id=? ORDER BY id DESC LIMIT 30",
-                com.kaoyan.studio.common.CurrentUser.uid(), questionId));
+        return ApiResult.ok(drillRoundService.attemptsOf(questionId));
     }
 
     @PostMapping("/api/study/time")
@@ -90,6 +71,12 @@ public class StudyController {
         long qid = body.get("questionId") != null ? Long.parseLong(String.valueOf(body.get("questionId"))) : 0;
         studyService.logTime(qid, Integer.parseInt(String.valueOf(body.getOrDefault("seconds", 0))));
         return ApiResult.ok();
+    }
+
+    @PostMapping("/api/study/import-report-records")
+    @org.springframework.security.access.prepost.PreAuthorize("hasAuthority('content:write') or hasAuthority('system:admin')")
+    public ApiResult<Map<String, Object>> importReportRecords(@RequestBody Map<String, Object> body) {
+        return ApiResult.ok(studyService.importReportRecords(body));
     }
 
     @PostMapping("/api/reports/generate")
@@ -107,8 +94,9 @@ public class StudyController {
     public ResponseEntity<Resource> download(@PathVariable Long id) throws Exception {
         Map<String, Object> r = studyService.reportFile(id);
         String rel = String.valueOf(r.get("rel_path"));
-        File file = new File(rel.startsWith("考研英语") ? new File(reportDir) : new File(reportDir), rel);
-        if (rel.startsWith("考研英语") && !file.exists()) file = new File(reportEngDir, rel.replace("考研英语/", ""));
+        File file = new File(reportDir, rel);
+        if (!file.getCanonicalPath().startsWith(new File(reportDir).getCanonicalPath())) return ResponseEntity.status(403).build();
+        if (!file.exists() && rel.startsWith("考研英语")) file = new File(reportEngDir, rel.replace("考研英语/", ""));
         if (!file.exists()) return ResponseEntity.notFound().build();
         String encoded = URLEncoder.encode(file.getName(), StandardCharsets.UTF_8).replace("+", "%20");
         return ResponseEntity.ok()

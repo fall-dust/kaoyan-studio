@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 class ChatService {
     private final JdbcTemplate jdbc;
     private final AiEngine engine;
+    private final AiService aiService;
     private final PromptService promptService;
     private final ViewService viewService;
     private final Map<Long, AtomicBoolean> cancelFlags = new ConcurrentHashMap<>();
@@ -33,9 +34,10 @@ class ChatService {
         activeStreamSessions.remove(sessionId);
     }
 
-    public ChatService(JdbcTemplate jdbc, AiEngine engine, PromptService promptService, ViewService viewService) {
+    public ChatService(JdbcTemplate jdbc, AiEngine engine, AiService aiService, PromptService promptService, ViewService viewService) {
         this.jdbc = jdbc;
         this.engine = engine;
+        this.aiService = aiService;
         this.promptService = promptService;
         this.viewService = viewService;
     }
@@ -119,7 +121,9 @@ class ChatService {
             String system = buildSystemPrompt(sessionId) + "\n\n以下是最近的对话记录：\n" + convo + "\n请直接回复用户最新的一条消息（用 Markdown）。";
             String replyPrompt = promptService.getActiveContent("chat") + "\n\n" + system;
 
-            engine.streamChat(replyPrompt, "请基于以上对话与系统上下文回答用户最新提问。", 8192, token -> {
+            // 流式开始时即锁定当前登录人本人的私有激活配置（绝不回退公共或他人密钥）
+            AiEngine.ProviderConfig cfg = aiService.activeProvider();
+            engine.streamChat(cfg, replyPrompt, "请基于以上对话与系统上下文回答用户最新提问。", 8192, token -> {
                 if (flag.get()) throw new BizException("__CHAT_CANCELLED__");
                 full.append(token);
                 try {

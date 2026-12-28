@@ -11,7 +11,7 @@ public class QuestionUserMeta {
     private String uid;
     private Long questionId;
     private Boolean starred;
-    private String personalNote;
+    private LocalDateTime starredAt;
     private String chapterOverride;
     private Boolean inPool;
     private Boolean poolManualOut;

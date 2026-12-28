@@ -7,6 +7,7 @@ import com.kaoyan.studio.common.BizException;
 import com.kaoyan.studio.common.CurrentUser;
 import com.kaoyan.studio.modules.bank.entity.*;
 import com.kaoyan.studio.modules.bank.mapper.*;
+import com.kaoyan.studio.modules.study.ChoiceAnswer;
 import com.kaoyan.studio.security.OwnershipGuard;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -20,28 +21,34 @@ import java.util.stream.Collectors;
 @Service
 public class QuestionService {
     private final QuestionMapper questionMapper;
-    private final TagMapper tagMapper;
-    private final TagCategoryMapper tagCategoryMapper;
-    private final QuestionTagMapper questionTagMapper;
-    private final QuestionUserMetaMapper metaMapper;
+
+private final QuestionUserMetaMapper metaMapper;
     private final BankService bankService;
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final OwnershipGuard guard;
+    private final com.kaoyan.studio.modules.undo.UndoService undoService;
+    private final PoolService poolService;
+    private final com.kaoyan.studio.modules.study.AnswerHistoryService answerHistoryService;
+    private final SubjectDictService subjectDictService;
+    private final TagService tagService;
 
-    public QuestionService(QuestionMapper questionMapper, TagMapper tagMapper, TagCategoryMapper tagCategoryMapper,
-                           QuestionTagMapper questionTagMapper, QuestionUserMetaMapper metaMapper,
+    public QuestionService(QuestionMapper questionMapper, QuestionUserMetaMapper metaMapper,
                            BankService bankService, JdbcTemplate jdbc, ObjectMapper objectMapper,
-                           OwnershipGuard guard) {
+                           OwnershipGuard guard, com.kaoyan.studio.modules.undo.UndoService undoService,
+                           PoolService poolService, com.kaoyan.studio.modules.study.AnswerHistoryService answerHistoryService,
+                           SubjectDictService subjectDictService, TagService tagService) {
         this.questionMapper = questionMapper;
-        this.tagMapper = tagMapper;
-        this.tagCategoryMapper = tagCategoryMapper;
-        this.questionTagMapper = questionTagMapper;
         this.metaMapper = metaMapper;
         this.bankService = bankService;
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.guard = guard;
+        this.undoService = undoService;
+        this.poolService = poolService;
+        this.answerHistoryService = answerHistoryService;
+        this.subjectDictService = subjectDictService;
+        this.tagService = tagService;
     }
 
     /** 列表/卡片统一富化：tags、用户meta、首刷结果、复现四态、题库归属（不含来源试卷列） */
@@ -52,10 +59,13 @@ public class QuestionService {
         String in = "(" + String.join(",", Collections.nCopies(ids.size(), "?")) + ")";
 
         Map<Long, List<Map<String, Object>>> tagMap = new HashMap<>();
+        List<Object> tagArgs = new ArrayList<>();
+        tagArgs.add(uid == null ? "" : uid);
+        tagArgs.addAll(ids);
         for (Map<String, Object> row : jdbc.queryForList(
                 "SELECT qt.question_id AS qid, t.id AS id, t.name AS name, t.category_id AS categoryId, c.name AS categoryName, c.color AS color " +
-                        "FROM studio_question_tag qt JOIN studio_tag t ON t.id=qt.tag_id JOIN studio_tag_category c ON c.id=t.category_id " +
-                        "WHERE qt.question_id IN " + in + " ORDER BY c.sort_order, t.id", ids.toArray())) {
+                        "FROM studio_question_tag qt JOIN studio_tag t ON t.id=qt.tag_id AND t.uid=qt.uid JOIN studio_tag_category c ON c.id=t.category_id " +
+                        "WHERE qt.uid=? AND qt.question_id IN " + in + " ORDER BY c.sort_order, t.id", tagArgs.toArray())) {
             Map<String, Object> tag = new LinkedHashMap<>();
             tag.put("id", row.get("id"));
             tag.put("name", row.get("name"));
@@ -68,6 +78,7 @@ public class QuestionService {
         Map<Long, Map<String, Object>> metaMap = new HashMap<>();
         Map<Long, Map<String, Object>> firstMap = new HashMap<>();
         Map<Long, Map<String, Object>> drillMap = new HashMap<>();
+        Map<Long, Integer> noteCountMap = new HashMap<>();
         if (uid != null && !uid.isBlank()) {
             List<Object> args = new ArrayList<>();
             args.add(uid);
@@ -75,6 +86,12 @@ public class QuestionService {
             String argsIn = " WHERE question_id IN " + in;
             for (Map<String, Object> m : jdbc.queryForList("SELECT * FROM studio_question_user_meta WHERE uid = ? AND question_id IN " + in, args.toArray())) {
                 metaMap.put(((Number) m.get("question_id")).longValue(), m);
+            }
+            // 个人笔记数（笔记统一存储于 studio_note ↔ studio_note_question，与题目绑定）
+            for (Map<String, Object> nc : jdbc.queryForList(
+                    "SELECT nq.question_id AS qid, COUNT(*) AS cnt FROM studio_note n JOIN studio_note_question nq ON nq.note_id=n.id WHERE n.uid=? AND nq.question_id IN " + in + " GROUP BY nq.question_id",
+                    args.toArray())) {
+                noteCountMap.put(((Number) nc.get("qid")).longValue(), ((Number) nc.get("cnt")).intValue());
             }
             List<Object> fargs = new ArrayList<>(args);
             for (Map<String, Object> f : jdbc.queryForList("SELECT * FROM studio_answer_record WHERE uid = ? AND question_id IN " + in, fargs.toArray())) {
@@ -99,16 +116,43 @@ public class QuestionService {
             bankMap.computeIfAbsent(((Number) b.get("qid")).longValue(), k -> new ArrayList<>()).add(ref);
         }
 
+        // AI 精讲角标：本人 USER 生效版或 SYSTEM 公共生效版任一存在即为有精讲（与 TutorService.overview 的 effective 判定口径一致）
+        Set<Long> aiQids = new HashSet<>();
+        List<Object> aiArgs = new ArrayList<>();
+        aiArgs.add(uid != null ? uid : "__anon__");
+        aiArgs.addAll(ids);
+        for (Long qid : jdbc.queryForList(
+                "SELECT DISTINCT question_id FROM studio_tutor_doc WHERE is_active=1 AND ((scope='SYSTEM' AND uid='') OR (scope='USER' AND uid=?)) AND question_id IN " + in,
+                Long.class, aiArgs.toArray())) {
+            if (qid != null) aiQids.add(qid);
+        }
+
+        Map<Long, Map<String, Object>> pMap = uid != null ? poolService.poolInfoMap(uid, ids) : Map.of();
+
         List<Map<String, Object>> out = new ArrayList<>();
         for (Question q : questions) {
-            out.add(toView(q, tagMap.getOrDefault(q.getId(), List.of()), metaMap.get(q.getId()),
-                    firstMap.get(q.getId()), drillMap.get(q.getId()), bankMap.getOrDefault(q.getId(), List.of()), withAnswer));
+            Map<String, Object> row = toView(q, tagMap.getOrDefault(q.getId(), List.of()), metaMap.get(q.getId()),
+                    firstMap.get(q.getId()), drillMap.get(q.getId()), bankMap.getOrDefault(q.getId(), List.of()), withAnswer,
+                    noteCountMap.getOrDefault(q.getId(), 0));
+            row.put("hasAi", aiQids.contains(q.getId()));
+            Map<String, Object> mm = (Map<String, Object>) row.get("myMeta");
+            if (mm != null) {
+                Map<String, Object> pi = pMap.get(q.getId());
+                boolean inPool = pi != null && Boolean.TRUE.equals(pi.get("inPool"));
+                boolean manualOut = pi != null && Boolean.TRUE.equals(pi.get("manualOut"));
+                mm.put("inPool", inPool);
+                mm.put("poolManualOut", manualOut);
+                mm.put("manualOut", manualOut);
+            }
+
+            out.add(row);
         }
         return out;
     }
 
     private Map<String, Object> toView(Question q, List<Map<String, Object>> tags, Map<String, Object> meta,
-                                      Map<String, Object> first, Map<String, Object> drill, List<Map<String, Object>> banks, boolean withAnswer) {
+                                      Map<String, Object> first, Map<String, Object> drill, List<Map<String, Object>> banks, boolean withAnswer,
+                                      int noteCount) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", q.getId());
         m.put("qid", q.getQid());
@@ -118,9 +162,13 @@ public class QuestionService {
         m.put("subNo", q.getSubNo());
         m.put("chapterName", q.getChapterName());
         m.put("bookName", q.getBookName());
+        m.put("subjectCode", q.getSubjectCode());
         m.put("maxScore", q.getMaxScore());
         m.put("stemMd", q.getStemMd());
         m.put("opts", q.getOpts());
+        if (ChoiceAnswer.isChoiceType(q.getQType()) && withAnswer) {
+            m.put("correctLetters", ChoiceAnswer.standardLetters(q.getAnswerMd(), q.getAnalysisMd()));
+        }
         m.put("answerMd", withAnswer ? q.getAnswerMd() : null);
         m.put("analysisMd", withAnswer ? q.getAnalysisMd() : null);
         m.put("figures", q.getFigures());
@@ -137,8 +185,10 @@ public class QuestionService {
         myMeta.put("starred", meta != null && Boolean.TRUE.equals(toBool(meta.get("starred"))));
         myMeta.put("inPool", meta != null && Boolean.TRUE.equals(toBool(meta.get("in_pool"))));
         myMeta.put("poolManualOut", meta != null && Boolean.TRUE.equals(toBool(meta.get("pool_manual_out"))));
-        myMeta.put("personalNote", meta != null ? meta.get("personal_note") : null);
         myMeta.put("chapterOverride", meta != null ? meta.get("chapter_override") : null);
+        myMeta.put("starredAt", meta != null ? meta.get("starred_at") : null);
+        myMeta.put("noteCount", noteCount);
+        myMeta.put("hasNote", noteCount > 0);
         m.put("myMeta", myMeta);
 
         Map<String, Object> firstOut = new LinkedHashMap<>();
@@ -177,41 +227,70 @@ public class QuestionService {
     }
 
     public List<Map<String, Object>> listByBank(long bankId, String keyword, String qType) {
-        List<Long> ids = bankService.resolveMemberIds(bankId, CurrentUser.uidOrNull());
-        return filter(listByIdsInOrder(ids, true), keyword, qType, null, null, null);
+        return listByBank(bankId, keyword, qType, null);
+    }
+
+    /** 题库题目列表，支持与多个其它题库取交集（逐库走 resolveMemberIds，已校验可读权限且兼容错题库动态成员）。 */
+    public List<Map<String, Object>> listByBank(long bankId, String keyword, String qType, List<Long> intersectBankIds) {
+        return listByBank(bankId, keyword, qType, intersectBankIds, null);
+    }
+
+    /** 题库题目列表：支持按题目自身 subject_code 科目筛选（题库容器本身不挂科目属性）。 */
+    public List<Map<String, Object>> listByBank(long bankId, String keyword, String qType, List<Long> intersectBankIds, String subject) {
+        List<Long> ids = new ArrayList<>(bankService.resolveMemberIds(bankId, CurrentUser.uidOrNull()));
+        if (intersectBankIds != null && !intersectBankIds.isEmpty()) {
+            Set<Long> keep = new HashSet<>(ids);
+            for (Long otherId : new LinkedHashSet<>(intersectBankIds)) {
+                if (otherId == null || otherId.longValue() == bankId) continue;
+                Set<Long> otherMembers = new HashSet<>(bankService.resolveMemberIds(otherId, CurrentUser.uidOrNull()));
+                keep.retainAll(otherMembers);
+            }
+            ids = ids.stream().filter(keep::contains).toList();
+        }
+        List<Map<String, Object>> base = listByIdsInOrder(ids, true);
+        String sub = subjectDictService.normalizeAndRequireScopeFilter(subject);
+        if (sub != null) {
+            base = base.stream().filter(r -> sub.equals(r.get("subjectCode"))).toList();
+        }
+        return filter(base, keyword, qType, null, null, null);
     }
 
     public List<Map<String, Object>> search(Long bankId, String keyword, String qType, Long tagId, Boolean starred, Boolean inPool) {
+        return search(bankId, keyword, qType, tagId, starred, inPool, null);
+    }
+
+    public List<Map<String, Object>> search(Long bankId, String keyword, String qType, Long tagId, Boolean starred, Boolean inPool, String scope) {
         List<Long> baseIds = null;
         if (bankId != null) baseIds = bankService.resolveMemberIds(bankId, CurrentUser.uidOrNull());
         LambdaQueryWrapper<Question> q = new LambdaQueryWrapper<>();
+        String subjectScope = subjectDictService.normalizeAndRequireScopeFilter(scope);
+        if (subjectScope != null) q.eq(Question::getSubjectCode, subjectScope);
         if (baseIds != null) {
             if (baseIds.isEmpty()) return List.of();
             q.in(Question::getId, baseIds);
         }
         if (!guard.canManageContent()) {
-            String uid = CurrentUser.uidOrNull();
-            String safeUid = (uid != null && uid.matches("[A-Za-z0-9_-]+")) ? uid : "__none__";
-            q.inSql(Question::getId, "(SELECT bi.question_id FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE b.scope_type='SYSTEM' OR (b.scope_type='USER' AND b.uid='" + safeUid + "') UNION ALL SELECT id FROM studio_question WHERE uid='" + safeUid + "')");
+            q.inSql(Question::getId, "SELECT id FROM studio_question WHERE " + guard.readableQuestionsSql("studio_question"));
         }
         q.orderByAsc(Question::getQid);
         return filter(enrich(questionMapper.selectList(q), true), keyword, qType, tagId, starred, inPool);
     }
 
-    private List<Map<String, Object>> filter(List<Map<String, Object>> rows, String keyword, String qType, Long tagId, Boolean starred, Boolean inPool) {
+    private List<Map<String, Object>> filter(List<Map<String, Object>> rows, String keyword, String qType, Long tagId,
+                                             Boolean starred, Boolean inPool) {
         String uid = CurrentUser.uidOrNull();
         Set<Long> tagQids = tagId != null
-                ? new HashSet<>(jdbc.queryForList("SELECT question_id FROM studio_question_tag WHERE tag_id=?", Long.class, tagId))
+                ? new HashSet<>(jdbc.queryForList("SELECT question_id FROM studio_question_tag WHERE tag_id=? AND uid=?", Long.class, tagId, uid == null ? "" : uid))
                 : null;
+        Set<Long> activePoolSet = Boolean.TRUE.equals(inPool) && uid != null
+                ? poolService.activeQuestionIdSet(uid) : null;
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> r : rows) {
             if (qType != null && !qType.isBlank() && !"all".equals(qType) && !qType.equals(r.get("qType"))) continue;
             if (tagQids != null && !tagQids.contains(r.get("id"))) continue;
             if (Boolean.TRUE.equals(starred) && !Boolean.TRUE.equals(((Map<?, ?>) r.get("myMeta")).get("starred"))) continue;
-            if (Boolean.TRUE.equals(inPool)) {
-                boolean eff = isInPoolEffective(r, uid);
-                if (!eff) continue;
-            }
+            if (activePoolSet != null && !activePoolSet.contains(r.get("id"))) continue;
+
             if (keyword != null && !keyword.isBlank()) {
                 String k = keyword.toLowerCase(Locale.ROOT);
                 String text = (String.valueOf(r.get("stemMd")) + " " + r.get("qid") + " " + r.get("chapterName")).toLowerCase(Locale.ROOT);
@@ -222,13 +301,17 @@ public class QuestionService {
         return out;
     }
 
-    private boolean isInPoolEffective(Map<String, Object> row, String uid) {
+    @SuppressWarnings("unchecked")
+
+private boolean isInPoolEffective(Map<String, Object> row, String uid) {
         if (uid == null) return false;
+        Long qid = row.get("id") instanceof Number n ? n.longValue() : Long.valueOf(String.valueOf(row.get("id")));
+        Map<String, Object> pinfo = poolService.poolInfo(uid, qid);
+        if (pinfo.get("poolStatus") != null) return Boolean.TRUE.equals(pinfo.get("inPool"));
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> bankRefs = (List<Map<String, Object>>) row.get("bankRefs");
-        for (Map<String, Object> br : bankRefs) if ("WRONG".equals(br.get("kind"))) return true;
-        List<Integer> cnt = jdbc.queryForList("SELECT COUNT(*) FROM studio_question_user_meta WHERE uid=? AND question_id=? AND in_pool=1 AND (pool_manual_out=0 OR pool_manual_out IS NULL)", Integer.class, uid, row.get("id"));
-        return cnt.get(0) > 0;
+        if (bankRefs != null) for (Map<String, Object> br : bankRefs) if ("WRONG".equals(br.get("kind"))) return true;
+        return false;
     }
 
     /** 题目全量详情：所有字段 + 标签 + 个人备注 + 首刷档案 + 复现状态 + AI 版本 + 所属题库 + 被挂载视图 */
@@ -243,19 +326,12 @@ public class QuestionService {
             m.put("answerRecord", recs.isEmpty() ? null : unwrapJsonColumns(recs.get(0), "points_json"));
             List<Map<String, Object>> drills = jdbc.queryForList("SELECT * FROM studio_drill_state WHERE uid=? AND question_id=?", uid, id);
             m.put("drillState", drills.isEmpty() ? null : drills.get(0));
-            List<Map<String, Object>> attempts = jdbc.queryForList("SELECT * FROM studio_practice_attempt WHERE uid=? AND question_id=? ORDER BY id DESC LIMIT 20", uid, id);
-            m.put("recentAttempts", attempts);
-        }
-        List<Map<String, Object>> aiVersions = jdbc.queryForList("SELECT id, version_code, label, model, is_active, created_by, created_at FROM studio_ai_answer_version WHERE question_id=? ORDER BY is_active DESC, id DESC", id);
-        m.put("aiVersions", aiVersions);
-        List<Map<String, Object>> activeVersion = jdbc.queryForList("SELECT id, version_code, label, model, blocks_json, created_at FROM studio_ai_answer_version WHERE question_id=? AND is_active=1 ORDER BY id DESC LIMIT 1", id);
-        if (!activeVersion.isEmpty()) {
-            Map<String, Object> av = new LinkedHashMap<>(activeVersion.get(0));
-            av.put("blocks", parseJson(String.valueOf(av.remove("blocks_json")), new TypeReference<List<Map<String, Object>>>() {}));
-            m.put("activeAiVersion", av);
+            m.put("recentAttempts", answerHistoryService.historyOf(uid, id, 50));
+
+            m.put("poolInfo", poolService.poolInfo(uid, id));
         }
         String viewerUid = CurrentUser.uidOrNull();
-        m.put("mountedViews", jdbc.queryForList("SELECT DISTINCT v.id, v.view_key AS viewKey, v.name, (CASE WHEN v.id IN (SELECT view_id FROM studio_view_question WHERE question_id=?) THEN 1 ELSE 0 END) AS directMount FROM studio_view_def v WHERE (v.scope_type='SYSTEM' OR (v.scope_type='USER' AND v.uid=?)) AND (v.id IN (SELECT view_id FROM studio_view_question WHERE question_id=?) OR v.id IN (SELECT vb.view_id FROM studio_view_bank vb JOIN studio_bank_item bi ON bi.bank_id=vb.bank_id WHERE bi.question_id=?)) ORDER BY v.id", id, viewerUid == null ? "" : viewerUid, id, id));
+        m.put("mountedViews", jdbc.queryForList("SELECT DISTINCT v.id, v.view_key AS viewKey, v.name FROM studio_view_def v JOIN studio_view_item vi ON vi.view_id=v.id WHERE vi.question_id=? AND (v.scope_type='SYSTEM' OR (v.scope_type='USER' AND v.uid=?)) ORDER BY v.id", id, viewerUid == null ? "" : viewerUid));
         m.put("allFields", true);
         return m;
     }
@@ -278,12 +354,45 @@ public class QuestionService {
 
     @Transactional
     public Question saveQuestion(Question body, List<Long> tagIds, List<Long> bankIds) {
+        boolean isInsert = body.getId() == null;
+        Question old = null;
+        if (!isInsert) {
+            guard.assertQuestionWritable(body.getId());
+            old = questionMapper.selectById(body.getId());
+            if (old == null) throw new BizException(404, "题目不存在");
+            if (body.getStemMd() == null) body.setStemMd(old.getStemMd());
+            if (body.getQType() == null || body.getQType().isBlank()) body.setQType(old.getQType());
+            if (body.getBookName() == null) body.setBookName(old.getBookName());
+        }
         if (body.getStemMd() == null || body.getStemMd().isBlank()) throw new BizException("题干不能为空");
         if (body.getQType() == null || body.getQType().isBlank()) body.setQType("choice");
+        if (isInsert || !body.getQType().equals(old.getQType())) {
+            body.setQType(subjectDictService.normalizeAndRequireRegisteredQtype(body.getQType()));
+        }
         if (body.getMaxScore() == null) body.setMaxScore("choice".equals(body.getQType()) || "fill".equals(body.getQType()) ? new BigDecimal("2") : new BigDecimal("10"));
         String uid = CurrentUser.uidOrNull();
         boolean sysWriter = guard.canManageContent();
-        boolean isInsert = body.getId() == null;
+
+// 科目代码：显式传值必须是「我的科目」；未传时按推断回落到我的已有科目（不会写入未登记代码）
+        if (isInsert) {
+            if (body.isSubjectCodeProvided() && body.getSubjectCode() != null && !body.getSubjectCode().isBlank()) {
+                body.setSubjectCode(subjectDictService.normalizeAndRequireRegistered(body.getSubjectCode()));
+            } else {
+                body.setSubjectCode(subjectDictService.resolveDefaultSubjectForInsert(uid, body.getBookName(), body.getQid(), body.getMeta()));
+            }
+        } else if (body.isSubjectCodeProvided()) {
+            body.setSubjectCode(body.getSubjectCode() == null || body.getSubjectCode().isBlank()
+                    ? subjectDictService.resolveDefaultSubjectForInsert(uid, body.getBookName(), body.getQid(), body.getMeta())
+                    : subjectDictService.normalizeAndRequireRegistered(body.getSubjectCode()));
+        } else {
+            body.setSubjectCode(old.getSubjectCode() != null
+                    ? SubjectCodes.normalizeForWrite(old.getSubjectCode())
+                    : subjectDictService.resolveDefaultSubjectForInsert(uid, body.getBookName(), body.getQid(), body.getMeta()));
+            if (old.getSubjectCode() == null && body.getSubjectCode() != null) {
+                body.setSubjectCode(subjectDictService.normalizeAndRequireRegistered(body.getSubjectCode()));
+            }
+        }
+        String resolvedSubjectCode = body.getSubjectCode();
 
         if (isInsert) {
             if (sysWriter) {
@@ -304,9 +413,6 @@ public class QuestionService {
             body.setCreatedBy(uid);
             questionMapper.insert(body);
         } else {
-            guard.assertQuestionWritable(body.getId());
-            Question old = questionMapper.selectById(body.getId());
-            if (old == null) throw new BizException(404, "题目不存在");
             if (body.getQid() == null || body.getQid().isBlank()) body.setQid(old.getQid());
             if (questionMapper.selectCount(new LambdaQueryWrapper<Question>().eq(Question::getQid, body.getQid()).ne(Question::getId, body.getId())) > 0) {
                 throw new BizException("题目编号 " + body.getQid() + " 与其他题目重复");
@@ -316,9 +422,11 @@ public class QuestionService {
             body.setQrev((old.getQrev() == null ? 1L : old.getQrev()) + 1);
             body.setCreatedBy(old.getCreatedBy());
             questionMapper.updateById(body);
+            // MyBatis updateById 忽略 null，显式用参数更新确保清空/覆盖 subject_code 生效
+            jdbc.update("UPDATE studio_question SET subject_code=? WHERE id=?", resolvedSubjectCode, body.getId());
         }
 
-        if (tagIds != null && (isInsert || sysWriter)) replaceTags(body.getId(), tagIds);
+        if (tagIds != null) tagService.replaceForQuestion(body.getId(), tagIds);
         if (bankIds != null) {
             for (Long bid : new HashSet<>(bankIds)) {
                 if (bid != null) bankService.addMembers(bid, List.of(body.getId()));
@@ -344,11 +452,11 @@ public class QuestionService {
 
     @Transactional
     public void replaceTags(Long questionId, List<Long> tagIds) {
-        questionTagMapper.delete(new LambdaQueryWrapper<QuestionTag>().eq(QuestionTag::getQuestionId, questionId));
-        if (tagIds != null) for (Long tid : new LinkedHashSet<>(tagIds)) questionTagMapper.link(questionId, tid);
+        tagService.replaceForQuestion(questionId, tagIds);
     }
 
-    public void setMeta(Long questionId, Map<String, Object> patch) {
+    @Transactional
+    public Map<String, Object> setMeta(Long questionId, Map<String, Object> patch) {
         String uid = CurrentUser.uidOrNull();
         if (uid == null) throw new BizException(401, "请先登录");
         guard.assertQuestionReadable(questionId);
@@ -356,10 +464,13 @@ public class QuestionService {
         QuestionUserMeta meta = new QuestionUserMeta();
         meta.setUid(uid);
         meta.setQuestionId(questionId);
+        LocalDateTime prevStarredAt = null;
         if (!exist.isEmpty()) {
             Map<String, Object> e = exist.get(0);
             meta.setStarred(toBool(e.get("starred")));
-            meta.setPersonalNote(e.get("personal_note") != null ? String.valueOf(e.get("personal_note")) : null);
+            Object sa = e.get("starred_at");
+            if (sa instanceof LocalDateTime ldt) prevStarredAt = ldt;
+            else if (sa != null) prevStarredAt = java.sql.Timestamp.valueOf(String.valueOf(sa)).toLocalDateTime();
             meta.setChapterOverride(e.get("chapter_override") != null ? String.valueOf(e.get("chapter_override")) : null);
             meta.setInPool(toBool(e.get("in_pool")));
             meta.setPoolManualOut(toBool(e.get("pool_manual_out")));
@@ -368,15 +479,74 @@ public class QuestionService {
             meta.setInPool(false);
             meta.setPoolManualOut(false);
         }
-        if (patch.containsKey("starred")) meta.setStarred(Boolean.parseBoolean(String.valueOf(patch.get("starred"))));
-        if (patch.containsKey("personalNote")) meta.setPersonalNote(patch.get("personalNote") == null ? null : String.valueOf(patch.get("personalNote")));
-        if (patch.containsKey("chapterOverride")) meta.setChapterOverride(patch.get("chapterOverride") == null ? null : String.valueOf(patch.get("chapterOverride")));
-        if (patch.containsKey("inPool")) {
-            meta.setInPool(Boolean.parseBoolean(String.valueOf(patch.get("inPool"))));
-            meta.setPoolManualOut(!meta.getInPool());
+
+        // 取消加星：走 FAV_UNSTAR 撤销批次，同时清理该题在所有收藏夹中的挂载（快照保存取消前的星标与归属）
+        boolean unstar = patch.containsKey("starred") && !Boolean.parseBoolean(String.valueOf(patch.get("starred")));
+        if (unstar && Boolean.TRUE.equals(meta.getStarred())) {
+            undoService.executeDirect("FAV_UNSTAR", Map.of("questionIds", List.of(questionId)));
+            meta.setStarred(false);
+            meta.setStarredAt(null);
+        }
+
+        if (patch.containsKey("starred") && Boolean.parseBoolean(String.valueOf(patch.get("starred")))) {
+            meta.setStarred(true);
+            meta.setStarredAt(prevStarredAt != null ? prevStarredAt : LocalDateTime.now());
+        } else if (unstar) {
+            meta.setStarred(false);
+            meta.setStarredAt(null);
+        } else {
+            meta.setStarredAt(prevStarredAt);
+        }
+        if (patch.containsKey("chapterOverride")) meta.setChapterOverride(cleanOptionalText(patch.get("chapterOverride")));
+        if (!patch.containsKey("inPool")) {
+            // 未改池状态时，始终以唯一事实表 pool_item 的最新状态写镜像，避免 star/chapter 保存覆盖池状态
+            Map<String, Object> curPool = poolService.poolInfo(uid, questionId);
+            boolean curIn = Boolean.TRUE.equals(curPool.get("inPool"));
+            meta.setInPool(curIn);
+            meta.setPoolManualOut(!curIn && "OUT".equals(curPool.get("poolStatus")));
         }
         meta.setUpdatedAt(LocalDateTime.now());
         metaMapper.upsert(meta);
+        if (patch.containsKey("inPool")) {
+            boolean wantIn = Boolean.parseBoolean(String.valueOf(patch.get("inPool")));
+            if (wantIn) poolService.manualIn(uid, List.of(questionId));
+            else poolService.manualOut(uid, List.of(questionId));
+            // 以唯一事实表回写镜像：未入池的题请求 inPool=false 时 manualOut 不会凭空产出行，镜像保持 0/0
+            Map<String, Object> curPool = poolService.poolInfo(uid, questionId);
+            boolean curIn = Boolean.TRUE.equals(curPool.get("inPool"));
+            meta.setInPool(curIn);
+            meta.setPoolManualOut(!curIn && "OUT".equals(curPool.get("poolStatus")));
+            meta.setUpdatedAt(LocalDateTime.now());
+            metaMapper.upsert(meta);
+        }
+
+        return getMyMeta(questionId, uid);
+    }
+
+    private String cleanOptionalText(Object o) {
+        if (o == null) return null;
+        String s = String.valueOf(o);
+        return s.trim().isEmpty() ? null : s;
+    }
+
+    public Map<String, Object> getMyMeta(long questionId, String uid) {
+        List<Map<String, Object>> rows = uid == null ? List.of()
+                : jdbc.queryForList("SELECT * FROM studio_question_user_meta WHERE uid=? AND question_id=?", uid, questionId);
+        Map<String, Object> m = new LinkedHashMap<>();
+        Map<String, Object> meta = rows.isEmpty() ? null : rows.get(0);
+        m.put("starred", meta != null && toBool(meta.get("starred")));
+        m.put("starredAt", meta != null ? meta.get("starred_at") : null);
+        m.put("inPool", meta != null && toBool(meta.get("in_pool")));
+        m.put("poolManualOut", meta != null && toBool(meta.get("pool_manual_out")));
+        m.put("chapterOverride", meta != null ? meta.get("chapter_override") : null);
+        Long noteCnt = uid == null ? 0L : jdbc.queryForObject(
+                "SELECT COUNT(*) FROM studio_note n JOIN studio_note_question nq ON nq.note_id=n.id WHERE n.uid=? AND nq.question_id=?",
+                Long.class, uid, questionId);
+        int nc = noteCnt == null ? 0 : noteCnt.intValue();
+        m.put("noteCount", nc);
+        m.put("hasNote", nc > 0);
+
+        return m;
     }
 
     /** 切换错题池成员：加入错题库 / 从错题库移出（非破坏性，不删 bank_item 之外的题目数据） */
@@ -384,11 +554,22 @@ public class QuestionService {
         String uid = CurrentUser.uidOrNull();
         if (uid == null) throw new BizException(401, "请先登录");
         guard.assertQuestionReadable(questionId);
-        switch (action) {
-            case "in" -> setMeta(questionId, Map.of("inPool", true));
-            case "out" -> setMeta(questionId, Map.of("inPool", false));
-            case "restore" -> jdbc.update("UPDATE studio_question_user_meta SET pool_manual_out=0, in_pool=1 WHERE uid=? AND question_id=?", uid, questionId);
+        String act = action == null ? "" : action;
+        switch (act) {
+            case "in", "restore" -> poolService.manualIn(uid, List.of(questionId));
+            case "out" -> poolService.manualOut(uid, List.of(questionId));
+            case "manual" -> {
+                if (poolService.isInPool(uid, questionId)) poolService.manualOut(uid, List.of(questionId));
+                else poolService.manualIn(uid, List.of(questionId));
+            }
             default -> throw new BizException("不支持的错题池动作：" + action);
         }
     }
+    private static String firstStr(Object... vals) {
+        for (Object v : vals) {
+            if (v != null && !String.valueOf(v).trim().isEmpty() && !"null".equalsIgnoreCase(String.valueOf(v))) return String.valueOf(v);
+        }
+        return "";
+    }
 }
+

@@ -57,12 +57,12 @@ async function doLogin() {
         <p class="muted" style="margin-bottom:20px">使用你的书斋账号进入个人学习空间</p>
         <NForm @submit.prevent="doLogin">
           <NFormItem label="用户名">
-            <NInput v-model:value="username" placeholder="输入用户名" autofocus size="large" @keyup.enter="doLogin">
+            <NInput v-model:value="username" :input-props="{ autocomplete: 'username' }" placeholder="输入用户名" autofocus size="large" @keyup.enter="doLogin">
               <template #prefix><AppIcon name="Users" :size="16" /></template>
             </NInput>
           </NFormItem>
           <NFormItem label="密码">
-            <NInput v-model:value="password" type="password" show-password-on="click" placeholder="输入密码" size="large" @keyup.enter="doLogin">
+            <NInput v-model:value="password" type="password" show-password-on="click" :input-props="{ autocomplete: 'current-password' }" placeholder="输入密码" size="large" @keyup.enter="doLogin">
               <template #prefix><AppIcon name="Lock" :size="16" /></template>
             </NInput>
           </NFormItem>

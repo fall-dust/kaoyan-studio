@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { NButton, NCard, NSpace, NColorPicker, NSwitch, NTag, NDivider } from 'naive-ui'
+import { NButton, NCard, NSpace, NColorPicker, NTag, NDivider } from 'naive-ui'
 import { PRESETS, useThemeStore } from '@/stores/theme'
 
 const theme = useThemeStore()
@@ -16,12 +16,11 @@ function resetCustomBg() {
     <div class="page-head">
       <div>
         <h1 class="page-title">主题中心</h1>
-        <div class="page-subtitle">多皮肤预设 · 自定义墨青主色与印章朱砂 · 明暗自适应（图标、组件与编辑器同步跟随）</div>
+        <div class="page-subtitle">选择下方亮色或暗色主题卡片即可切换明暗（前 4 套为亮色主题，墨夜灯窗为暗色主题），全局组件与编辑器统一跟随</div>
       </div>
-      <NSpace align="center">
-        <span class="muted" style="font-size:13px">暗夜模式</span>
-        <NSwitch :value="theme.dark" @update:value="() => theme.toggleDark()" />
-      </NSpace>
+      <NTag size="small" :type="theme.dark ? 'info' : 'default'" :bordered="false">
+        当前：{{ theme.dark ? '暗色主题' : '亮色主题' }} · {{ theme.preset.name }}
+      </NTag>
     </div>
 
     <div class="preset-grid">
@@ -67,7 +66,7 @@ function resetCustomBg() {
       </div>
       <NDivider />
       <NSpace justify="space-between">
-        <span class="muted-sm">所有主题配置即时保存在浏览器本地并作用于全局 CSS 变量与 Naive UI themeOverrides，原卷 SVG 图统一配白底衬卡保证夜间可读。</span>
+        <span class="muted-sm">所有主题配置即时保存在浏览器本地并作用于全局 CSS 变量与 Naive UI themeOverrides，明暗由所选主题统一控制，原卷 SVG 图统一配白底衬卡保证夜间可读。</span>
         <NButton size="small" @click="resetCustomBg">还原当前皮肤底色</NButton>
       </NSpace>
     </NCard>

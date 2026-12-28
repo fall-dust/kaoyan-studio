@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NModal, NSelect, NInput, NButton, NSpace, NTag, NCheckbox, NSpin, NEmpty, NRadioGroup, NRadio, useMessage } from 'naive-ui'
+import { NModal, NSelect, NInput, NButton, NSpace, NTag, NCheckbox, NSpin, NRadioGroup, NRadio, useMessage } from 'naive-ui'
+import AppEmpty from '@/components/AppEmpty.vue'
 import { bankApi, questionApi } from '@/api'
 import type { Bank, QuestionItem } from '@/types'
 import MarkdownView from './MarkdownView.vue'
@@ -126,7 +127,7 @@ function confirmPick() {
             <MarkdownView :text="q.stemMd" compact />
           </div>
         </div>
-        <NEmpty v-if="!paged.length && !loading" description="没有符合条件的题目" style="padding:24px 0" />
+        <AppEmpty v-if="!paged.length && !loading" description="没有符合条件的题目" style="padding:24px 0" />
       </div>
     </NSpin>
 

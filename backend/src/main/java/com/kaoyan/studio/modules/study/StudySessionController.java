@@ -1,0 +1,65 @@
+package com.kaoyan.studio.modules.study;
+
+import com.kaoyan.studio.common.ApiResult;
+import com.kaoyan.studio.modules.bank.BankController.UndoListHelper;
+import org.springframework.web.bind.annotation.*;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
+
+@RestController
+public class StudySessionController {
+    private final StudySessionService sessionService;
+
+    public StudySessionController(StudySessionService sessionService) {
+        this.sessionService = sessionService;
+    }
+
+    @GetMapping("/api/views/{viewId}/study-sessions")
+    public ApiResult<Map<String, Object>> listByView(@PathVariable Long viewId) {
+        return ApiResult.ok(sessionService.listByView(viewId));
+    }
+
+    @PostMapping("/api/study-sessions")
+    public ApiResult<Map<String, Object>> start(@RequestBody Map<String, Object> body) {
+        return ApiResult.ok(sessionService.start(body));
+    }
+
+    @GetMapping("/api/study-sessions/{id}")
+    public ApiResult<Map<String, Object>> detail(@PathVariable long id) {
+        return ApiResult.ok(sessionService.detail(id));
+    }
+
+    @PutMapping("/api/study-sessions/{id}/answers")
+    public ApiResult<Map<String, Object>> saveAnswers(@PathVariable long id, @RequestBody Map<String, Object> body) {
+        List<Map<String, Object>> list = body.get("answers") instanceof List<?> l ? (List<Map<String, Object>>) l : List.of();
+        return ApiResult.ok(sessionService.saveAnswers(id, list));
+    }
+
+    @PostMapping("/api/study-sessions/{id}/grade")
+    public ApiResult<Map<String, Object>> grade(@PathVariable long id, @RequestBody Map<String, Object> body) {
+        return ApiResult.ok(sessionService.grade(id, body));
+    }
+
+    @PostMapping("/api/study-sessions/{id}/seal")
+    public ApiResult<Map<String, Object>> seal(@PathVariable long id) {
+        return ApiResult.ok(sessionService.seal(id));
+    }
+
+    @PostMapping("/api/study-sessions/{id}/reopen")
+    public ApiResult<Map<String, Object>> reopen(@PathVariable long id) {
+        return ApiResult.ok(sessionService.reopen(id));
+    }
+
+    @PostMapping("/api/study-sessions/{id}/export-pdf")
+    public ApiResult<Map<String, Object>> exportPdf(@PathVariable long id) {
+        return ApiResult.ok(Map.of("url", sessionService.exportPdf(id)));
+    }
+
+    @DeleteMapping("/api/study-sessions/{id}")
+    public ApiResult<Void> delete(@PathVariable long id, @RequestParam(defaultValue = "false") boolean force) {
+        sessionService.deleteSession(id, force);
+        return ApiResult.ok();
+    }
+}

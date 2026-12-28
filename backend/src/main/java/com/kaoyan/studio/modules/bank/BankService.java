@@ -20,28 +20,26 @@ public class BankService {
     private final BankItemMapper itemMapper;
     private final JdbcTemplate jdbc;
     private final OwnershipGuard guard;
+    private final PoolService poolService;
 
     public BankService(BankMapper bankMapper, BankGroupMapper groupMapper, BankItemMapper itemMapper,
-                       JdbcTemplate jdbc, OwnershipGuard guard) {
+                       JdbcTemplate jdbc, OwnershipGuard guard, PoolService poolService) {
         this.bankMapper = bankMapper;
         this.groupMapper = groupMapper;
         this.itemMapper = itemMapper;
         this.jdbc = jdbc;
         this.guard = guard;
+        this.poolService = poolService;
     }
 
-    /** 题库/卷内成员调序：按传入 questionIds 顺序重写 sort_order（仅作用于本库已有成员）。 */
+    /** 题库成员调序：只改本库 studio_bank_item，绝不触碰任何视图题单。 */
     @Transactional
     public void reorderMembers(Long bankId, List<Long> questionIds, Long viewId) {
         guard.assertBankWritable(bankId);
-        if (viewId != null) guard.assertViewWritable(viewId);
         if (questionIds == null || questionIds.isEmpty()) return;
         int order = 10;
         for (Long qid : new LinkedHashSet<>(questionIds)) {
             jdbc.update("UPDATE studio_bank_item SET sort_order=? WHERE bank_id=? AND question_id=?", order, bankId, qid);
-            if (viewId != null) {
-                jdbc.update("UPDATE studio_view_question SET sort_order=? WHERE view_id=? AND question_id=?", order, viewId, qid);
-            }
             order += 10;
         }
     }
@@ -71,15 +69,53 @@ public class BankService {
             m.put("scopeType", b.getScopeType());
             m.put("uid", b.getUid());
             m.put("groupId", b.getGroupId());
-            m.put("paperId", b.getPaperId());
             m.put("color", b.getColor());
             m.put("descr", b.getDescr());
             m.put("builtin", b.getBuiltin());
             m.put("sortOrder", b.getSortOrder());
-            m.put("questionCount", resolveMemberIds(b.getId(), uid).size());
+            m.put("createdAt", b.getCreatedAt());
+            m.put("updatedAt", b.getUpdatedAt());
+            List<Long> memberIds = resolveMemberIds(b.getId(), uid);
+            m.put("questionCount", memberIds.size());
+            Map<String, Integer> subjectCounts = new LinkedHashMap<>();
+            if (!memberIds.isEmpty()) {
+                String in = String.join(",", java.util.Collections.nCopies(memberIds.size(), "?"));
+                for (Map<String, Object> row : jdbc.queryForList(
+                        "SELECT subject_code AS sc, COUNT(*) AS cnt FROM studio_question WHERE id IN (" + in + ") AND subject_code IS NOT NULL GROUP BY subject_code",
+                        memberIds.toArray())) {
+                    if (row.get("sc") != null) subjectCounts.put(String.valueOf(row.get("sc")), ((Number) row.get("cnt")).intValue());
+                }
+            }
+            m.put("subjectCounts", subjectCounts);
             out.add(m);
         }
         return out;
+    }
+
+    /** 题库分类与组内题库拖拽调序/换分类：批量更新分组 sort_order、题库 group_id 与 sort_order（事务化，逐项校验写权限）。 */
+    @Transactional
+    public void reorderStructure(List<Map<String, Object>> groupItems, List<Map<String, Object>> bankItems) {
+        if (groupItems != null) {
+            for (Map<String, Object> g : groupItems) {
+                if (g == null || g.get("id") == null) continue;
+                long gid = Long.parseLong(String.valueOf(g.get("id")));
+                guard.assertGroupWritable(gid);
+                int so = g.get("sortOrder") != null ? Integer.parseInt(String.valueOf(g.get("sortOrder"))) : 0;
+                jdbc.update("UPDATE studio_bank_group SET sort_order=? WHERE id=?", so, gid);
+            }
+        }
+        if (bankItems != null) {
+            for (Map<String, Object> b : bankItems) {
+                if (b == null || b.get("id") == null) continue;
+                long bid = Long.parseLong(String.valueOf(b.get("id")));
+                guard.assertBankWritable(bid);
+                Bank cur = getBank(bid);
+                Long gid = b.get("groupId") == null || String.valueOf(b.get("groupId")).isBlank() ? null : Long.parseLong(String.valueOf(b.get("groupId")));
+                if (gid != null) assertGroupForBank(gid, cur.getScopeType(), cur.getUid());
+                int so = b.get("sortOrder") != null ? Integer.parseInt(String.valueOf(b.get("sortOrder"))) : 100;
+                jdbc.update("UPDATE studio_bank SET group_id=?, sort_order=? WHERE id=?", gid, so, bid);
+            }
+        }
     }
 
     public List<BankGroup> listGroups() {
@@ -145,12 +181,14 @@ public class BankService {
         if (body.getId() == null) {
             String kind = body.getKind() != null ? body.getKind() : "CUSTOM";
             if ("WRONG".equals(kind)) throw new BizException("错题总库由系统自动生成，每个用户无需重复创建");
+            // 除自动错题库外所有题库一律是普通题库（试卷同名库也不例外），不再造 PAPER 特殊类
+            kind = "CUSTOM";
             body.setKind(kind);
             boolean sys = guard.canManageSystem() && !OwnershipGuard.USER.equals(body.getScopeType());
             if (sys) {
                 body.setScopeType(OwnershipGuard.SYSTEM);
                 body.setUid(null);
-                if (body.getBuiltin() == null) body.setBuiltin("PAPER".equals(kind));
+                body.setBuiltin(false);
             } else {
                 body.setScopeType(OwnershipGuard.USER);
                 body.setUid(CurrentUser.uid());
@@ -175,11 +213,10 @@ public class BankService {
             Bank cur = getBank(body.getId());
             if (body.getGroupId() != null) assertGroupForBank(body.getGroupId(), cur.getScopeType(), cur.getUid());
             body.setCode(cur.getCode());
-            body.setKind(cur.getKind());
+            body.setKind("WRONG".equals(cur.getKind()) ? "WRONG" : "CUSTOM");
             body.setScopeType(cur.getScopeType());
             body.setUid(cur.getUid());
-            body.setBuiltin(cur.getBuiltin());
-            body.setPaperId(cur.getPaperId());
+            body.setBuiltin("WRONG".equals(cur.getKind()) && Boolean.TRUE.equals(cur.getBuiltin()));
             bankMapper.updateById(body);
         }
         return body;
@@ -226,32 +263,26 @@ public class BankService {
     public void addMembers(Long bankId, List<Long> questionIds) {
         guard.assertBankWritable(bankId);
         guard.assertQuestionsReadable(questionIds);
+        guard.assertQuestionsBankCompatible(bankId, questionIds);
         String uid = CurrentUser.uidOrNull();
         if (questionIds == null) return;
         Integer maxOrder = jdbc.queryForObject("SELECT COALESCE(MAX(sort_order),0) FROM studio_bank_item WHERE bank_id=?", Integer.class, bankId);
         int order = maxOrder == null ? 0 : maxOrder;
+        List<Long> added = new ArrayList<>();
         for (Long qid : new LinkedHashSet<>(questionIds)) {
             Integer exists = jdbc.queryForObject("SELECT COUNT(*) FROM studio_bank_item WHERE bank_id=? AND question_id=?", Integer.class, bankId, qid);
             if (exists != null && exists > 0) continue;
             order += 10;
             jdbc.update("INSERT INTO studio_bank_item(bank_id, question_id, sort_order, created_by) VALUES(?,?,?,?)", bankId, qid, order, uid);
-            if (isWrongBank(bankId) && uid != null) {
-                jdbc.update("UPDATE studio_question_user_meta SET pool_manual_out=0 WHERE uid=? AND question_id=?", uid, qid);
-            }
+            added.add(qid);
         }
-        syncPaperQCount(bankId);
-    }
-
-    /** 试卷同名库成员变化时同步 studio_paper.q_count，避免冗余列变脏（按同一归属配对，绝不跨用户覆盖）。 */
-    public void syncPaperQCount(Long bankId) {
-        if (bankId == null) return;
-        jdbc.update("UPDATE studio_paper p SET q_count = (SELECT COUNT(*) FROM studio_bank_item bi WHERE bi.bank_id = ?) " +
-                        "WHERE p.id = (SELECT b.paper_id FROM studio_bank b WHERE b.id = ? AND b.kind <> 'WRONG' AND b.paper_id IS NOT NULL) " +
-                        "AND (p.scope_type = 'SYSTEM' OR (p.scope_type = 'USER' AND p.uid = (SELECT b2.uid FROM studio_bank b2 WHERE b2.id = ?)))",
-                bankId, bankId, bankId);
+        if (isWrongBank(bankId) && uid != null && !questionIds.isEmpty()) {
+            poolService.manualIn(uid, questionIds.stream().filter(Objects::nonNull).distinct().toList());
+        }
     }
 
     public List<Long> resolveMemberIds(Long bankId, String uid) {
+        if (bankId == null) throw new BizException("请先选择题库");
         guard.assertBankReadable(bankId);
         Bank bank = getBank(bankId);
         String effUid = "WRONG".equals(bank.getKind()) ? bank.getUid() : uid;
@@ -259,21 +290,29 @@ public class BankService {
     }
 
     private List<Long> resolveMemberIdsInternal(Long bankId, String kind, String uid) {
-        List<Long> manual = jdbc.queryForList(
+        if ("WRONG".equals(kind)) {
+            // 错题总库唯一口径来自 PoolService（手动移出的题不在池内，且不会被 bank_item 残留拉回）
+            if (uid == null || uid.isBlank()) return List.of();
+            return poolService.activeQuestionIds(uid);
+        }
+        return jdbc.queryForList(
                 "SELECT question_id FROM studio_bank_item WHERE bank_id=? ORDER BY sort_order, id", Long.class, bankId);
-        if (!"WRONG".equals(kind)) return manual;
-        if (uid == null || uid.isBlank()) return manual;
+    }
 
-        List<Long> dynamic = jdbc.queryForList(
-                "SELECT question_id FROM studio_question_user_meta WHERE uid=? AND in_pool=1 AND (pool_manual_out=0 OR pool_manual_out IS NULL) ORDER BY question_id",
-                Long.class, uid);
-        List<Long> manualOut = jdbc.queryForList(
-                "SELECT question_id FROM studio_question_user_meta WHERE uid=? AND pool_manual_out=1", Long.class, uid);
-        Set<Long> excluded = new HashSet<>(manualOut);
-        TreeSet<Long> union = new TreeSet<>();
-        for (Long qid : dynamic) if (!excluded.contains(qid)) union.add(qid);
-        for (Long qid : manual) if (!excluded.contains(qid)) union.add(qid);
-        return new ArrayList<>(union);
+    /**
+     * 多个题库的交集成员：逐库调用 resolveMemberIds（每个库单独校验可读权限，并兼容错题总库的动态成员）。
+     * 返回 null 表示未选择题库（不过滤）；空集合表示所选题库没有共同题目。
+     */
+    public Set<Long> resolveIntersectionMemberIds(List<Long> bankIds, String uid) {
+        if (bankIds == null || bankIds.isEmpty()) return null;
+        Set<Long> keep = null;
+        for (Long bankId : new LinkedHashSet<>(bankIds)) {
+            if (bankId == null) continue;
+            Set<Long> members = new HashSet<>(resolveMemberIds(bankId, uid));
+            if (keep == null) keep = members; else keep.retainAll(members);
+            if (keep.isEmpty()) break;
+        }
+        return keep;
     }
 
     public boolean isWrongBank(Long bankId) {

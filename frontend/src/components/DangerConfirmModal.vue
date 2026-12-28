@@ -13,6 +13,9 @@ const impactEntries = computed(() => {
     memberCount: '题库成员关系（条）',
     questionCount: '题目（道）',
     viewCount: '涉及视图（个）',
+    menuCount: '撤下的菜单入口（个）',
+    sessionCount: '一并清除的作答批次（个）',
+    drillProgressCount: '一并清除的复现进度（条）',
     groupCount: '分组（个）',
     mountCount: '挂载关系（条）',
     targetBankCount: '目标题库（个）',
@@ -36,7 +39,7 @@ const impactEntries = computed(() => {
             <NDescriptionsItem v-for="it in impactEntries" :key="it.label" :label="it.label">{{ it.value }}</NDescriptionsItem>
           </NDescriptions>
           <NAlert type="info" :bordered="false">
-            执行后系统会保留可回撤快照，你可以通过页面底部的「撤回操作」浮条在有效期内一键还原。
+            执行后系统会保留可撤回快照，你可以点击页面右上角顶栏的「撤回」图标（带数量角标），在有效期内一键还原。
           </NAlert>
         </template>
       </div>

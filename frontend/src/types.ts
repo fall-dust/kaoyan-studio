@@ -2,9 +2,8 @@ export interface Bank {
   id: number
   code: string
   name: string
-  kind: 'WRONG' | 'PAPER' | 'CUSTOM'
+  kind: 'WRONG' | 'CUSTOM' | string
   groupId: number | null
-  paperId: number | null
   color?: string
   descr?: string
   builtin?: boolean
@@ -32,6 +31,7 @@ export interface TagItem {
   color?: string
 }
 
+
 export interface TagCategory {
   id: number
   name: string
@@ -48,6 +48,7 @@ export interface QuestionItem {
   subNo?: string
   chapterName?: string
   bookName?: string
+  subjectCode?: string | null
   maxScore?: number
   stemMd: string
   opts?: any[]
@@ -60,25 +61,10 @@ export interface QuestionItem {
   qrev?: number
   updatedAt?: string
   tags?: TagItem[]
-  myMeta?: { starred?: boolean; inPool?: boolean; poolManualOut?: boolean; personalNote?: string; chapterOverride?: string }
+  myMeta?: { starred?: boolean; inPool?: boolean; poolManualOut?: boolean; noteCount?: number; hasNote?: boolean; chapterOverride?: string; starredAt?: string }
   first?: { graded: boolean; isOk?: boolean; score?: number; userAnswer?: string; gradedAt?: string }
   drillStatus?: 'UNSEEN' | 'OK' | 'WRONG' | 'SKIP' | string
   bankRefs?: { id: number; name: string; kind: string }[]
-  [key: string]: any
-}
-
-export interface PaperItem {
-  id: number
-  code: string
-  title: string
-  year?: number | null
-  category?: string
-  headline?: string
-  fullScore?: number
-  qCount?: number
-  viewKey?: string
-  scoreRuleJson?: any
-  extraJson?: any
   [key: string]: any
 }
 
@@ -90,11 +76,12 @@ export interface ViewItem {
   renderer?: string
   kind?: string
   subsystemId?: number
-  paperId?: number | null
+  scopeType?: string
   config?: any
   enabled?: boolean
   sortOrder?: number
   questionCount?: number
+  fullScore?: number
   mountedBanks?: number | any[]
   mountedBankCount?: number
   [key: string]: any
@@ -135,6 +122,7 @@ export interface UserInfo {
   permissions: string[]
   roles: string[]
   mustChange?: boolean
+  avatarUrl?: string | null
 }
 
 export interface UndoItem {
@@ -143,3 +131,4 @@ export interface UndoItem {
   secondsLeft: number
   createdAt?: string
 }
+

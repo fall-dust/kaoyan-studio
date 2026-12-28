@@ -1,105 +1,158 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
-import { NSelect, NSpace, NTag, NSpin } from 'naive-ui'
-import { bankApi, viewApi } from '@/api'
-import { buildViewGroupOptions, naturalSortViews } from '@/utils/viewScope'
-import PracticeWorkspace from '@/components/PracticeWorkspace.vue'
+import { useRoute, useRouter } from 'vue-router'
+import { NButton, NCard, NEmpty, NSpin, NTag } from 'naive-ui'
+import DrillRoundPanel from '@/components/DrillRoundPanel.vue'
+import { poolApi } from '@/api'
+import { useSpaceEnv } from '@/utils/spaceEnv'
+import { SUBJECT_CODE_OPTIONS, SUBJECT_SCOPE_VALUES, normalizeSubjectCode } from '@/utils/subjectScope'
+
+function normSubject(raw: unknown): string {
+  const s = normalizeSubjectCode(String(raw || ''))
+  return SUBJECT_SCOPE_VALUES.includes(s) ? s : ''
+}
 
 const route = useRoute()
-const loading = ref(true)
-const banks = ref<any[]>([])
-const views = ref<any[]>([])
-const sourceType = ref<'bank' | 'view'>('bank')
-const selectedBankId = ref<number | null>(null)
-const selectedViewId = ref<number | null>(null)
+const router = useRouter()
+const { env } = useSpaceEnv()
 
-const scope = computed(() => String(route.query.scope || 'all'))
-const scopeLabel = computed(() => scope.value === 'math' ? '数学（二）' : scope.value === '408' ? '408 计算机' : '全部科目')
+const spaceLockedSubject = computed(() => normSubject(env.value.scope))
+const urlSubject = computed(() => normSubject(route.query.scope))
+const effectiveSubject = computed(() => spaceLockedSubject.value || urlSubject.value)
 
-function matchesScope(name: string, s: string) {
-  if (!s || s === 'all') return true
-  if (s === '408') return !/数学|math/i.test(name)
-  if (s === 'math') return /数学|math/i.test(name)
-  return true
-}
-function matchViewScope(v: any, s: string) {
-  if (!s || s === 'all') return true
-  const nm = String(v.name || '')
-  const sub = Number(v.subsystemId || v.subsystem_id || 0)
-  const isMath = /数学|线性代数|高等数学/i.test(nm) || sub === 4
-  return s === 'math' ? isMath : !isMath
+// 兼容旧链接 /drill?source=view&viewId=xxx 或 ?viewId=xxx：直接进入该研习卷的错题复现（VIEW 来源）
+const legacyViewId = computed(() => {
+  const v = Number(route.query.viewId || 0)
+  const st = String(route.query.source || '').toLowerCase()
+  return v > 0 && (st === 'view' || !st) ? v : 0
+})
+
+const summary = ref<any | null>(null)
+const loadingSummary = ref(false)
+
+async function loadSummary() {
+  loadingSummary.value = true
+  try { summary.value = await poolApi.summary() } catch { summary.value = null } finally { loadingSummary.value = false }
 }
 
-const bankOptions = computed(() => {
-  // 全局错题库本身跨科共享（用户铁律），数学/408 入口选中后由 PracticeWorkspace 按科目严格过滤队列
-  const list = banks.value
-    .filter(b => b.kind === 'WRONG' && (b.name === '错题库' || matchesScope(b.name, scope.value)))
-    .sort((a, b) => {
-      const rank = (x: any) => (x.name !== '错题库' && matchesScope(x.name, scope.value) ? 0 : 1)
-      return rank(a) - rank(b) || a.id - b.id
-    })
-  return list.map(b => ({ label: `${b.name}（${b.questionCount ?? 0} 题，已按当前科目过滤）`, value: b.id }))
-})
-const scopedViews = computed(() => views.value.filter(v => matchViewScope(v, scope.value)))
-const viewOptions = computed(() => buildViewGroupOptions(scopedViews.value, v => `${v.name}（${v.questionCount ?? 0} 题）`))
-
-function applyDefaultSelection() {
-  const filteredB = bankOptions.value
-  if (!filteredB.some(b => b.value === selectedBankId.value)) {
-    selectedBankId.value = filteredB[0]?.value || null
-  }
-  const filteredV = naturalSortViews(scopedViews.value)
-  if (!filteredV.some(v => v.id === selectedViewId.value)) {
-    selectedViewId.value = filteredV[0]?.id || null
-  }
+function subjectInPoolCount(code: string): number {
+  const arr = summary.value?.bySubject || []
+  const row = arr.find((x: any) => x.subjectCode === code)
+  return row ? Number(row.inPool || 0) : 0
+}
+function subjectManualOutCount(code: string): number {
+  const arr = summary.value?.bySubject || []
+  const row = arr.find((x: any) => x.subjectCode === code)
+  return row ? Number(row.manualOut || 0) : 0
 }
 
-onMounted(async () => {
-  try {
-    const [bs, vs] = await Promise.all([bankApi.list(), viewApi.list()])
-    banks.value = bs.banks || []
-    views.value = vs || []
-    applyDefaultSelection()
-  } finally {
-    loading.value = false
-  }
-})
-watch(() => [route.query.scope, sourceType.value], () => applyDefaultSelection())
+function pickSubject(code: string) {
+  const q: Record<string, any> = { ...route.query }
+  delete q.source
+  delete q.viewId
+  q.scope = code
+  router.push({ path: '/drill', query: q })
+}
+function resetToSubjectPicker() {
+  const q: Record<string, any> = { ...route.query }
+  delete q.scope
+  delete q.source
+  delete q.viewId
+  router.push({ path: '/drill', query: q })
+}
+function goPoolManage() {
+  const q: Record<string, any> = {}
+  if (effectiveSubject.value) q.scope = effectiveSubject.value
+  if (route.query.space) q.space = route.query.space
+  router.push({ path: '/pool', query: q })
+}
 
-const currentBank = computed(() => banks.value.find(b => b.id === selectedBankId.value) || null)
-const currentView = computed(() => scopedViews.value.find(v => v.id === selectedViewId.value) || null)
-
-const heading = computed(() => {
-  const prefix = scope.value !== 'all' ? `${scopeLabel.value} · ` : ''
-  if (sourceType.value === 'view') return prefix + (currentView.value ? `${currentView.value.name} · 复现` : '视图复现')
-  return prefix + (currentBank.value ? `${currentBank.value.name} · 错题复现` : '错题复现')
-})
+watch(() => route.fullPath, (to, from) => { if (to !== from) loadSummary() })
+onMounted(loadSummary)
 </script>
 
 <template>
-  <div class="page-wrap">
-    <div class="page-head">
-      <div>
-        <h1 class="page-title">错题复现池 <NTag v-if="scope !== 'all'" size="small" type="primary" :bordered="false" style="vertical-align:middle">{{ scopeLabel }}</NTag></h1>
-        <div class="page-subtitle">复现状态只有四态：未复现 / 对 / 错 / 跳过 · 严格按科目过滤队列，绝不跨科串题 · 二刷复核只存复现历史，绝不覆盖首刷档案</div>
-      </div>
-      <NSpace align="center">
-        <NSelect v-model:value="sourceType" size="small" style="width:130px" :options="[{label:'从题库复现',value:'bank'},{label:'从视图复现',value:'view'}]" />
-        <NSelect v-if="sourceType === 'bank'" v-model:value="selectedBankId" size="small" filterable :options="bankOptions" style="width:290px" placeholder="选择当前科目的错题库" />
-        <NSelect v-else v-model:value="selectedViewId" size="small" filterable :options="viewOptions" style="width:270px" placeholder="选择复现挂载视图" />
-      </NSpace>
-    </div>
+  <div class="dpv-page">
+    <!-- 科目门：通用空间未指定科目时先选科目，绝不跨科混刷 -->
+    <template v-if="!effectiveSubject && !legacyViewId">
+      <NCard class="dpv-pick-card">
+        <div class="dpv-pick-head">
+          <div>
+            <h2 class="dpv-h2">错题复现 · 请选择本科目</h2>
+            <p class="dpv-sub">复现队列按科目独立进行，不跨科混刷。进入后科目即锁定，避免错题串科。</p>
+          </div>
+          <NButton secondary size="small" @click="goPoolManage">错题池管理 →</NButton>
+        </div>
+        <NSpin :show="loadingSummary">
+          <div class="dpv-cards">
+            <button
+              v-for="opt in SUBJECT_CODE_OPTIONS" :key="opt.value" type="button" class="dpv-subj-card"
+              @click="pickSubject(opt.value)"
+            >
+              <div class="dpv-subj-top">
+                <span class="dpv-subj-name">{{ opt.label }}</span>
+                <NTag size="tiny" :bordered="true" :color="{ color: 'var(--brand-soft)', textColor: 'var(--brand)', borderColor: 'var(--brand-border)' }">{{ opt.value }}</NTag>
+              </div>
+              <div class="dpv-subj-num">{{ subjectInPoolCount(opt.value) }}</div>
+              <div class="dpv-subj-lbl">当前在池错题</div>
+              <div v-if="subjectManualOutCount(opt.value)" class="dpv-subj-out">另有 {{ subjectManualOutCount(opt.value) }} 题被手动移出</div>
+            </button>
+          </div>
+        </NSpin>
+      </NCard>
+    </template>
 
-    <NSpin :show="loading">
-      <PracticeWorkspace
-        v-if="(sourceType === 'bank' && currentBank) || (sourceType === 'view' && currentView)"
-        :view="sourceType === 'view' ? currentView : null"
-        :bank="sourceType === 'bank' ? currentBank : null"
-        :scope="scope"
-        :heading="heading"
+    <template v-else>
+      <div class="dpv-lock-bar">
+        <div class="dpv-lock-left">
+          <NTag type="primary" size="small" :bordered="true" :color="{ color: 'var(--brand-soft)', textColor: 'var(--brand)', borderColor: 'var(--brand-border)' }">
+            复现科目：{{ legacyViewId ? '本研习卷错题' : SUBJECT_CODE_OPTIONS.find(o => o.value === effectiveSubject)?.label }}
+          </NTag>
+          <span class="dpv-sub">不跨科混刷 · 四态：未复现 / 对 / 错 / 跳过</span>
+          <NTag v-if="spaceLockedSubject" size="tiny" :bordered="true" :color="{ color: 'var(--brand-soft)', textColor: 'var(--brand)', borderColor: 'var(--brand-border)' }">科目由当前空间锁定</NTag>
+        </div>
+        <div class="dpv-lock-actions">
+          <NButton v-if="!spaceLockedSubject && effectiveSubject && !legacyViewId" size="tiny" quaternary @click="resetToSubjectPicker">返回选择科目</NButton>
+          <NButton size="small" secondary @click="goPoolManage">错题池管理</NButton>
+        </div>
+      </div>
+
+      <DrillRoundPanel
+        v-if="legacyViewId"
+        :key="'view-' + legacyViewId"
+        :subject="effectiveSubject"
+        source-type="VIEW"
+        :source-id="legacyViewId"
+        :show-source-bar="false"
       />
-      <div v-else class="paper-card" style="padding:32px; text-align:center; color:var(--ink-secondary)">当前科目下暂无可复现的题库或视图</div>
-    </NSpin>
+      <DrillRoundPanel
+        v-else
+        :key="'subj-' + effectiveSubject"
+        :subject="effectiveSubject"
+        source-type="POOL"
+        :show-source-bar="true"
+      />
+    </template>
   </div>
 </template>
+
+<style scoped>
+.dpv-page { display: flex; flex-direction: column; gap: 12px; max-width: 1380px; margin: 0 auto; width: 100%; }
+.dpv-pick-card { border-radius: 12px; }
+.dpv-pick-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.dpv-h2 { margin: 0 0 6px; font-size: 20px; }
+.dpv-sub { font-size: 12.5px; color: var(--ink-secondary); margin: 0; }
+.dpv-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; }
+.dpv-subj-card {
+  border: 1px solid var(--border-soft); background: var(--paper-bg-soft); border-radius: 12px; padding: 18px; cursor: pointer;
+  text-align: left; transition: all .18s; display: flex; flex-direction: column; gap: 4px;
+}
+.dpv-subj-card:hover { border-color: var(--brand); transform: translateY(-2px); box-shadow: var(--shadow-paper); }
+.dpv-subj-top { display: flex; justify-content: space-between; align-items: center; width: 100%; }
+.dpv-subj-name { font-size: 17px; font-weight: 700; color: var(--brand); }
+.dpv-subj-num { font-size: 32px; font-weight: 800; margin-top: 8px; color: var(--ink-primary); line-height: 1.1; }
+.dpv-subj-lbl { font-size: 12px; color: var(--ink-secondary); }
+.dpv-subj-out { font-size: 12px; color: var(--st-part-text); margin-top: 4px; }
+.dpv-lock-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px; border-radius: 10px; background: var(--paper-card); border: 1px solid var(--border-soft); }
+.dpv-lock-left, .dpv-lock-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+</style>

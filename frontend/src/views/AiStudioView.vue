@@ -1,60 +1,289 @@
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, ref } from 'vue'
-import { NTabs, NTabPane, NCard, NButton, NSpace, NTag, NModal, NForm, NFormItem, NInput, NSwitch, NSelect, NSpin, NAlert, NCheckbox, NCheckboxGroup, NEmpty, useMessage } from 'naive-ui'
-import { aiApi, questionApi } from '@/api'
-import MarkdownView from '@/components/MarkdownView.vue'
+import { computed, h, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { NButton, NSpace, NTag, NModal, NForm, NFormItem, NInput, NSelect, NSwitch, NSpin, NAlert, useMessage } from 'naive-ui'
+import AppEmpty from '@/components/AppEmpty.vue'
+import { aiApi } from '@/api'
 import { useDanger } from '@/composables/useDanger'
-import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
+import { AI_PROVIDER_PRESETS, guessModelVision, isNonChatModelId } from '@/utils/aiProviderPresets'
 
 const message = useMessage()
-const { plainConfirm, dangerConfirm } = useDanger()
-const appStore = useAppStore()
+const { plainConfirm } = useDanger()
+const router = useRouter()
+const auth = useAuthStore()
 
-const activeTab = ref('providers')
+// 与后端 @PreAuthorize("hasAuthority('system:admin')") 精确对齐（不受前端 isAdmin 角色放宽影响）
+const canManagePrompts = computed(() => (auth.user?.permissions || []).includes('system:admin'))
 
-// ---- 提供商 ----
+// ---- 我的模型与密钥（严格私有，仅本人可见可用，系统不提供公共密钥） ----
 const providers = ref<any[]>([])
 const loadingProviders = ref(false)
 const showProviderModal = ref(false)
 const providerForm = ref<any>({ id: null, name: '', baseUrl: '', model: '', apiKeyInput: '', enabled: true })
+const originalBaseUrl = ref('')
+const savingProvider = ref(false)
 const testing = ref(false)
 const testingRowId = ref<number | null>(null)
 const testResult = ref<any>(null)
 const showTestModal = ref(false)
+// 卡片明文展示缓存：仅保存在当前页面内存，刷新即清空；编辑弹窗回填独立处理
+const revealedKeys = ref<Record<number, string>>({})
+const revealingId = ref<number | null>(null)
+const formRevealing = ref(false)
+
+const activeProvider = computed(() => providers.value.find((p: any) => p.isActive && p.enabled !== false) || null)
 
 async function loadProviders() {
   loadingProviders.value = true
-  try { providers.value = await aiApi.providers() } finally { loadingProviders.value = false }
+  try { providers.value = await aiApi.providers() } catch { providers.value = [] } finally { loadingProviders.value = false }
+}
+
+// ---- 服务商模板与模型拉取（模板仅预填起步，名称/BaseURL/模型均可自由改，也支持纯自定义） ----
+const selectedPresetKey = ref('deepseek')
+const remoteModels = ref<string[]>([])
+const remoteVisionMap = ref<Record<string, boolean>>({})
+const loadingModels = ref(false)
+const testingSaving = ref(false)
+
+const presetGroupOptions = computed(() => {
+  const groups: { type: 'group'; label: string; key: string; children: { label: string; value: string }[] }[] = []
+  for (const p of AI_PROVIDER_PRESETS) {
+    let g = groups.find(x => x.label === p.group)
+    if (!g) {
+      g = { type: 'group', label: p.group, key: 'grp_' + p.group, children: [] }
+      groups.push(g)
+    }
+    g.children.push({ label: p.name, value: p.key })
+  }
+  return groups
+})
+const currentPreset = computed(() => AI_PROVIDER_PRESETS.find(x => x.key === selectedPresetKey.value) || null)
+
+const modelSelectOptions = computed(() => {
+  const seen = new Set<string>()
+  const out: { label: string; value: string; vision: boolean }[] = []
+  const push = (id: string) => {
+    if (!id || seen.has(id)) return
+    seen.add(id)
+    out.push({ label: id, value: id, vision: remoteVisionMap.value[id] !== undefined ? remoteVisionMap.value[id] : guessModelVision(id, currentPreset.value) })
+  }
+  ;(currentPreset.value?.models || []).forEach((m: any) => push(m.id))
+  remoteModels.value.forEach(id => push(id))
+  return out
+})
+
+function renderModelLabel(opt: any) {
+  return h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%' }, [
+    h('span', { style: 'word-break:break-all' }, opt.label),
+    opt.vision ? h(NTag, { size: 'tiny', type: 'success', bordered: false }, { default: () => '支持看图' }) : null,
+  ])
+}
+
+// 防止浏览器密码管理器把模型名搜索框 + API Key 密码框误判为「用户名 + 登录密码」而自动填入账号密码
+const modelInputProps = { autocomplete: 'off', name: 'aiModelSearch', 'data-1p-ignore': 'true', 'data-lpignore': 'true' }
+const apiKeyInputProps = { autocomplete: 'new-password', name: 'aiApiKey', 'data-1p-ignore': 'true', 'data-lpignore': 'true' }
+
+const modelVisionHint = computed(() => {
+  const m = String(providerForm.value.model || '').trim()
+  if (!m) return null
+  if (isNonChatModelId(m)) {
+    return { ok: false, isError: true, text: '这不是对话模型（疑似向量嵌入 / 绘图 / 语音模型），调聊天接口会报 404。请点「拉取可用模型」挑选对话模型，或填 ep- 接入点 ID' }
+  }
+  const vision = remoteVisionMap.value[m] !== undefined ? remoteVisionMap.value[m] : guessModelVision(m, currentPreset.value)
+  if (vision) {
+    return { ok: true, isError: false, text: '当前模型支持图片输入，可用于复现看图判题与精讲读图' }
+  }
+  return { ok: false, isError: false, text: '当前为纯文本模型：看图判题与带图精讲将降级为纯文本读题（可换视觉模型或自定义模型名）' }
+})
+
+// 用户手输了模型名未按回车就点外部/保存时，把下拉过滤框中的文字同步进 model，保证自定义输入不丢失
+function onModelBlur(e: FocusEvent) {
+  const root = e.currentTarget as HTMLElement | null
+  const fi = root?.querySelector('.n-base-selection-input') as HTMLInputElement | null
+  const v = fi?.value?.trim()
+  if (v) providerForm.value.model = v
 }
 
 function openProvider(p?: any) {
-  providerForm.value = p
-    ? { id: p.id, name: p.name, baseUrl: p.baseUrl, model: p.model, apiKeyInput: '', enabled: p.enabled !== false }
-    : { id: null, name: '', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', apiKeyInput: '', enabled: true }
+  originalBaseUrl.value = p?.baseUrl || ''
+  remoteModels.value = []
+  remoteVisionMap.value = {}
+  if (p) {
+    providerForm.value = { id: p.id, name: p.name, baseUrl: p.baseUrl, model: p.model, apiKeyInput: '', enabled: p.enabled !== false }
+    const hit = AI_PROVIDER_PRESETS.find(pr => pr.baseUrl && pr.baseUrl.replace(/\/+$/, '') === String(p.baseUrl || '').replace(/\/+$/, ''))
+    selectedPresetKey.value = hit ? hit.key : 'custom'
+  } else {
+    const def = AI_PROVIDER_PRESETS[0]
+    selectedPresetKey.value = def.key
+    providerForm.value = { id: null, name: def.name, baseUrl: def.baseUrl, model: def.defaultModel, apiKeyInput: '', enabled: true }
+  }
   showProviderModal.value = true
 }
 
-async function saveProvider() {
-  if (!providerForm.value.name || !providerForm.value.baseUrl || !providerForm.value.model) { message.warning('请填写名称、接口地址和模型名'); return }
+function onPresetChange(key: string) {
+  selectedPresetKey.value = key
+  remoteModels.value = []
+  remoteVisionMap.value = {}
+  // 自定义模式保留用户当前已输入的所有字段，不覆盖
+  if (key === 'custom') return
+  const p = AI_PROVIDER_PRESETS.find(x => x.key === key)
+  if (!p) return
+  providerForm.value.name = p.name
+  providerForm.value.baseUrl = p.baseUrl
+  providerForm.value.model = p.defaultModel
+  if (key === 'ollama' && !providerForm.value.apiKeyInput) providerForm.value.apiKeyInput = 'ollama'
+}
+
+async function fetchRemoteModels() {
+  const f = providerForm.value
+  if (!f.baseUrl) { message.warning('请先填写 Base URL'); return }
+  if (!f.id && !f.apiKeyInput) { message.warning('请先填写 API Key 再拉取模型列表'); return }
+  loadingModels.value = true
+  try {
+    const list = await aiApi.listRemoteModels({
+      providerId: f.id || undefined,
+      baseUrl: f.baseUrl,
+      apiKey: f.apiKeyInput || undefined,
+    })
+    const raw = Array.isArray(list) ? list : []
+    const ids: string[] = []
+    const vmap: Record<string, boolean> = {}
+    for (const item of raw as any[]) {
+      const id = typeof item === 'string' ? item : String(item?.id || '').trim()
+      if (!id || ids.includes(id)) continue
+      ids.push(id)
+      if (item && typeof item === 'object' && typeof item.vision === 'boolean') vmap[id] = item.vision
+    }
+    remoteModels.value = ids
+    remoteVisionMap.value = vmap
+    // 模型为空时只从已过滤的对话模型里选第一个，不再盲挑带 vision 字样的 embedding 模型
+    if (!String(f.model || '').trim() && ids.length) {
+      f.model = ids[0]
+    }
+    message.success(`已拉取到 ${ids.length} 个可用对话模型（已隐藏向量/绘图等非对话模型），点开模型下拉挑选`)
+    if (isNonChatModelId(f.model || '')) {
+      message.warning('当前填写的模型名属于向量/绘图等非对话模型，请从下拉列表中换一个对话模型再测试')
+    }
+  } catch { /* 错误提示已由 api client 统一弹出 */ } finally {
+    loadingModels.value = false
+  }
+}
+
+async function saveProvider(silentSuccess = false) {
+  if (!providerForm.value.name || !providerForm.value.baseUrl || !providerForm.value.model) { message.warning('请填写名称、接口地址和模型名'); return false }
+  if (!providerForm.value.id && !providerForm.value.apiKeyInput) { message.warning('请填写你自己的 API Key（系统不提供公共密钥）'); return false }
   const body: any = { ...providerForm.value }
   if (!body.apiKeyInput) delete body.apiKeyInput
-  if (body.id) await aiApi.updateProvider(body.id, body)
-  else await aiApi.createProvider(body)
-  showProviderModal.value = false
-  message.success('提供商已保存')
-  await loadProviders()
+  savingProvider.value = true
+  try {
+    if (body.id) await aiApi.updateProvider(body.id, body)
+    else await aiApi.createProvider(body)
+    showProviderModal.value = false
+    if (!silentSuccess) message.success('我的模型配置已保存')
+    await loadProviders()
+    return true
+  } catch { /* 错误提示已由 api client 统一弹出 */ return false } finally {
+    savingProvider.value = false
+  }
+}
+
+async function testAndSaveProvider() {
+  const f = providerForm.value
+  if (!f.name || !f.baseUrl || !f.model) { message.warning('请填写名称、接口地址和模型名'); return }
+  if (!f.id && !f.apiKeyInput) { message.warning('请填写你自己的 API Key（系统不提供公共密钥）'); return }
+  const norm = (s: string) => String(s || '').trim().replace(/\/+$/, '')
+  if (f.id && !f.apiKeyInput && originalBaseUrl.value && norm(f.baseUrl) !== norm(originalBaseUrl.value)) {
+    message.warning('你已修改接口地址但未填写 API Key：为保护已存密钥，请填写新地址对应的 API Key 后再测试保存')
+    return
+  }
+  if (isNonChatModelId(f.model || '')) {
+    message.error('当前选中的模型是向量嵌入/绘图/语音等非对话模型，不支持聊天测试，请从「拉取可用模型」列表或预设中换一个对话模型')
+    return
+  }
+  testingSaving.value = true
+  try {
+    const r: any = await aiApi.testProvider({
+      providerId: f.id || undefined,
+      baseUrl: f.baseUrl || undefined,
+      model: f.model || undefined,
+      apiKey: f.apiKeyInput || undefined,
+    })
+    if (r?.ok) {
+      await saveProvider(true)
+      message.success(`测试通过（${r.latencyMs}ms），模型配置已保存`)
+    } else {
+      testResult.value = r
+      showTestModal.value = true
+      message.warning('模型连接测试未通过，请检查 Base URL、模型名或 API Key 后重试')
+    }
+  } catch { /* 错误提示已由 api client 统一弹出 */ } finally {
+    testingSaving.value = false
+  }
+}
+
+async function activateProvider(p: any) {
+  try {
+    await aiApi.activateProvider(p.id)
+    message.success(`已激活「${p.name}」，后续 AI 功能将使用它`)
+    await loadProviders()
+  } catch { /* 错误提示已由 api client 统一弹出 */ }
 }
 
 function toggleProvider(p: any) {
-  aiApi.toggleProvider(p.id, !p.enabled).then(() => { message.success(p.enabled ? '已停用' : '已启用'); loadProviders() })
+  aiApi.toggleProvider(p.id, !p.enabled).then(() => { message.success(p.enabled ? '已停用' : '已启用'); loadProviders() }).catch(() => {})
 }
 
 function deleteProvider(p: any) {
-  plainConfirm('移除模型提供商？', `确定移除「${p.name}」吗？移除后将从列表删除（不可恢复，但可重新添加）。`, async () => {
+  plainConfirm('移除模型提供商？', `确定移除你的「${p.name}」吗？若它是当前激活项，移除后你将需要重新激活其它模型才能使用 AI。`, async () => {
     await aiApi.deleteProvider(p.id)
     message.success('提供商已移除')
     await loadProviders()
   }, '移除提供商')
+}
+
+async function toggleRevealCard(p: any) {
+  if (revealedKeys.value[p.id] !== undefined) {
+    const next = { ...revealedKeys.value }
+    delete next[p.id]
+    revealedKeys.value = next
+    return
+  }
+  revealingId.value = p.id
+  try {
+    const r: any = await aiApi.revealProviderKey(p.id)
+    revealedKeys.value = { ...revealedKeys.value, [p.id]: String(r?.apiKey || '') }
+  } catch { /* 错误提示已由 api client 统一弹出 */ } finally { revealingId.value = null }
+}
+
+async function revealIntoForm() {
+  if (!providerForm.value.id) return
+  formRevealing.value = true
+  try {
+    const r: any = await aiApi.revealProviderKey(providerForm.value.id)
+    providerForm.value.apiKeyInput = String(r?.apiKey || '')
+    message.success('已填入当前密钥，点击输入框右侧眼睛图标即可查看或复制')
+  } catch { /* 错误提示已由 api client 统一弹出 */ } finally { formRevealing.value = false }
+}
+
+async function copyKeyText(text: string) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text)
+    } else {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+    }
+    message.success('API Key 已复制到剪贴板')
+  } catch {
+    message.warning('自动复制失败，请手动选中密钥复制')
+  }
 }
 
 async function runProviderTest(payload: any, rowId?: number | null) {
@@ -67,18 +296,28 @@ async function runProviderTest(payload: any, rowId?: number | null) {
     if (r?.ok) message.success(`连通正常：${r.model}（${r.latencyMs}ms）`)
     else message.error(`目标配置测试失败：${r?.error || '未知错误'}`)
     return r
-  } finally { testing.value = false; testingRowId.value = null }
+  } catch { /* 错误提示已由 api client 统一弹出 */ }
+  finally { testing.value = false; testingRowId.value = null }
 }
 
 function testActiveProvider() {
-  const active = providers.value.find(p => p.isActive)
-  runProviderTest(active ? { providerId: active.id, baseUrl: active.baseUrl, model: active.model } : {}, null)
+  if (!activeProvider.value) { message.warning('你还没有已激活且启用的模型，请先添加并「设为激活」'); return }
+  runProviderTest({ providerId: activeProvider.value.id }, null)
 }
 function testProviderRow(p: any) {
-  runProviderTest({ providerId: p.id, baseUrl: p.baseUrl, model: p.model }, p.id)
+  runProviderTest({ providerId: p.id }, p.id)
 }
 function testFormProvider() {
   const f = providerForm.value
+  if (isNonChatModelId(f.model || '')) {
+    message.error('当前选中的模型是向量嵌入/绘图/语音等非对话模型，不能调聊天接口，请换一个对话模型后再测试')
+    return
+  }
+  const norm = (s: string) => String(s || '').trim().replace(/\/+$/, '')
+  if (f.id && !f.apiKeyInput && originalBaseUrl.value && norm(f.baseUrl) !== norm(originalBaseUrl.value)) {
+    message.warning('你已修改接口地址但未填写 API Key：为保护已存密钥，请填写新地址对应的 API Key 后再测试')
+    return
+  }
   runProviderTest({
     providerId: f.id || undefined,
     baseUrl: f.baseUrl || undefined,
@@ -87,150 +326,7 @@ function testFormProvider() {
   }, null)
 }
 
-// ---- 提示词 ----
-const prompts = ref<any[]>([])
-const showPromptModal = ref(false)
-const promptForm = ref<any>({ slotKey: '', title: '', content: '', note: '' })
-
-async function loadPrompts() { prompts.value = await aiApi.prompts() }
-
-function editPrompt(p: any, version?: any) {
-  promptForm.value = { slotKey: p.slotKey || p.slot_key || p.code, title: version?.title || p.title || '', content: version?.content || p.content || '', note: '基于当前版本微调后另存新版本' }
-  showPromptModal.value = true
-}
-
-async function savePrompt() {
-  await aiApi.savePrompt(promptForm.value)
-  message.success('已保存为新提示词版本')
-  showPromptModal.value = false
-  await loadPrompts()
-}
-
-async function activatePromptVersion(id: number) {
-  await aiApi.activatePromptVersion(id)
-  message.success('已激活该提示词版本')
-  await loadPrompts()
-}
-
-// ---- DAG 任务 ----
-const tasks = ref<any[]>([])
-const taskDetail = ref<any>(null)
-const showTaskCreate = ref(false)
-const taskForm = ref<{ questionIdText: string; modules: string }>({ questionIdText: '', modules: '题干精讲,答案推导,易错点诊断' })
-
-async function loadTasks() {
-  tasks.value = await aiApi.tasks()
-  if (taskDetail.value) {
-    try { taskDetail.value = await aiApi.taskDetail(taskDetail.value.id) } catch { taskDetail.value = null }
-  }
-}
-
-async function createTask() {
-  const qidStr = taskForm.value.questionIdText.trim()
-  if (!qidStr) { message.warning('请输入题目 qid 或数字 ID'); return }
-  let qNumId = 0
-  if (/^\d+$/.test(qidStr)) qNumId = Number(qidStr)
-  else {
-    const list = await questionApi.search({ keyword: qidStr })
-    const match = (list || []).find(q => q.qid === qidStr) || list?.[0]
-    if (!match) { message.warning('未找到对应题目，请确认 qid 或数字 ID'); return }
-    qNumId = match.id
-  }
-  const modules = taskForm.value.modules.split(/[,，]/).map(s => s.trim()).filter(Boolean)
-  const created = await aiApi.createTask({ questionId: qNumId, modules: modules.length ? modules : undefined })
-  message.success('AI 解析 DAG 任务已创建')
-  showTaskCreate.value = false
-  await loadTasks()
-  if (created?.id) viewTask(created.id)
-}
-
-async function viewTask(id: number) {
-  try { taskDetail.value = await aiApi.taskDetail(id) } catch { taskDetail.value = null }
-}
-
-function taskStateOf(t: any) { return String(t.state || t.status || 'PENDING') }
-function stepStateOf(st: any) { return String(st.state || st.status || 'PENDING') }
-function taskTagType(s: string): 'success' | 'error' | 'warning' | 'info' | 'default' {
-  return s === 'SUCCESS' || s === 'DONE' ? 'success' : s === 'FAILED' ? 'error' : s === 'CANCELLED' ? 'warning' : s === 'RUNNING' ? 'info' : 'default'
-}
-
-function retryStep(taskId: number, st: any, idx: number) {
-  const key = String(st.step_key || st.stepKey || ('step_' + idx))
-  aiApi.retryStep(taskId, key).then(async () => {
-    message.success('已重新触发该步骤')
-    await loadTasks()
-  }).catch((e: any) => message.error(e?.message || '重试失败'))
-}
-
-async function cancelTask(t: any) {
-  plainConfirm('取消 DAG 解析任务？', `确定取消任务 #${t.id} 吗？当前正在执行的单步模型调用结束后不再启动后续步骤，已生成的步骤结果保留。`, async () => {
-    await aiApi.cancelTask(t.id)
-    message.success('已发送取消指令，任务状态已标记取消')
-    await loadTasks()
-  }, '取消任务')
-}
-
-function deleteTask(t: any) {
-  plainConfirm('删除该任务记录？', `确定删除任务 #${t.id} 及其步骤记录吗？若任务仍在运行会先将其标记取消（已生成的 AI 版本不受影响）。`, async () => {
-    await aiApi.deleteTask(t.id)
-    if (taskDetail.value?.id === t.id) taskDetail.value = null
-    message.success('任务记录已删除')
-    await loadTasks()
-  }, '删除任务')
-}
-
-// ---- 按 qid 查 AI 解析版本 ----
-const versionQidInput = ref('')
-const versionQuestion = ref<any>(null)
-const versionList = ref<any[]>([])
-const previewVersionDetail = ref<any>(null)
-const previewIndices = ref<number[]>([])
-
-async function searchVersionQuestion() {
-  const kw = versionQidInput.value.trim()
-  if (!kw) { message.warning('请输入题号 qid'); return }
-  const list = await questionApi.search({ keyword: kw })
-  const q = (list || []).find(x => x.qid === kw) || list?.[0]
-  if (!q) { message.warning('未找到该题目'); return }
-  versionQuestion.value = q
-  versionList.value = await aiApi.versions(q.id)
-  previewVersionDetail.value = null
-}
-async function viewVerDetail(vid: number) {
-  const d = await aiApi.versionDetail(vid)
-  previewVersionDetail.value = d
-  previewIndices.value = (d?.blocks || []).map((_: any, i: number) => i)
-}
-function blockText(b: any) { return String(b?.content ?? b?.md ?? b?.html ?? b?.text ?? '').trim() }
-async function applyVerBlocks(all = false) {
-  if (!versionQuestion.value || !previewVersionDetail.value) return
-  const indices = all ? undefined : previewIndices.value
-  if (indices && !indices.length) { message.warning('请先勾选要回填的模块'); return }
-  await aiApi.applyVersion(versionQuestion.value.id, previewVersionDetail.value.id, indices ? { indices, syncAnalysis: true, setActive: true } : { setActive: true })
-  message.success(`已回填 ${indices ? indices.length : '全部'} 个模块并激活该版本`)
-  await searchVersionQuestion()
-}
-function removeVer(v: any) {
-  dangerConfirm('AI_VERSION_DELETE', { versionId: v.id }, {
-    title: `删除 AI 版本 #${v.id}？`,
-    onDone: async () => {
-      previewVersionDetail.value = null
-      if (versionQuestion.value) versionList.value = await aiApi.versions(versionQuestion.value.id)
-      await appStore.refreshUndo()
-    },
-  })
-}
-
-let pollTimer: any = null
-onMounted(() => {
-  loadProviders()
-  loadPrompts()
-  loadTasks()
-  pollTimer = setInterval(() => {
-    if (tasks.value.some(t => taskStateOf(t) === 'RUNNING')) loadTasks().catch(() => {})
-  }, 5000)
-})
-onBeforeUnmount(() => { if (pollTimer) clearInterval(pollTimer) })
+onMounted(loadProviders)
 </script>
 
 <template>
@@ -238,140 +334,51 @@ onBeforeUnmount(() => { if (pollTimer) clearInterval(pollTimer) })
     <div class="page-head">
       <div>
         <h1 class="page-title">AI 工坊</h1>
-        <div class="page-subtitle">多模型提供商插拔与切换 · 精准目标连通测试 · 提示词版本治理 · 固定 DAG 多步解析任务（可取消/删除/重试）</div>
+        <div class="page-subtitle">我的模型与 API Key · 仅本人可见可用，系统不提供公共密钥</div>
       </div>
       <NSpace>
-        <NButton secondary :loading="testing" @click="testActiveProvider">测试当前激活提供商</NButton>
+        <NButton v-if="canManagePrompts" quaternary type="primary" @click="router.push('/ai/prompts')">系统提示词治理 →</NButton>
+        <NButton secondary :loading="testing" @click="testActiveProvider">测试当前激活模型</NButton>
+        <NButton type="primary" @click="openProvider()">新增我的模型</NButton>
       </NSpace>
     </div>
 
+    <NAlert v-if="activeProvider" type="success" :bordered="false" style="margin-bottom:14px">
+      当前激活模型：<strong>{{ activeProvider.name }}</strong>（{{ activeProvider.model }}）。AI 对话、主观题判卷、AI 精讲与复现看图判题都会优先使用它。
+    </NAlert>
+    <NAlert v-else-if="providers.length" type="warning" :bordered="false" style="margin-bottom:14px">
+      你已添加模型，但当前没有已激活且启用的模型。点击卡片上的「设为激活」即可恢复使用 AI 功能。
+    </NAlert>
+
     <NCard class="paper-card" :bordered="false">
-      <NTabs v-model:value="activeTab" type="line" animated>
-        <!-- 提供商 -->
-        <NTabPane name="providers" tab="模型提供商">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px">
-            <span class="muted" style="font-size:13px">支持单家新增、改名、启停、激活切换与移除，列表绝不只增不减；「测试」严格针对该行/表单填写的 Base URL 与模型配置。</span>
-            <NButton type="primary" size="small" @click="openProvider()">新增提供商</NButton>
-          </div>
-          <NSpin :show="loadingProviders">
-            <div class="provider-grid">
-              <div v-for="p in providers" :key="p.id" class="paper-card prov-card" :style="p.isActive ? 'border-color: var(--brand)' : ''">
-                <div style="display:flex; justify-content:space-between; align-items:center">
-                  <strong style="font-size:15px">{{ p.name }}</strong>
-                  <NSpace size="small">
-                    <NTag v-if="p.isActive" size="tiny" type="success" :bordered="false">当前激活</NTag>
-                    <NTag v-if="!p.enabled" size="tiny" type="warning" :bordered="false">已停用</NTag>
-                  </NSpace>
-                </div>
-                <div class="muted-sm" style="margin:8px 0 4px">接口：{{ p.baseUrl }}</div>
-                <div class="muted-sm">模型：{{ p.model }} · 密钥：{{ p.apiKeyMasked || '未设置' }}</div>
-                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:12px">
-                  <NButton v-if="!p.isActive" size="tiny" type="primary" @click="aiApi.activateProvider(p.id).then(() => loadProviders())">设为激活</NButton>
-                  <NButton size="tiny" type="info" secondary :loading="testingRowId === p.id" @click="testProviderRow(p)">测试</NButton>
-                  <NButton size="tiny" secondary @click="toggleProvider(p)">{{ p.enabled ? '停用' : '启用' }}</NButton>
-                  <NButton size="tiny" @click="openProvider(p)">编辑</NButton>
-                  <NButton size="tiny" type="error" quaternary @click="deleteProvider(p)">移除</NButton>
-                </div>
-              </div>
-            </div>
-          </NSpin>
-        </NTabPane>
-
-        <!-- 提示词 -->
-        <NTabPane name="prompts" tab="提示词版本">
-          <div class="prompt-list">
-            <div v-for="p in prompts" :key="p.slotKey || p.id" class="paper-card" style="padding:14px 16px; margin-bottom:10px">
-              <div style="display:flex; justify-content:space-between; align-items:center">
-                <div>
-                  <strong>{{ p.title || p.slotKey || p.slot_key }}</strong>
-                  <NTag size="tiny" :bordered="false" type="info" style="margin-left:8px">{{ p.slotKey || p.slot_key }}</NTag>
-                </div>
-                <NButton size="tiny" secondary type="primary" @click="editPrompt(p)">编辑并另存新版本</NButton>
-              </div>
-              <pre class="prompt-pre">{{ String(p.content || p.currentContent || '').slice(0, 360) }}{{ String(p.content || p.currentContent || '').length > 360 ? '…' : '' }}</pre>
-              <div v-if="p.versions?.length" style="margin-top:8px; display:flex; gap:6px; flex-wrap:wrap">
-                <NTag v-for="v in p.versions.slice(0, 8)" :key="v.id" size="tiny" :type="v.is_active ? 'success' : 'default'" :bordered="false" style="cursor:pointer" @click="activatePromptVersion(v.id)">
-                  v{{ v.version_no || v.id }} {{ v.is_active ? '（生效中）' : '点击激活' }}
-                </NTag>
-              </div>
-            </div>
-          </div>
-        </NTabPane>
-
-        <!-- 任务 -->
-        <NTabPane name="tasks" tab="DAG 解析任务">
-          <div style="display:flex; justify-content:space-between; margin-bottom:12px">
-            <span class="muted" style="font-size:12.5px">单次 AI 请求拆为固定 DAG 多模块分步执行；支持取消运行中的任务、删除任务记录、单步失败重试（运行中自动刷新状态）。</span>
-            <NSpace size="small">
-              <NButton size="small" quaternary @click="loadTasks">刷新</NButton>
-              <NButton type="primary" size="small" @click="showTaskCreate = true">创建解析任务</NButton>
-            </NSpace>
-          </div>
-          <div style="display:grid; grid-template-columns: 1fr 1.3fr; gap:14px">
-            <div style="display:flex; flex-direction:column; gap:8px; max-height:62vh; overflow-y:auto">
-              <div v-for="t in tasks" :key="t.id" class="paper-card" :style="{ padding:'10px 12px', cursor:'pointer', borderColor: taskDetail?.id === t.id ? 'var(--brand)' : undefined }" @click="viewTask(t.id)">
-                <div style="display:flex; justify-content:space-between">
-                  <strong>任务 #{{ t.id }}（{{ t.task_code }}）</strong>
-                  <NTag size="tiny" :type="taskTagType(taskStateOf(t))" :bordered="false">{{ taskStateOf(t) }}</NTag>
-                </div>
-                <div class="muted-sm" style="margin-top:4px">questionId={{ t.question_id || t.questionId }} · 进度 {{ t.finished_steps }}/{{ t.total_steps }} · {{ String(t.created_at || '').slice(0, 19) }}</div>
-              </div>
-              <NEmpty v-if="!tasks.length" description="暂无解析任务" size="small" style="padding:20px 0" />
-            </div>
-            <div v-if="taskDetail" class="paper-card" style="padding:14px; max-height:62vh; overflow-y:auto">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px">
-                <h4 style="margin:0">任务 #{{ taskDetail.id }} 步骤详情 <NTag size="tiny" :type="taskTagType(taskStateOf(taskDetail))" :bordered="false">{{ taskStateOf(taskDetail) }}</NTag></h4>
-                <NSpace size="small">
-                  <NButton v-if="taskStateOf(taskDetail) === 'RUNNING' || taskStateOf(taskDetail) === 'PENDING'" size="tiny" type="warning" secondary @click="cancelTask(taskDetail)">取消任务</NButton>
-                  <NButton size="tiny" type="error" quaternary @click="deleteTask(taskDetail)">删除任务</NButton>
-                </NSpace>
-              </div>
-              <div v-if="taskDetail.steps?.length" style="margin-top:8px">
-                <div v-for="(st, i) in taskDetail.steps" :key="st.id || i" style="padding:8px 0; border-top:1px solid var(--border-soft); font-size:12.5px">
-                  <div style="display:flex; justify-content:space-between; align-items:center">
-                    <span><strong>Step {{ i + 1 }}</strong>：{{ st.title }} <NTag size="tiny" :type="taskTagType(stepStateOf(st))" :bordered="false">{{ stepStateOf(st) }}</NTag></span>
-                    <NButton v-if="stepStateOf(st) === 'FAILED' || stepStateOf(st) === 'ERROR' || stepStateOf(st) === 'CANCELLED'" size="tiny" type="warning" @click="retryStep(taskDetail.id, st, i)">重试本步</NButton>
-                  </div>
-                  <div v-if="st.output_text" class="step-out"><MarkdownView :text="String(st.output_text)" compact /></div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </NTabPane>
-
-        <!-- AI 版本查询 -->
-        <NTabPane name="versions" tab="题目 AI 解析版本">
-          <div style="display:flex; gap:10px; margin-bottom:14px">
-            <NInput v-model:value="versionQidInput" placeholder="输入题号 qid，如 2009-1 或 2018-1" style="width:260px" @keyup.enter="searchVersionQuestion" />
-            <NButton type="primary" size="small" @click="searchVersionQuestion">查询解析版本</NButton>
-          </div>
-          <div v-if="versionQuestion" style="margin-bottom:10px">题目：<strong>{{ versionQuestion.qid }}</strong>（{{ versionList.length }} 个版本）</div>
-          <div v-for="v in versionList" :key="v.id" style="display:flex; justify-content:space-between; align-items:center; padding:8px 12px; border:1px solid var(--border-soft); border-radius:8px; margin-bottom:6px">
-            <span>{{ v.label || v.versionCode || v.version_code }} <span class="muted-sm">{{ v.model }}</span> <NTag v-if="v.isActive || v.is_active" size="tiny" type="success" :bordered="false">生效中</NTag></span>
-            <NSpace size="small">
-              <NButton size="tiny" quaternary @click="viewVerDetail(v.id)">预览并勾选模块</NButton>
-              <NButton size="tiny" secondary @click="aiApi.activateVersion(versionQuestion.id, v.id).then(() => { message.success('已激活'); searchVersionQuestion() })">激活</NButton>
-              <NButton size="tiny" tertiary type="primary" @click="applyVerBlocks(true)">全量回填</NButton>
-              <NButton size="tiny" quaternary type="error" @click="removeVer(v)">删除</NButton>
-            </NSpace>
-          </div>
-          <div v-if="previewVersionDetail" class="paper-card" style="padding:14px; margin-top:12px">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px">
-              <strong>版本 #{{ previewVersionDetail.id }} 模块预览（勾选部分回填）</strong>
-              <NSpace size="small">
-                <NButton size="tiny" type="primary" :disabled="!previewIndices.length" @click="applyVerBlocks(false)">回填勾选模块（{{ previewIndices.length }}）</NButton>
-                <NButton size="tiny" quaternary @click="previewVersionDetail = null">关闭</NButton>
+      <NSpin :show="loadingProviders">
+        <AppEmpty v-if="!providers.length" description="你还没有配置模型密钥。点击右上角「新增我的模型」添加你自己的 API Key（系统不提供公共密钥）" style="padding:36px 0" />
+        <div v-else class="provider-grid">
+          <div v-for="p in providers" :key="p.id" class="paper-card prov-card" :style="p.isActive && p.enabled !== false ? 'border-color: var(--brand)' : ''">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px">
+              <strong style="font-size:15px">{{ p.name }}</strong>
+              <NSpace size="small" :wrap="false">
+                <NTag v-if="p.isActive && p.enabled !== false" size="tiny" type="success" :bordered="false">当前激活</NTag>
+                <NTag v-else-if="p.enabled === false" size="tiny" type="warning" :bordered="false">已停用</NTag>
               </NSpace>
             </div>
-            <NCheckboxGroup v-model:value="previewIndices">
-              <div v-for="(b, idx) in (previewVersionDetail.blocks || [])" :key="idx" style="margin-bottom:10px; padding:8px 10px; background:var(--paper-bg-soft); border-radius:6px">
-                <NCheckbox :value="idx"><strong style="color:var(--brand)">{{ b.title || ('模块 ' + (idx + 1)) }}</strong></NCheckbox>
-                <MarkdownView :text="blockText(b)" compact />
-              </div>
-            </NCheckboxGroup>
+            <div class="muted-sm" style="margin:10px 0 4px; word-break:break-all">接口：{{ p.baseUrl }}</div>
+            <div class="muted-sm" style="word-break:break-all">模型：{{ p.model }}</div>
+            <div class="muted-sm" style="margin-top:4px; display:flex; align-items:center; gap:8px; flex-wrap:wrap">
+              <span style="word-break:break-all">密钥：{{ revealedKeys[p.id] !== undefined ? revealedKeys[p.id] : (p.apiKeyMasked || '未设置') }}</span>
+              <NButton size="tiny" quaternary type="primary" :loading="revealingId === p.id" @click="toggleRevealCard(p)">{{ revealedKeys[p.id] !== undefined ? '隐藏' : '查看' }}</NButton>
+              <NButton v-if="revealedKeys[p.id]" size="tiny" quaternary type="info" @click="copyKeyText(revealedKeys[p.id])">复制</NButton>
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:14px">
+              <NButton v-if="!p.isActive || p.enabled === false" size="tiny" type="primary" @click="activateProvider(p)">设为激活</NButton>
+              <NButton size="tiny" type="info" secondary :loading="testingRowId === p.id" @click="testProviderRow(p)">测试</NButton>
+              <NButton size="tiny" secondary @click="toggleProvider(p)">{{ p.enabled !== false ? '停用' : '启用' }}</NButton>
+              <NButton size="tiny" @click="openProvider(p)">编辑</NButton>
+              <NButton size="tiny" type="error" quaternary @click="deleteProvider(p)">移除</NButton>
+            </div>
           </div>
-        </NTabPane>
-      </NTabs>
+        </div>
+      </NSpin>
     </NCard>
 
     <!-- 提供商精准测试弹窗 -->
@@ -382,55 +389,65 @@ onBeforeUnmount(() => { if (pollTimer) clearInterval(pollTimer) })
         </NAlert>
         <div class="muted-sm">目标接口：{{ testResult.baseUrl }}</div>
         <div class="muted-sm">测试模型：{{ testResult.model }} · 耗时 {{ testResult.latencyMs }} ms<span v-if="testResult.providerId"> · 提供商 #{{ testResult.providerId }}</span></div>
-      </template>
-    </NModal>
-
-    <!-- 提供商弹窗 -->
-    <NModal v-model:show="showProviderModal" preset="card" :title="providerForm.id ? '编辑提供商' : '新增提供商'" style="width:min(520px,92vw)" :bordered="false">
-      <NForm label-placement="top">
-        <NFormItem label="自定义名称"><NInput v-model:value="providerForm.name" placeholder="如 DeepSeek 官方 / Kimi / 通义千问" /></NFormItem>
-        <NFormItem label="Base URL"><NInput v-model:value="providerForm.baseUrl" placeholder="https://api.deepseek.com" /></NFormItem>
-        <NFormItem label="模型名 Model"><NInput v-model:value="providerForm.model" placeholder="deepseek-chat" /></NFormItem>
-        <NFormItem :label="providerForm.id ? 'API Key（留空保持原密钥不变；测试时也会用原密钥）' : 'API Key'"><NInput v-model:value="providerForm.apiKeyInput" type="password" show-password-on="click" placeholder="sk-..." /></NFormItem>
-        <NFormItem label="是否启用"><NSwitch v-model:value="providerForm.enabled" /></NFormItem>
-      </NForm>
-      <template #footer>
-        <div style="display:flex; justify-content:space-between; width:100%">
-          <NButton secondary type="info" :loading="testing" @click="testFormProvider">测试当前表单配置</NButton>
-          <NSpace justify="end">
-            <NButton @click="showProviderModal = false">取消</NButton>
-            <NButton type="primary" @click="saveProvider">保存</NButton>
-          </NSpace>
+        <div v-if="!testResult.ok && /404|does not exist|no access|not found/i.test(String(testResult.error || ''))" class="muted-sm" style="margin-top:8px; color:#e05252; line-height:1.5">
+          排查建议：① 模型名是否写错或选成了向量/绘图等非对话模型；② 该平台是否尚未在你的账号开通此型号（点「拉取可用模型」挑选对话型号，或在控制台复制已开通的 ep- 接入点 ID 填入模型框）。
         </div>
       </template>
     </NModal>
 
-    <!-- 提示词弹窗 -->
-    <NModal v-model:show="showPromptModal" preset="card" title="编辑提示词（另存新版本）" style="width:min(760px,92vw)" :bordered="false">
+    <!-- 提供商弹窗（模板预填 + 自定义自由编辑） -->
+    <NModal v-model:show="showProviderModal" preset="card" :title="providerForm.id ? '编辑我的模型配置' : '新增我的模型配置'" style="width:min(600px,94vw)" :bordered="false">
       <NForm label-placement="top">
-        <NFormItem label="槽位 Key"><NInput v-model:value="promptForm.slotKey" disabled /></NFormItem>
-        <NFormItem label="版本说明 Note"><NInput v-model:value="promptForm.note" /></NFormItem>
-        <NFormItem label="提示词正文"><NInput v-model:value="promptForm.content" type="textarea" :rows="12" style="font-family:monospace" /></NFormItem>
-      </NForm>
-      <template #footer>
-        <NSpace justify="end">
-          <NButton @click="showPromptModal = false">取消</NButton>
-          <NButton type="primary" @click="savePrompt">保存新版本</NButton>
-        </NSpace>
-      </template>
-    </NModal>
+        <NFormItem label="服务商模板（选择后自动填好接口地址与推荐模型，下方每项仍可自由改）">
+          <NSelect :value="selectedPresetKey" :options="presetGroupOptions" @update:value="onPresetChange" />
+        </NFormItem>
 
-    <!-- 新建任务弹窗 -->
-    <NModal v-model:show="showTaskCreate" preset="card" title="创建固定 DAG 解析任务" style="width:min(520px,92vw)" :bordered="false">
-      <NForm label-placement="top">
-        <NFormItem label="目标题目 qid 或数字 ID"><NInput v-model:value="taskForm.questionIdText" placeholder="如 2009-1" /></NFormItem>
-        <NFormItem label="解析模块序列（用逗号分隔，每个模块对应 DAG 一步）"><NInput v-model:value="taskForm.modules" type="textarea" rows="2" /></NFormItem>
+        <div v-if="currentPreset" class="preset-hint">
+          <div style="flex:1; min-width:0">{{ currentPreset.docsHint }}</div>
+          <NButton v-if="currentPreset.keyUrl" size="tiny" type="primary" tag="a" :href="currentPreset.keyUrl" target="_blank" rel="noopener" style="flex-shrink:0">官方 Key 控制台 ↗</NButton>
+        </div>
+
+        <NFormItem label="自定义名称"><NInput v-model:value="providerForm.name" :input-props="{ autocomplete: 'off' }" placeholder="如 DeepSeek 官方 / Kimi / 我的专属网关" /></NFormItem>
+        <NFormItem label="Base URL（OpenAI 兼容接口前缀，无需加 /chat/completions）"><NInput v-model:value="providerForm.baseUrl" :input-props="{ autocomplete: 'off' }" placeholder="如 https://api.xxx.com/v1，支持任意自定义地址" /></NFormItem>
+        <NFormItem label="模型名 Model（下拉挑选 / 拉取可用模型 / 直接输入回车自定义）">
+          <div style="width:100%">
+            <div style="display:flex; gap:8px; width:100%">
+              <NSelect
+                style="flex:1; min-width:0"
+                v-model:value="providerForm.model"
+                :options="modelSelectOptions"
+                :render-label="renderModelLabel"
+                :input-props="modelInputProps"
+                filterable
+                tag
+                placeholder="下拉挑选，或直接输入模型名后回车"
+                @blur="onModelBlur"
+              />
+              <NButton secondary type="info" :loading="loadingModels" @click="fetchRemoteModels">拉取可用模型</NButton>
+            </div>
+            <div v-if="modelVisionHint" style="margin-top:6px; font-size:12px; line-height:1.5" :style="{ color: modelVisionHint.isError ? '#e05252' : (modelVisionHint.ok ? 'var(--brand)' : 'var(--ink-muted, #8a94a6)'), fontWeight: modelVisionHint.isError ? 600 : 400 }">{{ modelVisionHint.text }}</div>
+          </div>
+        </NFormItem>
+        <NFormItem>
+          <template #label>
+            <div style="display:flex; justify-content:space-between; align-items:center; width:100%; gap:8px">
+              <span>{{ providerForm.id ? 'API Key（不修改可直接保存；点右侧可查看当前密钥）' : 'API Key（仅保存在你自己的账号下）' }}</span>
+              <NButton v-if="providerForm.id" size="tiny" quaternary type="primary" :loading="formRevealing" @click="revealIntoForm">查看当前密钥</NButton>
+            </div>
+          </template>
+          <NInput v-model:value="providerForm.apiKeyInput" type="password" show-password-on="click" :input-props="apiKeyInputProps" placeholder="sk-..." />
+        </NFormItem>
+        <NFormItem label="是否启用"><NSwitch v-model:value="providerForm.enabled" /></NFormItem>
       </NForm>
       <template #footer>
-        <NSpace justify="end">
-          <NButton @click="showTaskCreate = false">取消</NButton>
-          <NButton type="primary" @click="createTask">创建</NButton>
-        </NSpace>
+        <div style="display:flex; justify-content:space-between; width:100%; gap:10px; flex-wrap:wrap">
+          <NButton secondary type="info" :loading="testing" :disabled="testingSaving || savingProvider" @click="testFormProvider">仅测试连接</NButton>
+          <NSpace justify="end">
+            <NButton :disabled="testingSaving" @click="showProviderModal = false">取消</NButton>
+            <NButton secondary :loading="savingProvider" :disabled="testingSaving" @click="saveProvider()">直接保存</NButton>
+            <NButton type="primary" :loading="testingSaving" :disabled="savingProvider" @click="testAndSaveProvider">测试并保存</NButton>
+          </NSpace>
+        </div>
       </template>
     </NModal>
   </div>
@@ -438,7 +455,6 @@ onBeforeUnmount(() => { if (pollTimer) clearInterval(pollTimer) })
 
 <style scoped>
 .provider-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
-.prov-card { padding: 14px 16px; }
-.prompt-pre { white-space: pre-wrap; word-break: break-all; font-size: 12px; background: var(--paper-bg-soft); padding: 10px; border-radius: 8px; margin: 10px 0 0; color: var(--ink-secondary); }
-.step-out { margin-top: 6px; max-height: 160px; overflow-y: auto; background: var(--paper-bg-soft); padding: 8px 10px; border-radius: 6px; }
+.prov-card { padding: 16px 18px; }
+.preset-hint { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--paper-bg-soft); border: 1px solid var(--border-soft); border-radius: 8px; padding: 10px 12px; margin: -4px 0 14px; font-size: 12.5px; line-height: 1.6; color: var(--ink-secondary); }
 </style>

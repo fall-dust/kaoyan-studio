@@ -25,15 +25,18 @@ public class UndoService {
     private final AuditService auditService;
     private final ObjectMapper objectMapper;
     private final com.kaoyan.studio.security.OwnershipGuard guard;
+    private final com.kaoyan.studio.modules.bank.PoolService poolService;
 
     public UndoService(UndoBatchMapper batchMapper, JdbcTemplate jdbc, SnapshotStore snapshots, AuditService auditService,
-                       ObjectMapper objectMapper, com.kaoyan.studio.security.OwnershipGuard guard) {
+                       ObjectMapper objectMapper, com.kaoyan.studio.security.OwnershipGuard guard,
+                       com.kaoyan.studio.modules.bank.PoolService poolService) {
         this.batchMapper = batchMapper;
         this.jdbc = jdbc;
         this.snapshots = snapshots;
         this.auditService = auditService;
         this.objectMapper = objectMapper;
         this.guard = guard;
+        this.poolService = poolService;
     }
 
     /** 预演：只查不改，计算真实影响范围并生成待确认批次 */
@@ -49,15 +52,16 @@ public class UndoService {
             case "BANK_DELETE" -> {
                 if (ids.isEmpty()) throw new BizException("请先选择要删除的题库");
                 Long wrongCount = jdbc.queryForObject("SELECT COUNT(*) FROM studio_bank WHERE kind='WRONG' AND id IN (" + placeholders(ids.size()) + ")", Long.class, ids.toArray());
-                if (wrongCount != null && wrongCount > 0) throw new BizException("全局错题库不可删除（错题库只有一个，可清空或调整成员）");
+                if (wrongCount != null && wrongCount > 0) throw new BizException("错题库已锁定，不可删除（可在库内排除或移出错题池）");
                 Integer memberCount = jdbc.queryForObject("SELECT COUNT(*) FROM studio_bank_item WHERE bank_id IN (" + placeholders(ids.size()) + ")", Integer.class, ids.toArray());
-                Integer viewCount = jdbc.queryForObject("SELECT COUNT(DISTINCT view_id) FROM studio_view_bank WHERE bank_id IN (" + placeholders(ids.size()) + ")", Integer.class, ids.toArray());
+                Integer viewCount = jdbc.queryForObject("SELECT COUNT(DISTINCT view_id) FROM studio_view_source WHERE bank_id IN (" + placeholders(ids.size()) + ")", Integer.class, ids.toArray());
                 impact.put("bankCount", ids.size());
                 impact.put("memberCount", memberCount);
                 impact.put("viewCount", viewCount);
                 impact.put("questionCount", 0);
-                summary = "删除 " + ids.size() + " 个题库";
-                warning = "仅删除题库与归属关系，题目本体不会被删除。若题库正被视图整库挂载，相关挂载关系也会一并解除。";
+                List<String> delBankNames = jdbc.queryForList("SELECT name FROM studio_bank WHERE id IN (" + placeholders(ids.size()) + ")", String.class, ids.toArray());
+                summary = "删除题库" + briefNames(delBankNames, 2);
+                warning = "仅删除题库与成员关系，题目本体不会被删除。视图已导入的快照题单完全保留，仅解除来源库同步记录（视图内该来源关联）。可点击右上角顶栏的「撤回」图标恢复。";
             }
             case "BANK_ITEM_ADD" -> {
                 Long bankId = requiredLong(payload, "bankId");
@@ -66,8 +70,9 @@ public class UndoService {
                 impact.put("bankCount", 1);
                 impact.put("questionCount", qids.size());
                 impact.put("memberCount", qids.size());
-                summary = "向题库「" + bankName(bankId) + "」加入 " + qids.size() + " 道题";
-                warning = "以共享方式加入（原题库仍保留同一题目），可在 30 分钟内通过底部撤回移回。";
+                String addBrief = briefQuestions(qids, 2, 14);
+                summary = "向题库「" + bankName(bankId) + "」加入 " + qids.size() + " 道题" + (addBrief.isEmpty() ? "" : "：" + addBrief);
+                warning = "以共享方式加入（原题库仍保留同一题目），可在 30 分钟内点击右上角顶栏的「撤回」图标移回。";
             }
             case "POOL_SET" -> {
                 List<Long> qids = toLongList(payload.get("questionIds"));
@@ -75,8 +80,9 @@ public class UndoService {
                 boolean targetIn = Boolean.parseBoolean(String.valueOf(payload.getOrDefault("inPool", true)));
                 impact.put("questionCount", qids.size());
                 impact.put("memberCount", qids.size());
-                summary = (targetIn ? "将 " + qids.size() + " 道题加入错题库" : "把 " + qids.size() + " 道题移出错题库");
-                warning = "只调整你的错题库成员状态，不删除题目本体与作答记录，可在底部一键撤回。";
+                String poolBrief = briefQuestions(qids, 2, 14);
+                summary = (targetIn ? "将 " + qids.size() + " 道题加入错题库" : "把 " + qids.size() + " 道题移出错题库") + (poolBrief.isEmpty() ? "" : "：" + poolBrief);
+                warning = "只调整你的错题库成员状态，不删除题目本体与作答记录，可点击右上角顶栏的「撤回」图标一键还原。";
             }
             case "BANK_ITEM_REMOVE" -> {
                 Long bankId = requiredLong(payload, "bankId");
@@ -96,7 +102,8 @@ public class UndoService {
                 impact.put("bankCount", 1);
                 impact.put("questionCount", Math.max(hit == null ? 0 : hit, metaAffected));
                 impact.put("memberCount", (hit == null ? 0 : hit) + metaAffected);
-                summary = "从题库「" + bankName + "」移出 " + qids.size() + " 道题";
+                String rmBrief = briefQuestions(qids, 2, 14);
+                summary = "从题库「" + bankName + "」移出 " + qids.size() + " 道题" + (rmBrief.isEmpty() ? "" : "：" + rmBrief);
                 warning = isWrong
                         ? "移出错题库会把对应错题标记为「手动移出」，不再计入全局错题库；后续可在错题管理中恢复。题目本体与首刷成绩保留。"
                         : "只解除题库与题目的挂载关系，不会删除题目本体，也不影响其他题库中的同一道题。";
@@ -107,21 +114,23 @@ public class UndoService {
                 if (qids.isEmpty()) throw new BizException("请先选择要移动的题目");
                 impact.put("bankCount", 2);
                 impact.put("questionCount", qids.size());
-                summary = "将 " + qids.size() + " 道题跨库移动到「" + bankName(targetBankId) + "」";
+                String mvBrief = briefQuestions(qids, 2, 14);
+                summary = "将 " + qids.size() + " 道题跨库移动到「" + bankName(targetBankId) + "」" + (mvBrief.isEmpty() ? "" : "：" + mvBrief);
                 warning = "题目会先从当前库移出，再追加到目标库末尾；若需要保留在原库请改用「加入目标库」（复制）。";
             }
             case "QUESTION_DELETE" -> {
                 List<Long> qids = toLongList(payload.get("questionIds"));
                 if (qids.isEmpty()) throw new BizException("请先选择要删除的题目");
                 Integer memberCount = countByIds("studio_bank_item", "question_id", qids);
-                Integer viewCount = jdbc.queryForObject("SELECT COUNT(DISTINCT view_id) FROM studio_view_question WHERE question_id IN (" + placeholders(qids.size()) + ")", Integer.class, qids.toArray());
+                Integer viewCount = jdbc.queryForObject("SELECT COUNT(DISTINCT view_id) FROM studio_view_item WHERE question_id IN (" + placeholders(qids.size()) + ")", Integer.class, qids.toArray());
                 Integer recordCount = countByIds("studio_answer_record", "question_id", qids);
                 impact.put("questionCount", qids.size());
                 impact.put("memberCount", memberCount);
                 impact.put("viewCount", viewCount);
                 impact.put("recordCount", recordCount);
-                summary = "彻底删除 " + qids.size() + " 道题目本体";
-                warning = "这是彻底删除：题目题干、解析、全部题库成员关系、视图直挂、AI 版本以及你的首刷作答档案都会一并删除。仅限确认弃用的题目使用，可在 30 分钟内完整撤回。";
+                String qDelBrief = briefQuestions(qids, 2, 18);
+                summary = "彻底删除 " + qids.size() + " 道题目" + (qDelBrief.isEmpty() ? "本体" : "：" + qDelBrief);
+                warning = "这是彻底删除：题目题干、解析、全部题库成员关系、视图题单中的对应行、AI 版本以及最近判分摘要都会一并删除（已封存批次的自包含快照保留）。仅限确认弃用的题目使用，可在 30 分钟内完整撤回。";
             }
             case "MOUNT_REMOVE" -> {
                 Long viewId = requiredLong(payload, "viewId");
@@ -134,8 +143,8 @@ public class UndoService {
                 impact.put("bankCount", bankIds.size());
                 impact.put("questionCount", qids.size());
                 impact.put("memberCount", cnt);
-                summary = "取消视图「" + viewName + "」的 " + (bankIds.size() + qids.size()) + " 项挂载";
-                warning = "取消后该视图将实时减少对应来源题目（若某题同时被其他整库挂载覆盖，仍会保留在视图中）。";
+                summary = "调整视图「" + viewName + "」的题单/来源（" + bankIds.size() + " 个来源库关联、" + qids.size() + " 道快照题）";
+                warning = "按所选移出视图题单中的对应快照题或解除来源库同步记录，不删除题目本体，也不影响题库成员。";
             }
             case "GROUP_DELETE" -> {
                 List<Long> gids = toLongList(payload.get("groupIds") != null ? payload.get("groupIds") : payload.get("ids"));
@@ -143,15 +152,77 @@ public class UndoService {
                 Integer bankCount = countByIds("studio_bank", "group_id", gids);
                 impact.put("groupCount", gids.size());
                 impact.put("bankCount", bankCount);
-                summary = "删除 " + gids.size() + " 个题库展示分组";
-                warning = "只解散左侧列表的收纳分组，组内题库会回到「未分组」区域，题库内容与成员完全不受影响。";
+                List<String> grpNames = jdbc.queryForList("SELECT name FROM studio_bank_group WHERE id IN (" + placeholders(gids.size()) + ")", String.class, gids.toArray());
+                summary = "解散分组" + briefNames(grpNames, 2);
+                warning = "只解散左侧列表的展示分组，组内题库会回到「未分类」区域，其内容与成员完全不受影响，撤回后可完整还原。";
             }
-            case "VIEW_DELETE" -> {
+            case "FAV_UNSTAR" -> {
+                List<Long> qids = toLongList(payload.get("questionIds"));
+                if (qids.isEmpty()) throw new BizException("请先选择要取消收藏的题");
+                String in = inSql(qids);
+                List<Object> args = new ArrayList<>(); args.add(CurrentUser.uidOrNull()); args.addAll(qids);
+                Long itemCnt = jdbc.queryForObject("SELECT COUNT(*) FROM studio_fav_item fi JOIN studio_fav_folder f ON f.id=fi.folder_id WHERE f.uid=? AND fi.question_id IN " + in, Long.class, args.toArray());
+                impact.put("questionCount", qids.size());
+                impact.put("folderItemCount", itemCnt == null ? 0 : itemCnt);
+                String favBrief = briefQuestions(qids, 2, 14);
+                summary = "取消收藏 " + qids.size() + " 道题" + (favBrief.isEmpty() ? "" : "：" + favBrief) + ((itemCnt == null ? 0 : itemCnt) > 0 ? "（同时移出所在收藏夹）" : "");
+                warning = "题目本身、作答记录与笔记均不受影响，可在右上角「撤回」恢复星标与原收藏夹归属。";
+            }
+            case "FAV_ITEM_REMOVE" -> {
+                Long folderId = requiredLong(payload, "folderId");
+                List<Long> qids = toLongList(payload.get("questionIds"));
+                if (qids.isEmpty()) throw new BizException("请先选择要移出的题目");
+                String fname = String.valueOf(mustRow("studio_fav_folder", folderId).get("name"));
+                impact.put("folderName", fname);
+                impact.put("questionCount", qids.size());
+                String favRmBrief = briefQuestions(qids, 2, 14);
+                summary = "从收藏夹「" + fname + "」移出 " + qids.size() + " 道题" + (favRmBrief.isEmpty() ? "" : "：" + favRmBrief);
+                warning = "仅从本收藏夹移出，不取消全局加星，不影响其他收藏夹；可在 30 分钟内撤回。";
+            }
+            case "FAV_FOLDER_DELETE" -> {
+                Long fid = requiredLong(payload, "id");
+                Map<String, Object> row = mustRow("studio_fav_folder", fid);
+                String fname = String.valueOf(row.get("name"));
+                Integer cnt = countByIds("studio_fav_item", "folder_id", List.of(fid));
+                impact.put("itemCount", cnt == null ? 0 : cnt);
+                summary = "删除收藏夹「" + fname + "」";
+                warning = "只删除该收藏夹容器及夹内挂载关系，题目本身与加星收藏状态保持不变（仍可在「全部收藏」中找到），可在 30 分钟内撤回完整恢复。";
+            }
+            case "NOTE_DELETE" -> {
+                Long id = requiredLong(payload, "id");
+                Map<String, Object> row = mustRow("studio_note", id);
+                Integer linkCnt = countByIds("studio_note_question", "note_id", List.of(id));
+                impact.put("questionCount", linkCnt == null ? 0 : linkCnt);
+                summary = "删除笔记「" + row.get("title") + "」";
+                warning = "笔记正文与全部题目关联将被删除（不删除关联的题目本身），可在 30 分钟内通过右上角「撤回」完整恢复。";
+            }
+            case "VIEW_GROUP_DELETE" -> {
+                List<Long> gids = toLongList(payload.get("groupIds") != null ? payload.get("groupIds") : payload.get("ids"));
+                if (gids.isEmpty()) throw new BizException("请先选择要解散的分组");
+                Integer viewCount = countByIds("studio_view_def", "group_id", gids);
+                impact.put("groupCount", gids.size());
+                impact.put("viewCount", viewCount);
+                List<String> vgrpNames = jdbc.queryForList("SELECT name FROM studio_view_group WHERE id IN (" + placeholders(gids.size()) + ")", String.class, gids.toArray());
+                summary = "解散视图分组" + briefNames(vgrpNames, 2);
+                warning = "只解散视图管理里的收纳分组，组内研习卷回到「未分组」；研习卷题单、作答记录与菜单入口完全不受影响，撤回后可恢复分组与归属。";
+            }            case "VIEW_DELETE" -> {
                 List<Long> vids = toLongList(payload.get("ids") != null ? payload.get("ids") : payload.get("viewIds"));
                 if (vids.isEmpty()) throw new BizException("请先选择要删除的视图");
+                Set<Long> menuIds = findMenuIdsForViews(vids);
                 impact.put("viewCount", vids.size());
-                summary = "删除 " + vids.size() + " 个动态视图及其挂载配置";
-                warning = "会一并移除该视图在菜单中的挂载入口。题库与题目本体不受影响，可在 30 分钟内完整撤回。";
+                impact.put("menuCount", menuIds.size());
+                String vIn = inSql(vids);
+                Object[] vArgs = vids.toArray();
+                Long sessionCount = jdbc.queryForObject("SELECT COUNT(*) FROM studio_study_session WHERE view_id IN " + vIn, Long.class, vArgs);
+                Long drillCount = jdbc.queryForObject("SELECT COUNT(*) FROM studio_drill_round WHERE view_id IN " + vIn, Long.class, vArgs);
+                impact.put("sessionCount", sessionCount == null ? 0L : sessionCount);
+                impact.put("drillProgressCount", drillCount == null ? 0L : drillCount);
+                List<String> delViewNames = jdbc.queryForList("SELECT name FROM studio_view_def WHERE id IN " + vIn, String.class, vArgs);
+                summary = "删除视图" + briefNames(delViewNames, 2) + (menuIds.isEmpty() ? "" : "，并撤下 " + menuIds.size() + " 个菜单入口");
+                warning = (menuIds.isEmpty()
+                        ? "当前没有菜单入口指向该视图。"
+                        : "菜单入口只是快捷方式：删除视图会将这 " + menuIds.size() + " 个入口一并撤下（含其它空间挂的同一视图入口），其它独立视图不受影响。")
+                        + "该视图名下的作答批次、作答明细与复现进度会一并清除（题库、题目本体与全局错题池不受影响）；30 分钟内撤回可将视图、题单、挂载来源、菜单入口与全部作答批次明细一并还原。";
             }
             case "OPS_DELETE" -> {
                 String kind = String.valueOf(payload.get("kind"));
@@ -159,24 +230,6 @@ public class UndoService {
                 String[] sw = describeOpsDelete(kind, id, impact);
                 summary = sw[0];
                 warning = sw[1];
-            }
-            case "AI_VERSION_DELETE" -> {
-                long vid = requiredLong(payload, "versionId");
-                List<Map<String, Object>> vs = jdbc.queryForList("SELECT label, version_code FROM studio_ai_answer_version WHERE id=?", vid);
-                if (vs.isEmpty()) throw new BizException(404, "AI 版本不存在或已被删除");
-                impact.put("versionCount", 1);
-                summary = "删除 AI 解析版本「" + vs.get(0).get("label") + "」";
-                warning = "该 AI 解析版本将从版本列表中移除（不影响其他版本与题干），可在底部撤回栏一键恢复。";
-            }
-            case "PAPER_DELETE" -> {
-                long pid = requiredLong(payload, "paperId");
-                List<Map<String, Object>> ps = jdbc.queryForList("SELECT title FROM studio_paper WHERE id=?", pid);
-                if (ps.isEmpty()) throw new BizException(404, "试卷不存在或已被删除");
-                Integer bankCnt = jdbc.queryForObject("SELECT COUNT(*) FROM studio_bank WHERE paper_id=? AND kind='PAPER'", Integer.class, pid);
-                impact.put("paperCount", 1);
-                impact.put("bankCount", bankCnt == null ? 0 : bankCnt);
-                summary = "删除试卷「" + ps.get(0).get("title") + "」及其试卷库归属";
-                warning = "只删除试卷元数据与对应试卷题库容器、解除视图整库挂载，题目本体全部保留在总题库中。可在底部撤回栏一键完整恢复。";
             }
             default -> throw new BizException("不支持的危险操作类型：" + actionType);
         }
@@ -208,7 +261,7 @@ public class UndoService {
         return res;
     }
 
-    /** 非破坏性操作免弹窗确认：预演建批次后立即执行，生成可在底部一键撤回的批次 */
+    /** 非破坏性操作免弹窗确认：预演建批次后立即执行，生成可在右上角撤回入口一键撤回的批次 */
     @Transactional
     public Map<String, Object> executeDirect(String actionType, Map<String, Object> payload) {
         Map<String, Object> p = preview(actionType, payload);
@@ -238,11 +291,15 @@ public class UndoService {
         switch (actionType) {
             case "BANK_DELETE" -> {
                 List<Long> ids = toLongList(payload.get("ids") != null ? payload.get("ids") : payload.get("bankIds"));
+                if (!ids.isEmpty()) {
+                    Long lockedCnt = jdbc.queryForObject("SELECT COUNT(*) FROM studio_bank WHERE kind='WRONG' AND id IN (" + placeholders(ids.size()) + ")", Long.class, ids.toArray());
+                    if (lockedCnt != null && lockedCnt > 0) throw new BizException(400, "错题库已锁定，不可删除");
+                }
                 String in = inSql(ids);
-                deleted.put("studio_view_bank", jdbc.queryForList("SELECT * FROM studio_view_bank WHERE bank_id IN " + in, ids.toArray()));
+                deleted.put("studio_view_source", jdbc.queryForList("SELECT * FROM studio_view_source WHERE bank_id IN " + in, ids.toArray()));
                 deleted.put("studio_bank_item", jdbc.queryForList("SELECT * FROM studio_bank_item WHERE bank_id IN " + in, ids.toArray()));
                 deleted.put("studio_bank", jdbc.queryForList("SELECT * FROM studio_bank WHERE id IN " + in, ids.toArray()));
-                jdbc.update("DELETE FROM studio_view_bank WHERE bank_id IN " + in, ids.toArray());
+                jdbc.update("DELETE FROM studio_view_source WHERE bank_id IN " + in, ids.toArray());
                 jdbc.update("DELETE FROM studio_bank_item WHERE bank_id IN " + in, ids.toArray());
                 jdbc.update("DELETE FROM studio_bank WHERE id IN " + in, ids.toArray());
             }
@@ -253,32 +310,29 @@ public class UndoService {
             }
             case "POOL_SET" -> {
                 List<Long> qids = toLongList(payload.get("questionIds"));
+                if (qids == null || qids.isEmpty()) break;
                 boolean targetIn = Boolean.parseBoolean(String.valueOf(payload.getOrDefault("inPool", true)));
-                String in = inSql(qids);
-                List<Object> selectArgs = new ArrayList<>();
-                selectArgs.add(uid);
-                selectArgs.addAll(qids);
-                List<Map<String, Object>> before = jdbc.queryForList("SELECT * FROM studio_question_user_meta WHERE uid=? AND question_id IN " + in, selectArgs.toArray());
-                Set<Long> existed = new HashSet<>();
-                for (Map<String, Object> r : before) existed.add(((Number) r.get("question_id")).longValue());
-                snapshots.merge(updatedBefore, before, "studio_question_user_meta");
-                for (Long qid : qids) {
-                    if (existed.contains(qid)) {
-                        jdbc.update("UPDATE studio_question_user_meta SET in_pool=?, pool_manual_out=?, updated_at=NOW(3) WHERE uid=? AND question_id=?", targetIn ? 1 : 0, targetIn ? 0 : 1, uid, qid);
-                    } else {
-                        jdbc.update("INSERT INTO studio_question_user_meta(uid, question_id, starred, in_pool, pool_manual_out, updated_at) VALUES(?,?,0,?,?,NOW(3))", uid, qid, targetIn ? 1 : 0, targetIn ? 0 : 1);
-                    }
-                }
-                List<Map<String, Object>> allNow = jdbc.queryForList("SELECT * FROM studio_question_user_meta WHERE uid=? AND question_id IN " + in, selectArgs.toArray());
-                for (Map<String, Object> r : allNow) {
-                    Long qid = ((Number) r.get("question_id")).longValue();
-                    if (!existed.contains(qid)) snapshots.merge(inserted, List.of(r), "studio_question_user_meta");
+                snapshotPoolBefore(uid, qids, updatedBefore, inserted);
+                if (targetIn) {
+                    poolService.manualIn(uid, qids);
+                } else {
+                    String in = inSql(qids);
+                    List<Object> selectArgs = new ArrayList<>();
+                    selectArgs.add(uid);
+                    selectArgs.addAll(qids);
+                    List<Map<String, Object>> wbi = jdbc.queryForList(
+                            "SELECT bi.* FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE b.kind='WRONG' AND b.uid=? AND bi.question_id IN " + in,
+                            selectArgs.toArray());
+                    snapshots.merge(deleted, wbi, "studio_bank_item");
+                    poolService.manualOut(uid, qids, false);
+                    jdbc.update("DELETE bi FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE b.kind='WRONG' AND b.uid=? AND bi.question_id IN " + in,
+                            selectArgs.toArray());
                 }
             }
             case "BANK_ITEM_REMOVE" -> {
                 Long bankId = requiredLong(payload, "bankId");
                 List<Long> qids = toLongList(payload.get("questionIds"));
-                applyRemoveMembers(bankId, qids, uid, deleted, updatedBefore);
+                applyRemoveMembers(bankId, qids, uid, deleted, updatedBefore, inserted);
             }
             case "BANK_MOVE" -> {
                 Long targetBankId = requiredLong(payload, "targetBankId");
@@ -286,7 +340,7 @@ public class UndoService {
                 if (qids.isEmpty()) break;
                 Long sourceBankId = payload.get("sourceBankId") != null ? Long.valueOf(String.valueOf(payload.get("sourceBankId"))) : null;
                 if (sourceBankId != null) {
-                    applyRemoveMembers(sourceBankId, qids, uid, deleted, updatedBefore);
+                    applyRemoveMembers(sourceBankId, qids, uid, deleted, updatedBefore, inserted);
                 } else {
                     // 未指定来源库时只从本人私有 USER 库移出，绝不动 SYSTEM 公共库或其他用户私有库
                     List<Object> args = append(qids, targetBankId);
@@ -300,7 +354,7 @@ public class UndoService {
                     for (List<Map<String, Object>> rows : grouped.values()) {
                         Long bid = ((Number) rows.get(0).get("bank_id")).longValue();
                         List<Long> toRm = rows.stream().map(r -> ((Number) r.get("question_id")).longValue()).distinct().toList();
-                        applyRemoveMembers(bid, toRm, uid, deleted, updatedBefore);
+                        applyRemoveMembers(bid, toRm, uid, deleted, updatedBefore, inserted);
                     }
                 }
                 addToBank(targetBankId, qids, uid, updatedBefore, inserted);
@@ -310,8 +364,9 @@ public class UndoService {
                 String in = inSql(qids);
                 String inArgs = qids.toArray().length > 0 ? "IN " + in : "";
                 String[] childTables = {
-                        "studio_bank_item", "studio_view_question", "studio_question_tag", "studio_question_user_meta",
-                        "studio_ai_answer_version", "studio_answer_record", "studio_practice_attempt", "studio_drill_state"
+                        "studio_bank_item", "studio_view_item", "studio_question_tag", "studio_question_user_meta",
+                        "studio_wrong_pool_item", "studio_drill_round_item",
+                        "studio_answer_record", "studio_practice_attempt", "studio_drill_state"
                 };
                 for (String t : childTables) {
                     deleted.put(t, jdbc.queryForList("SELECT * FROM " + t + " WHERE question_id IN " + in, qids.toArray()));
@@ -325,12 +380,12 @@ public class UndoService {
                 List<Long> bankIds = toLongList(payload.get("bankIds"));
                 List<Long> qids = toLongList(payload.get("questionIds"));
                 if (!bankIds.isEmpty()) {
-                    deleted.put("studio_view_bank", jdbc.queryForList("SELECT * FROM studio_view_bank WHERE view_id=? AND bank_id IN (" + placeholders(bankIds.size()) + ")", joinArgs(viewId, bankIds)));
-                    jdbc.update("DELETE FROM studio_view_bank WHERE view_id=? AND bank_id IN (" + placeholders(bankIds.size()) + ")", joinArgs(viewId, bankIds));
+                    deleted.put("studio_view_source", jdbc.queryForList("SELECT * FROM studio_view_source WHERE view_id=? AND bank_id IN (" + placeholders(bankIds.size()) + ")", joinArgs(viewId, bankIds)));
+                    jdbc.update("DELETE FROM studio_view_source WHERE view_id=? AND bank_id IN (" + placeholders(bankIds.size()) + ")", joinArgs(viewId, bankIds));
                 }
                 if (!qids.isEmpty()) {
-                    snapshots.merge(deleted, snapshots.queryRows("studio_view_question", "view_id=? AND question_id IN (" + placeholders(qids.size()) + ")", joinArgs(viewId, qids)), "studio_view_question");
-                    jdbc.update("DELETE FROM studio_view_question WHERE view_id=? AND question_id IN (" + placeholders(qids.size()) + ")", joinArgs(viewId, qids));
+                    snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_view_item WHERE view_id=? AND question_id IN (" + placeholders(qids.size()) + ")", joinArgs(viewId, qids)), "studio_view_item");
+                    jdbc.update("DELETE FROM studio_view_item WHERE view_id=? AND question_id IN (" + placeholders(qids.size()) + ")", joinArgs(viewId, qids));
                 }
             }
             case "GROUP_DELETE" -> {
@@ -343,84 +398,112 @@ public class UndoService {
                 deleted.put("studio_bank_group", jdbc.queryForList("SELECT * FROM studio_bank_group WHERE id IN " + in, gids.toArray()));
                 jdbc.update("DELETE FROM studio_bank_group WHERE id IN " + in, gids.toArray());
             }
-            case "VIEW_DELETE" -> {
+            case "FAV_UNSTAR" -> {
+                List<Long> qids = toLongList(payload.get("questionIds"));
+                String in = inSql(qids);
+                List<Object> mArgs = new ArrayList<>(); mArgs.add(uid); mArgs.addAll(qids);
+                snapshots.merge(updatedBefore, jdbc.queryForList("SELECT * FROM studio_question_user_meta WHERE uid=? AND question_id IN " + in, mArgs.toArray()), "studio_question_user_meta");
+                List<Object> dArgs = new ArrayList<>(); dArgs.add(uid); dArgs.addAll(qids);
+                snapshots.merge(deleted, jdbc.queryForList("SELECT fi.* FROM studio_fav_item fi JOIN studio_fav_folder f ON f.id=fi.folder_id WHERE f.uid=? AND fi.question_id IN " + in, dArgs.toArray()), "studio_fav_item");
+                jdbc.update("DELETE fi FROM studio_fav_item fi JOIN studio_fav_folder f ON f.id=fi.folder_id WHERE f.uid=? AND fi.question_id IN " + in, dArgs.toArray());
+                List<Object> uArgs = new ArrayList<>(); uArgs.add(uid); uArgs.addAll(qids);
+                jdbc.update("UPDATE studio_question_user_meta SET starred=0, starred_at=NULL, updated_at=NOW(3) WHERE uid=? AND question_id IN " + in, uArgs.toArray());
+            }
+            case "FAV_ITEM_REMOVE" -> {
+                Long folderId = requiredLong(payload, "folderId");
+                List<Long> qids = toLongList(payload.get("questionIds"));
+                String in = inSql(qids);
+                List<Object> args = new ArrayList<>(); args.add(folderId); args.addAll(qids);
+                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_fav_item WHERE folder_id=? AND question_id IN " + in, args.toArray()), "studio_fav_item");
+                jdbc.update("DELETE FROM studio_fav_item WHERE folder_id=? AND question_id IN " + in, args.toArray());
+            }
+            case "FAV_FOLDER_DELETE" -> {
+                Long fid = requiredLong(payload, "id");
+                deleted.put("studio_fav_item", jdbc.queryForList("SELECT * FROM studio_fav_item WHERE folder_id=?", fid));
+                jdbc.update("DELETE FROM studio_fav_item WHERE folder_id=?", fid);
+                deleted.put("studio_fav_folder", jdbc.queryForList("SELECT * FROM studio_fav_folder WHERE id=?", fid));
+                jdbc.update("DELETE FROM studio_fav_folder WHERE id=?", fid);
+            }
+            case "NOTE_DELETE" -> {
+                Long id = requiredLong(payload, "id");
+                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_note_question WHERE note_id=?", id), "studio_note_question");
+                jdbc.update("DELETE FROM studio_note_question WHERE note_id=?", id);
+                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_note WHERE id=?", id), "studio_note");
+                jdbc.update("DELETE FROM studio_note WHERE id=?", id);
+            }
+            case "VIEW_GROUP_DELETE" -> {
+                List<Long> gids = toLongList(payload.get("groupIds") != null ? payload.get("groupIds") : payload.get("ids"));
+                String in = inSql(gids);
+                List<Object> gArgs = new ArrayList<>(gids);
+                gArgs.add(uid);
+                updatedBefore.put("studio_view_def", jdbc.queryForList("SELECT * FROM studio_view_def WHERE group_id IN " + in + " AND scope_type='USER' AND uid=?", gArgs.toArray()));
+                jdbc.update("UPDATE studio_view_def SET group_id = NULL WHERE group_id IN " + in + " AND scope_type='USER' AND uid=?", gArgs.toArray());
+                deleted.put("studio_view_group", jdbc.queryForList("SELECT * FROM studio_view_group WHERE id IN " + in, gids.toArray()));
+                jdbc.update("DELETE FROM studio_view_group WHERE id IN " + in, gids.toArray());
+            }            case "VIEW_DELETE" -> {
                 List<Long> vids = toLongList(payload.get("ids") != null ? payload.get("ids") : payload.get("viewIds"));
                 String in = inSql(vids);
-                List<Map<String, Object>> views = jdbc.queryForList("SELECT * FROM studio_view_def WHERE id IN " + in, vids.toArray());
-                deleted.put("studio_view_bank", jdbc.queryForList("SELECT * FROM studio_view_bank WHERE view_id IN " + in, vids.toArray()));
-                deleted.put("studio_view_question", jdbc.queryForList("SELECT * FROM studio_view_question WHERE view_id IN " + in, vids.toArray()));
-                for (Map<String, Object> v : views) {
-                    String vk = String.valueOf(v.get("view_key"));
-                    List<Map<String, Object>> menus = jdbc.queryForList("SELECT * FROM studio_menu_node WHERE view_key = ?", vk);
-                    snapshots.merge(deleted, menus, "studio_menu_node");
-                    if (!menus.isEmpty()) jdbc.update("DELETE FROM studio_menu_node WHERE view_key = ?", vk);
-                }
-                deleted.put("studio_view_def", views);
-                jdbc.update("DELETE FROM studio_view_def WHERE id IN " + in, vids.toArray());
-            }
-            case "OPS_DELETE" -> applyOpsDelete(String.valueOf(payload.get("kind")), requiredLong(payload, "id"), deleted, updatedBefore);
-            case "AI_VERSION_DELETE" -> {
-                long vid = requiredLong(payload, "versionId");
-                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_ai_answer_version WHERE id=?", vid), "studio_ai_answer_version");
-                jdbc.update("DELETE FROM studio_ai_answer_version WHERE id=?", vid);
-            }
-            case "PAPER_DELETE" -> {
-                long pid = requiredLong(payload, "paperId");
-                List<Long> bankIds = jdbc.queryForList("SELECT id FROM studio_bank WHERE paper_id=? AND kind='PAPER'", Long.class, pid);
-                List<Long> viewIds = jdbc.queryForList("SELECT id FROM studio_view_def WHERE paper_id=? AND kind='PAPER'", Long.class, pid);
+                List<Object> vArgList = new ArrayList<>(vids);
+                Object[] vArgs = vArgList.toArray();
 
-                // 按主键去重收集受影响子表快照，保证撤回精确还原且不产生重复主键
-                Map<String, Map<String, Object>> vbMap = new LinkedHashMap<>();
-                if (!bankIds.isEmpty()) {
-                    for (Map<String, Object> r : jdbc.queryForList("SELECT * FROM studio_view_bank WHERE bank_id IN " + inSql(bankIds), bankIds.toArray())) {
-                        vbMap.put(r.get("view_id") + ":" + r.get("bank_id"), r);
-                    }
+                // 1) 作答/研习批次与批次明细（子表先删、撤回时父表先插）
+                List<Long> sessionIds = jdbc.queryForList("SELECT id FROM studio_study_session WHERE view_id IN " + in, Long.class, vArgs);
+                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_study_session WHERE view_id IN " + in, vArgs), "studio_study_session");
+                if (!sessionIds.isEmpty()) {
+                    String sIn = "(" + placeholders(sessionIds.size()) + ")";
+                    Object[] sArgs = sessionIds.toArray();
+                    snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_study_session_item WHERE session_id IN " + sIn, sArgs), "studio_study_session_item");
+                    jdbc.update("DELETE FROM studio_study_session_item WHERE session_id IN " + sIn, sArgs);
                 }
-                if (!viewIds.isEmpty()) {
-                    for (Map<String, Object> r : jdbc.queryForList("SELECT * FROM studio_view_bank WHERE view_id IN " + inSql(viewIds), viewIds.toArray())) {
-                        vbMap.put(r.get("view_id") + ":" + r.get("bank_id"), r);
+                jdbc.update("DELETE FROM studio_study_session WHERE view_id IN " + in, vArgs);
+
+                // 2) 视图级复现进度
+                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_drill_progress WHERE view_id IN " + in, vArgs), "studio_drill_progress");
+                jdbc.update("DELETE FROM studio_drill_progress WHERE view_id IN " + in, vArgs);
+
+                // 3) 仍带外键引用 studio_view_def 的归档挂载/题单表（删除避免 FK 报错，快照保证撤回可完整还原）
+                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM z_archive_studio_view_bank WHERE view_id IN " + in, vArgs), "z_archive_studio_view_bank");
+                jdbc.update("DELETE FROM z_archive_studio_view_bank WHERE view_id IN " + in, vArgs);
+                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM z_archive_studio_view_question WHERE view_id IN " + in, vArgs), "z_archive_studio_view_question");
+                jdbc.update("DELETE FROM z_archive_studio_view_question WHERE view_id IN " + in, vArgs);
+
+                // 4) 菜单入口：精准匹配实际跳转指向本视图的叶子菜单；其下保留的子菜单先提升一层避免 parent_id 孤儿
+                Set<Long> menuIds = findMenuIdsForViews(vids);
+                if (!menuIds.isEmpty()) {
+                    List<Object> mArgs = new ArrayList<>(menuIds);
+                    String mIn = "(" + placeholders(menuIds.size()) + ")";
+                    List<Map<String, Object>> menus = jdbc.queryForList("SELECT * FROM studio_menu_node WHERE id IN " + mIn, mArgs.toArray());
+                    Map<Long, Long> oldParentMap = new HashMap<>();
+                    for (Map<String, Object> m : menus) {
+                        Object pid = m.get("parent_id");
+                        oldParentMap.put(((Number) m.get("id")).longValue(), pid instanceof Number pn ? pn.longValue() : null);
                     }
-                    snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_view_question WHERE view_id IN " + inSql(viewIds), viewIds.toArray()), "studio_view_question");
-                    Map<Long, Map<String, Object>> menuMap = new LinkedHashMap<>();
-                    List<String> vks = jdbc.queryForList("SELECT view_key FROM studio_view_def WHERE id IN " + inSql(viewIds), String.class, viewIds.toArray());
-                    for (String vk : vks) {
-                        for (Map<String, Object> mr : jdbc.queryForList("SELECT * FROM studio_menu_node WHERE view_key=?", vk)) {
-                            menuMap.put(((Number) mr.get("id")).longValue(), mr);
+                    snapshots.merge(deleted, menus, "studio_menu_node");
+                    List<Map<String, Object>> survivingChildren = new ArrayList<>();
+                    for (Map<String, Object> c : jdbc.queryForList("SELECT * FROM studio_menu_node WHERE parent_id IN " + mIn, mArgs.toArray())) {
+                        if (!menuIds.contains(((Number) c.get("id")).longValue())) {
+                            survivingChildren.add(new LinkedHashMap<>(c));
                         }
                     }
-                    if (!menuMap.isEmpty()) {
-                        deleted.put("studio_menu_node", new ArrayList<>(menuMap.values()));
-                        for (String vk : vks) jdbc.update("DELETE FROM studio_menu_node WHERE view_key=?", vk);
+                    if (!survivingChildren.isEmpty()) {
+                        snapshots.merge(updatedBefore, survivingChildren, "studio_menu_node");
+                        for (Map<String, Object> c : survivingChildren) {
+                            Long newPid = oldParentMap.get(c.get("parent_id") instanceof Number pn ? pn.longValue() : null);
+                            jdbc.update("UPDATE studio_menu_node SET parent_id=? WHERE id=?", newPid, ((Number) c.get("id")).longValue());
+                        }
                     }
-                    deleted.put("studio_view_def", jdbc.queryForList("SELECT * FROM studio_view_def WHERE id IN " + inSql(viewIds), viewIds.toArray()));
+                    jdbc.update("DELETE FROM studio_menu_node WHERE id IN " + mIn, mArgs.toArray());
                 }
-                if (!vbMap.isEmpty()) deleted.put("studio_view_bank", new ArrayList<>(vbMap.values()));
-                if (!bankIds.isEmpty()) {
-                    deleted.put("studio_bank_item", jdbc.queryForList("SELECT * FROM studio_bank_item WHERE bank_id IN " + inSql(bankIds), bankIds.toArray()));
-                    deleted.put("studio_bank", jdbc.queryForList("SELECT * FROM studio_bank WHERE id IN " + inSql(bankIds), bankIds.toArray()));
-                }
-                deleted.put("studio_paper", jdbc.queryForList("SELECT * FROM studio_paper WHERE id=?", pid));
 
-                // 按外键安全顺序删除：关联关系 → 视图 → 成员 → 题库 → 试卷
-                if (!viewIds.isEmpty() && !bankIds.isEmpty()) {
-                    List<Object> vbDelArgs = new ArrayList<>(viewIds);
-                    vbDelArgs.addAll(bankIds);
-                    jdbc.update("DELETE FROM studio_view_bank WHERE view_id IN " + inSql(viewIds) + " OR bank_id IN " + inSql(bankIds), vbDelArgs.toArray());
-                } else if (!viewIds.isEmpty()) {
-                    jdbc.update("DELETE FROM studio_view_bank WHERE view_id IN " + inSql(viewIds), viewIds.toArray());
-                } else if (!bankIds.isEmpty()) {
-                    jdbc.update("DELETE FROM studio_view_bank WHERE bank_id IN " + inSql(bankIds), bankIds.toArray());
-                }
-                if (!viewIds.isEmpty()) {
-                    jdbc.update("DELETE FROM studio_view_question WHERE view_id IN " + inSql(viewIds), viewIds.toArray());
-                    jdbc.update("DELETE FROM studio_view_def WHERE id IN " + inSql(viewIds), viewIds.toArray());
-                }
-                if (!bankIds.isEmpty()) {
-                    jdbc.update("DELETE FROM studio_bank_item WHERE bank_id IN " + inSql(bankIds), bankIds.toArray());
-                    jdbc.update("DELETE FROM studio_bank WHERE id IN " + inSql(bankIds), bankIds.toArray());
-                }
-                jdbc.update("DELETE FROM studio_paper WHERE id=?", pid);
+                // 5) 题单成员、挂载来源与视图主表（全部子表先于父表删除）
+                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_view_source WHERE view_id IN " + in, vArgs), "studio_view_source");
+                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_view_item WHERE view_id IN " + in, vArgs), "studio_view_item");
+                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_view_def WHERE id IN " + in, vArgs), "studio_view_def");
+                jdbc.update("DELETE FROM studio_view_source WHERE view_id IN " + in, vArgs);
+                jdbc.update("DELETE FROM studio_view_item WHERE view_id IN " + in, vArgs);
+                jdbc.update("DELETE FROM studio_view_def WHERE id IN " + in, vArgs);
             }
+            case "OPS_DELETE" -> applyOpsDelete(String.valueOf(payload.get("kind")), requiredLong(payload, "id"), deleted, updatedBefore);
             default -> throw new BizException("未知操作类型：" + actionType);
         }
 
@@ -447,8 +530,6 @@ public class UndoService {
             throw new BizException("已超过 30 分钟回撤时限，该批次已锁定");
         }
         snapshots.restore(batch.getSnapshotJson());
-        jdbc.update("UPDATE studio_paper p JOIN studio_bank b ON b.paper_id = p.id AND b.kind <> 'WRONG' " +
-                "SET p.q_count = (SELECT COUNT(*) FROM studio_bank_item bi WHERE bi.bank_id = b.id)");
         batch.setStatus("UNDONE");
         batch.setUndoneAt(LocalDateTime.now());
         batchMapper.updateById(batch);
@@ -473,7 +554,7 @@ public class UndoService {
         return out;
     }
 
-    /** 撤下浮条展示（把 EXECUTED 标记为 UNDONE 状态之外不占用户浮条：将 expires_at 置为当前即到期隐藏，快照保留备查） */
+    /** 撤下浮条展示（把 EXECUTED 标记为 UNDONE 状态之外不在右上角撤回列表中展示：将 expires_at 置为当前即到期隐藏，快照保留备查） */
     public void dismiss(String batchCode) {
         UndoBatch batch = requireBatch(batchCode);
         checkBatchOwner(batch);
@@ -491,49 +572,97 @@ public class UndoService {
 
     // ---------------- 内部工具 ----------------
 
-    private void syncPaperQCountOfBank(Long bankId) {
-        if (bankId == null) return;
-        jdbc.update("UPDATE studio_paper p SET q_count = (SELECT COUNT(*) FROM studio_bank_item bi WHERE bi.bank_id = ?) " +
-                "WHERE p.id = (SELECT b.paper_id FROM studio_bank b WHERE b.id = ? AND b.kind <> 'WRONG' AND b.paper_id IS NOT NULL)", bankId, bankId);
+    /** 查找实际跳转到目标视图的菜单节点 id 集合（匹配规则与前端菜单跳转优先级严格一致，不多删也不漏删）。 */
+    private Set<Long> findMenuIdsForViews(List<Long> vids) {
+        Set<Long> out = new LinkedHashSet<>();
+        if (vids == null || vids.isEmpty()) return out;
+        Set<Long> vidSet = new HashSet<>(vids);
+        List<String> rows = jdbc.queryForList("SELECT view_key FROM studio_view_def WHERE id IN " + inSql(vids), String.class, vids.toArray());
+        Set<String> keys = new HashSet<>(rows);
+        for (Long vid : vids) keys.add(String.valueOf(vid));
+        keys.removeIf(k -> k == null || k.isBlank() || "null".equals(k));
+        for (Map<String, Object> m : jdbc.queryForList("SELECT id, view_key, node_type, config_json FROM studio_menu_node")) {
+            String cfgJson = m.get("config_json") == null ? null : String.valueOf(m.get("config_json"));
+            if (menuMatchesView(m.get("node_type") == null ? null : String.valueOf(m.get("node_type")),
+                    m.get("view_key") == null ? null : String.valueOf(m.get("view_key")), cfgJson, vidSet, keys, objectMapper)) {
+                out.add(((Number) m.get("id")).longValue());
+            }
+        }
+        return out;
+    }
+
+    /** 与前端 AppShell 菜单跳转优先级一致：GROUP 不指向视图；非空 config.url 优先（不匹配则不回落）；其次正数 config.viewId；最后 view_key。 */
+    static boolean menuMatchesView(String nodeType, String viewKey, String configJson, Set<Long> vids, Set<String> keys, ObjectMapper om) {
+        if ("GROUP".equals(nodeType)) return false;
+        com.fasterxml.jackson.databind.JsonNode cfg = null;
+        if (configJson != null && !configJson.isBlank()) {
+            try { cfg = om.readTree(configJson); } catch (Exception ignored) {}
+        }
+        String url = (cfg != null && cfg.get("url") != null && !cfg.get("url").isNull()) ? cfg.get("url").asText("") : "";
+        if (url != null && !url.trim().isEmpty()) {
+            String path = url.trim().split("[?#]", 2)[0];
+            java.util.regex.Matcher mt = java.util.regex.Pattern.compile("(?:^|/)(?:view|menu-view)/([^/]+)$").matcher(path);
+            return mt.find() && keys.contains(mt.group(1));
+        }
+        com.fasterxml.jackson.databind.JsonNode vn = cfg != null ? cfg.get("viewId") : null;
+        double vidNum = Double.NaN;
+        if (vn != null && !vn.isNull()) {
+            try { vidNum = Double.parseDouble(vn.asText("").trim()); } catch (Exception ignored) {}
+        }
+        if (!Double.isNaN(vidNum) && vidNum > 0) return vids.contains((long) vidNum);
+        return viewKey != null && keys.contains(viewKey);
+    }
+
+    private void snapshotPoolBefore(String uid, List<Long> qids,
+                                    Map<String, List<Map<String, Object>>> updatedBefore,
+                                    Map<String, List<Map<String, Object>>> inserted) {
+        if (uid == null || qids == null || qids.isEmpty()) return;
+        String in = "(" + placeholders(qids.size()) + ")";
+        List<Object> args = new ArrayList<>();
+        args.add(uid);
+        args.addAll(qids);
+        List<Map<String, Object>> poolRows = jdbc.queryForList("SELECT * FROM studio_wrong_pool_item WHERE uid=? AND question_id IN " + in, args.toArray());
+        Set<Long> existPool = new HashSet<>();
+        for (Map<String, Object> r : poolRows) existPool.add(((Number) r.get("question_id")).longValue());
+        snapshots.merge(updatedBefore, poolRows, "studio_wrong_pool_item");
+        List<Map<String, Object>> metaRows = jdbc.queryForList("SELECT * FROM studio_question_user_meta WHERE uid=? AND question_id IN " + in, args.toArray());
+        Set<Long> existMeta = new HashSet<>();
+        for (Map<String, Object> r : metaRows) existMeta.add(((Number) r.get("question_id")).longValue());
+        snapshots.merge(updatedBefore, metaRows, "studio_question_user_meta");
+        List<Map<String, Object>> newPoolPk = new ArrayList<>();
+        List<Map<String, Object>> newMetaPk = new ArrayList<>();
+        for (Long qid : qids) {
+            if (!existPool.contains(qid)) { Map<String, Object> m = new LinkedHashMap<>(); m.put("uid", uid); m.put("question_id", qid); newPoolPk.add(m); }
+            if (!existMeta.contains(qid)) { Map<String, Object> m = new LinkedHashMap<>(); m.put("uid", uid); m.put("question_id", qid); newMetaPk.add(m); }
+        }
+        snapshots.merge(inserted, newPoolPk, "studio_wrong_pool_item");
+        snapshots.merge(inserted, newMetaPk, "studio_question_user_meta");
     }
 
     private void applyRemoveMembers(Long bankId, List<Long> qids, String uid,
                                     Map<String, List<Map<String, Object>>> deleted,
-                                    Map<String, List<Map<String, Object>>> updatedBefore) {
+                                    Map<String, List<Map<String, Object>>> updatedBefore,
+                                    Map<String, List<Map<String, Object>>> inserted) {
         if (qids == null || qids.isEmpty()) return;
+        boolean wrongBank = isWrongBank(bankId);
+        if (wrongBank) snapshotPoolBefore(uid, qids, updatedBefore, inserted);
         List<Object> args = new ArrayList<>(Arrays.asList(joinArgs(bankId, qids)));
         String in = "(" + placeholders(qids.size()) + ")";
         List<Map<String, Object>> items = jdbc.queryForList("SELECT * FROM studio_bank_item WHERE bank_id = ? AND question_id IN " + in, args.toArray());
         snapshots.merge(deleted, items, "studio_bank_item");
         jdbc.update("DELETE FROM studio_bank_item WHERE bank_id = ? AND question_id IN " + in, args.toArray());
-        syncPaperQCountOfBank(bankId);
 
-        if (isWrongBank(bankId)) {
-            List<Object> metaArgs = new ArrayList<>();
-            metaArgs.add(uid);
-            metaArgs.addAll(qids);
-            List<Map<String, Object>> metas = jdbc.queryForList("SELECT * FROM studio_question_user_meta WHERE uid = ? AND question_id IN " + in + " AND (in_pool = 1 OR pool_manual_out = 0)", metaArgs.toArray());
-            // 已存在 meta 行的记修改前，未存在的插入 in_pool=1/pool_manual_out=1
-            Map<Long, Boolean> existed = new HashMap<>();
-            for (Map<String, Object> m : metas) existed.put(((Number) m.get("question_id")).longValue(), true);
-            snapshots.merge(updatedBefore, metas, "studio_question_user_meta");
-            for (Long qid : qids) {
-                if (Boolean.TRUE.equals(existed.get(qid))) {
-                    jdbc.update("UPDATE studio_question_user_meta SET pool_manual_out = 1, in_pool = 1 WHERE uid = ? AND question_id = ?", uid, qid);
-                } else {
-                    // 只对确实在错题池动态命中范围外的手动补入题做补行（无 meta 行的纯动态错题本来就有 meta；此处仅兜底）
-                    List<Map<String, Object>> check = jdbc.queryForList("SELECT uid FROM studio_question_user_meta WHERE uid=? AND question_id=?", uid, qid);
-                    if (check.isEmpty()) {
-                        // 未加入过错题池的题不在 bank_item 被删时不强插 meta；若确为动态错题（没有meta不可能在池），跳过即可
-                    }
-                }
-            }
+        if (wrongBank) {
+            // 从错题库移出 = 手动移出池（OUT），bank_item 已在本方法上方快照并删除，无需 PoolService 再清理
+            poolService.manualOut(uid, qids, false);
         }
     }
 
     private void addToBank(Long targetBankId, List<Long> qids, String uid,
                            Map<String, List<Map<String, Object>>> updatedBefore,
                            Map<String, List<Map<String, Object>>> inserted) {
+        guard.assertQuestionsBankCompatible(targetBankId, qids);
+        if (isWrongBank(targetBankId)) snapshotPoolBefore(uid, qids, updatedBefore, inserted);
         Integer maxOrder = jdbc.queryForObject("SELECT COALESCE(MAX(sort_order),0) FROM studio_bank_item WHERE bank_id=?", Integer.class, targetBankId);
         int order = maxOrder == null ? 0 : maxOrder;
         List<Long> newIds = new ArrayList<>();
@@ -549,15 +678,9 @@ public class UndoService {
             List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM studio_bank_item WHERE id IN (" + placeholders(newIds.size()) + ")", newIds.toArray());
             snapshots.merge(inserted, rows, "studio_bank_item");
         }
-        syncPaperQCountOfBank(targetBankId);
         if (isWrongBank(targetBankId)) {
-            List<Object> args = new ArrayList<>();
-            args.add(uid);
-            args.addAll(qids);
-            String in = "(" + placeholders(qids.size()) + ")";
-            List<Map<String, Object>> oldMeta = jdbc.queryForList("SELECT * FROM studio_question_user_meta WHERE uid=? AND question_id IN " + in + " AND pool_manual_out=1", args.toArray());
-            snapshots.merge(updatedBefore, oldMeta, "studio_question_user_meta");
-            jdbc.update("UPDATE studio_question_user_meta SET pool_manual_out=0 WHERE uid=? AND question_id IN " + in, args.toArray());
+            // 快照已在方法开头完成，这里统一走 PoolService 同步池表与 meta 镜像
+            poolService.manualIn(uid, qids);
         }
     }
 
@@ -579,18 +702,56 @@ public class UndoService {
         return r.isEmpty() ? String.valueOf(bankId) : r.get(0);
     }
 
+    /** 名称列表摘要：最多展示 max 个「名称」，超出再加「等 N 个」，用于让撤回条目的 summary 写明具体对象 */
+    private static String briefNames(List<String> names, int max) {
+        if (names == null || names.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        int n = 0;
+        for (String nm : names) {
+            if (nm == null || nm.isBlank()) continue;
+            if (n >= max) break;
+            sb.append("「").append(nm.length() > 24 ? nm.substring(0, 24) + "…" : nm).append("」");
+            n++;
+        }
+        if (names.size() > max) sb.append("等 ").append(names.size()).append(" 个");
+        return sb.toString();
+    }
+
+    /** 题目摘要：取前 count 道题，每道取题干纯文本前 chars 字（超长加 …），题数多于展示数时以「等 N 道」收尾 */
+    private String briefQuestions(List<Long> qids, int count, int chars) {
+        if (qids == null || qids.isEmpty()) return "";
+        List<Long> sub = qids.size() > count ? qids.subList(0, count) : qids;
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT id, stem_md FROM studio_question WHERE id IN " + inSql(sub), sub.toArray());
+        Map<Long, String> byId = new HashMap<>();
+        for (Map<String, Object> r : rows) {
+            byId.put(((Number) r.get("id")).longValue(), r.get("stem_md") == null ? "" : String.valueOf(r.get("stem_md")));
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Long qid : sub) {
+            String st = byId.get(qid);
+            if (st == null) continue;
+            st = st.replaceAll("<[^>]*>", " ").replaceAll("[#*`>_~\\[\\]()]", " ").replaceAll("\\s+", " ").trim();
+            if (st.isEmpty()) continue;
+            if (st.length() > chars) st = st.substring(0, chars) + "…";
+            sb.append("「").append(st).append("」");
+        }
+        if (qids.size() > count) sb.append("等 ").append(qids.size()).append(" 道");
+        return sb.toString();
+    }
+
     private int countByIds(String table, String col, List<Long> ids) {
         Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM " + table + " WHERE " + col + " IN " + inSql(ids), Integer.class, ids.toArray());
         return n == null ? 0 : n;
     }
 
     private int countViewBank(Long viewId, List<Long> bankIds) {
-        Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM studio_view_bank WHERE view_id=? AND bank_id IN (" + placeholders(bankIds.size()) + ")", Integer.class, joinArgs(viewId, bankIds));
+        Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM studio_view_source WHERE view_id=? AND bank_id IN (" + placeholders(bankIds.size()) + ")", Integer.class, joinArgs(viewId, bankIds));
         return n == null ? 0 : n;
     }
 
     private int countViewQuestion(Long viewId, List<Long> qids) {
-        Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM studio_view_question WHERE view_id=? AND question_id IN (" + placeholders(qids.size()) + ")", Integer.class, joinArgs(viewId, qids));
+        Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM studio_view_item WHERE view_id=? AND question_id IN (" + placeholders(qids.size()) + ")", Integer.class, joinArgs(viewId, qids));
         return n == null ? 0 : n;
     }
 
@@ -644,9 +805,38 @@ public class UndoService {
             guard.assertQuestionsReadable(toLongList(payload.get("questionIds")));
             return;
         }
-        if ("OPS_DELETE".equals(actionType) && "kb".equals(String.valueOf(payload.get("kind")))) {
-            // KB 为个人知识库：任何登录用户可删自己的笔记（下方再按 uid 校验归属）
+        if ("OPS_DELETE".equals(actionType) && List.of("kb", "tag", "tag-category").contains(String.valueOf(payload.get("kind")))) {
+            // KB 与我的标签均为个人命名空间数据：任何登录用户可操作自己的，下方按 uid 严格校验归属
             return;
+        }
+        String curUid = CurrentUser.uidOrNull();
+        if ("FAV_UNSTAR".equals(actionType)) {
+            if (!hasAuth("study:self") && !hasAuth("content:read") && !hasAuth("content:write")) {
+                throw new BizException(403, "当前账号缺少学习权限（study:self）");
+            }
+            List<Long> qids = toLongList(payload.get("questionIds"));
+            if (qids.isEmpty()) throw new BizException("请先选择题目");
+            guard.assertQuestionsReadable(qids);
+            return;
+        }
+        switch (actionType) {
+            case "FAV_ITEM_REMOVE" -> {
+                assertOwnUidRow("studio_fav_folder", requiredLong(payload, "folderId"), curUid, "收藏夹");
+                return;
+            }
+            case "FAV_FOLDER_DELETE" -> {
+                assertOwnUidRow("studio_fav_folder", requiredLong(payload, "id"), curUid, "收藏夹");
+                return;
+            }
+            case "NOTE_DELETE" -> {
+                if (!hasAuth("study:self") && !hasAuth("content:read") && !hasAuth("content:write")) {
+                    throw new BizException(403, "当前账号缺少学习权限（study:self）");
+                }
+                assertOwnUidRow("studio_note", requiredLong(payload, "id"), curUid, "笔记");
+                return;
+            }
+            default -> {
+            }
         }
         // 用户私有容器动作：允许 library:own 或 content:write 发起，但目标必须本人私有（SYSTEM 目标仍需 content:write）
         switch (actionType) {
@@ -656,13 +846,17 @@ public class UndoService {
                 if (ids.isEmpty()) throw new BizException(400, "请先指定要删除的题库");
                 assertContainerTargetsWritable("studio_bank", ids, "题库");
                 Long wrongCnt = jdbc.queryForObject("SELECT COUNT(*) FROM studio_bank WHERE kind='WRONG' AND id IN (" + placeholders(ids.size()) + ")", Long.class, ids.toArray());
-                if (wrongCnt != null && wrongCnt > 0) throw new BizException(400, "错题总库不可删除（可清空或调整成员）");
+                if (wrongCnt != null && wrongCnt > 0) throw new BizException(400, "错题库已锁定，不可删除");
                 return;
             }
             case "BANK_ITEM_ADD", "BANK_ITEM_REMOVE" -> {
                 if (!hasContainerPerm()) throw new BizException(403, "当前账号缺少题库管理权限（library:own）");
                 assertContainerTargetsWritable("studio_bank", List.of(requiredLong(payload, "bankId")), "题库");
-                if ("BANK_ITEM_ADD".equals(actionType)) guard.assertQuestionsReadable(toLongList(payload.get("questionIds")));
+                if ("BANK_ITEM_ADD".equals(actionType)) {
+                    List<Long> qids = toLongList(payload.get("questionIds"));
+                    guard.assertQuestionsReadable(qids);
+                    guard.assertQuestionsBankCompatible(requiredLong(payload, "bankId"), qids);
+                }
                 return;
             }
             case "BANK_MOVE" -> {
@@ -671,10 +865,17 @@ public class UndoService {
                 if (payload.get("sourceBankId") != null) {
                     assertContainerTargetsWritable("studio_bank", List.of(Long.valueOf(String.valueOf(payload.get("sourceBankId")))), "来源题库");
                 }
-                guard.assertQuestionsReadable(toLongList(payload.get("questionIds")));
+                List<Long> qids = toLongList(payload.get("questionIds"));
+                guard.assertQuestionsReadable(qids);
+                guard.assertQuestionsBankCompatible(requiredLong(payload, "targetBankId"), qids);
                 return;
             }
-            case "GROUP_DELETE" -> {
+            case "VIEW_GROUP_DELETE" -> {
+                if (!hasContainerPerm()) throw new BizException(403, "当前账号缺少分组管理权限（library:own）");
+                List<Long> gids = toLongList(payload.get("groupIds") != null ? payload.get("groupIds") : payload.get("ids"));
+                assertContainerTargetsWritable("studio_view_group", gids, "视图分组");
+                return;
+            }            case "GROUP_DELETE" -> {
                 if (!hasContainerPerm()) throw new BizException(403, "当前账号缺少分组管理权限（library:own）");
                 List<Long> gids = toLongList(payload.get("groupIds") != null ? payload.get("groupIds") : payload.get("ids"));
                 assertContainerTargetsWritable("studio_bank_group", gids, "分组");
@@ -689,11 +890,6 @@ public class UndoService {
             case "MOUNT_REMOVE" -> {
                 if (!hasContainerPerm()) throw new BizException(403, "当前账号缺少视图管理权限（library:own）");
                 assertContainerTargetsWritable("studio_view_def", List.of(requiredLong(payload, "viewId")), "视图");
-                return;
-            }
-            case "PAPER_DELETE" -> {
-                if (!hasContainerPerm()) throw new BizException(403, "当前账号缺少试卷管理权限（library:own）");
-                assertContainerTargetsWritable("studio_paper", List.of(requiredLong(payload, "paperId")), "试卷");
                 return;
             }
             default -> {
@@ -733,34 +929,23 @@ public class UndoService {
         return rows.get(0);
     }
 
+    private void assertOwnUidRow(String table, long id, String uid, String label) {
+        if (uid == null || uid.isBlank()) throw new BizException(401, "请先登录");
+        Map<String, Object> r = mustRow(table, id);
+        if (!Objects.equals(String.valueOf(r.get("uid")), uid)) {
+            throw new BizException(403, "只能操作本人的私有" + label);
+        }
+    }
+
     private String[] describeOpsDelete(String kind, long id, Map<String, Object> impact) {
         switch (kind) {
-            case "card-module" -> {
-                Map<String, Object> r = mustRow("studio_card_module", id);
-                if (Integer.parseInt(String.valueOf(r.get("is_fixed"))) == 1) throw new BizException("固定模块不可删除（AI 与用户只可修改标题、位置与写法）");
-                Integer fc = jdbc.queryForObject("SELECT COUNT(*) FROM studio_card_module_field WHERE module_id=?", Integer.class, id);
-                impact.put("fieldCount", fc == null ? 0 : fc);
-                return new String[]{"删除题卡模块「" + r.get("title") + "」", "将一并删除该模块下的字段槽位配置，可在 30 分钟内撤回完整恢复。"};
-            }
-            case "data-module" -> {
-                Map<String, Object> r = mustRow("studio_data_module", id);
-                return new String[]{"停用数据模块「" + r.get("title") + "」", "采用软删除（放入回收列表），记录与字段保留，可在 30 分钟内撤回或通过恢复按钮还原。"};
-            }
-            case "data-field" -> {
-                Map<String, Object> r = mustRow("studio_data_module_field", id);
-                return new String[]{"删除数据字段「" + r.get("label") + "」", "字段定义将被移除，可在 30 分钟内撤回恢复。"};
-            }
-            case "data-record" -> {
-                Map<String, Object> r = mustRow("studio_data_module_record", id);
-                return new String[]{"删除数据记录「" + r.get("record_key") + "」", "该记录将被删除，可在 30 分钟内撤回恢复。"};
-            }
             case "kb" -> {
                 Map<String, Object> r = mustRow("studio_kb_doc", id);
                 String uid = CurrentUser.uidOrNull();
                 if (!Objects.equals(r.get("uid"), uid) && !hasAuth("ops:system") && !hasAuth("system:admin")) {
                     throw new BizException(403, "无权删除其他用户的知识库笔记");
                 }
-                return new String[]{"删除知识库笔记「" + r.get("title") + "」", "笔记将被删除，可在 30 分钟内通过底部撤回栏完整恢复。"};
+                return new String[]{"删除知识库笔记「" + r.get("title") + "」", "笔记将被删除，可在 30 分钟内通过右上角顶栏的「撤回」图标完整恢复。"};
             }
             case "daily-line" -> {
                 Map<String, Object> r = mustRow("studio_daily_line", id);
@@ -768,15 +953,19 @@ public class UndoService {
             }
             case "tag" -> {
                 Map<String, Object> r = mustRow("studio_tag", id);
-                Integer useCnt = jdbc.queryForObject("SELECT COUNT(*) FROM studio_question_tag WHERE tag_id=?", Integer.class, id);
+                String curUid = CurrentUser.uidOrNull();
+                if (curUid == null || !curUid.equals(String.valueOf(r.get("uid")))) throw new BizException(403, "只能删除你自己标签管理里的标签，不能删除其他用户的标签");
+                Integer useCnt = jdbc.queryForObject("SELECT COUNT(*) FROM studio_question_tag WHERE tag_id=? AND uid=?", Integer.class, id, curUid);
                 impact.put("questionCount", useCnt == null ? 0 : useCnt);
-                return new String[]{"删除标签「" + r.get("name") + "」", "该标签与题目的关联将一并移除（不删除题目），可在 30 分钟内撤回恢复。"};
+                return new String[]{"删除我的标签「" + r.get("name") + "」（你有 " + (useCnt == null ? 0 : useCnt) + " 道题挂着它）", "只会从你本人的题目上移除这个标签（不删除题目，也不影响其他用户），可在 30 分钟内撤回恢复。"};
             }
             case "tag-category" -> {
                 Map<String, Object> r = mustRow("studio_tag_category", id);
-                Integer tc = jdbc.queryForObject("SELECT COUNT(*) FROM studio_tag WHERE category_id=?", Integer.class, id);
+                String curUid = CurrentUser.uidOrNull();
+                if (curUid == null || !curUid.equals(String.valueOf(r.get("uid")))) throw new BizException(403, "只能删除你自己标签管理里的标签分类，不能删除其他用户的标签分类");
+                Integer tc = jdbc.queryForObject("SELECT COUNT(*) FROM studio_tag WHERE category_id=? AND uid=?", Integer.class, id, curUid);
                 impact.put("tagCount", tc == null ? 0 : tc);
-                return new String[]{"删除标签分类「" + r.get("name") + "」及其下 " + (tc == null ? 0 : tc) + " 个标签", "该分类下的标签与题目标签关联会一并移除，可在 30 分钟内撤回完整恢复。"};
+                return new String[]{"删除我的标签分类「" + r.get("name") + "」及其下 " + (tc == null ? 0 : tc) + " 个标签", "你在这个分类下的标签会一并从你的题目上移除，不影响其他用户；可在 30 分钟内撤回完整恢复。"};
             }
             case "file" -> {
                 Map<String, Object> r = mustRow("studio_sys_file", id);
@@ -788,25 +977,6 @@ public class UndoService {
 
     private void applyOpsDelete(String kind, long id, Map<String, List<Map<String, Object>>> deleted, Map<String, List<Map<String, Object>>> updatedBefore) {
         switch (kind) {
-            case "card-module" -> {
-                mustRow("studio_card_module", id);
-                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_card_module_field WHERE module_id=?", id), "studio_card_module_field");
-                jdbc.update("DELETE FROM studio_card_module_field WHERE module_id=?", id);
-                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_card_module WHERE id=?", id), "studio_card_module");
-                jdbc.update("DELETE FROM studio_card_module WHERE id=?", id);
-            }
-            case "data-module" -> {
-                snapshots.merge(updatedBefore, jdbc.queryForList("SELECT * FROM studio_data_module WHERE id=?", id), "studio_data_module");
-                jdbc.update("UPDATE studio_data_module SET deleted_at=NOW() WHERE id=?", id);
-            }
-            case "data-field" -> {
-                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_data_module_field WHERE id=?", id), "studio_data_module_field");
-                jdbc.update("DELETE FROM studio_data_module_field WHERE id=?", id);
-            }
-            case "data-record" -> {
-                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_data_module_record WHERE id=?", id), "studio_data_module_record");
-                jdbc.update("DELETE FROM studio_data_module_record WHERE id=?", id);
-            }
             case "kb" -> {
                 Map<String, Object> r = mustRow("studio_kb_doc", id);
                 String uid = CurrentUser.uidOrNull();
@@ -821,12 +991,14 @@ public class UndoService {
                 jdbc.update("DELETE FROM studio_daily_line WHERE id=?", id);
             }
             case "tag" -> {
+                assertOwnUidRow("studio_tag", id, CurrentUser.uid(), "标签");
                 snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_question_tag WHERE tag_id=?", id), "studio_question_tag");
                 jdbc.update("DELETE FROM studio_question_tag WHERE tag_id=?", id);
                 snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_tag WHERE id=?", id), "studio_tag");
                 jdbc.update("DELETE FROM studio_tag WHERE id=?", id);
             }
             case "tag-category" -> {
+                assertOwnUidRow("studio_tag_category", id, CurrentUser.uid(), "标签分类");
                 List<Long> tids = jdbc.queryForList("SELECT id FROM studio_tag WHERE category_id=?", Long.class, id);
                 if (!tids.isEmpty()) {
                     String in = inSql(tids);
@@ -847,3 +1019,4 @@ public class UndoService {
         }
     }
 }
+

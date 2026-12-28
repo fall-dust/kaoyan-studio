@@ -1,13 +1,22 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { NButton, NInput, NSelect, NTag, NSpin, NPagination, NEmpty, NDrawer, NDrawerContent, NDescriptions, NDescriptionsItem } from 'naive-ui'
+import { NButton, NInput, NSelect, NTag, NSpin, NPagination, NDrawer, NDrawerContent, NDescriptions, NDescriptionsItem } from 'naive-ui'
+import AppEmpty from '@/components/AppEmpty.vue'
 import { studyApi } from '@/api'
 import MarkdownView from '@/components/MarkdownView.vue'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
+import { useSpaceParam } from '@/utils/spaceEnv'
+import { SUBJECT_CS408, SUBJECT_DB, SUBJECT_ENGLISH, SUBJECT_MATH, SUBJECT_SCOPE_VALUES, normalizeSubjectCode } from '@/utils/subjectScope'
 
 const route = useRoute()
-const scope = ref<'all' | '408' | 'math'>((route.query.scope as any) || 'all')
+const scopeParam = useSpaceParam('scope', '')
+type JudgeScopeVal = 'all' | typeof SUBJECT_CS408 | typeof SUBJECT_MATH | typeof SUBJECT_DB | typeof SUBJECT_ENGLISH
+const normScopeVal = (v: unknown): JudgeScopeVal => {
+  const s = normalizeSubjectCode(String(v ?? ''))
+  return (SUBJECT_SCOPE_VALUES.includes(s) ? s : 'all') as JudgeScopeVal
+}
+const scope = ref<JudgeScopeVal>(normScopeVal(scopeParam.value))
 const filter = ref('all')
 const qType = ref<string | null>(null)
 const kw = ref('')
@@ -31,7 +40,7 @@ async function load() {
   } finally { loading.value = false }
 }
 watch([scope, filter, qType], () => { page.value = 1; load() })
-watch(() => route.query.scope, v => { scope.value = (v as any) || 'all' })
+watch(scopeParam, v => { scope.value = normScopeVal(v) })
 onMounted(load)
 
 function openRow(r: any) { previewRow.value = r; showPreview.value = true }
@@ -48,7 +57,7 @@ function bookLabel(b?: string) { return ({ ds: '数据结构', co: '组成原理
     </div>
 
     <div class="paper-card" style="padding:14px 18px; margin-bottom:14px; display:flex; gap:10px; flex-wrap:wrap; align-items:center">
-      <NSelect v-model:value="scope" style="width:140px" size="small" :options="[{label:'全部科目',value:'all'},{label:'只看 408',value:'408'},{label:'只看数学二',value:'math'}]" />
+      <NSelect v-model:value="scope" style="width:140px" size="small" :options="[{label:'全部科目',value:'all'},{label:'只看 408',value:SUBJECT_CS408},{label:'只看数学（二）',value:SUBJECT_MATH},{label:'只看数据库',value:SUBJECT_DB},{label:'只看英语（二）',value:SUBJECT_ENGLISH}]" />
       <NSelect v-model:value="filter" style="width:160px" size="small" :options="[{label:'全部判分记录',value:'all'},{label:'只看判对题',value:'right'},{label:'只看失分题',value:'wrong'},{label:'只看部分得分题',value:'part'}]" />
       <NSelect v-model:value="qType" style="width:140px" size="small" clearable placeholder="题型筛选（全部）" :options="[{label:'选择题',value:'choice'},{label:'填空题',value:'fill'},{label:'解答题',value:'essay'}]" />
       <NInput v-model:value="kw" size="small" clearable placeholder="搜题号 / 题干 / 章节，回车搜索" style="width:260px" @keyup.enter="page = 1; load()" />
@@ -77,7 +86,7 @@ function bookLabel(b?: string) { return ({ ds: '数据结构', co: '组成原理
             <div v-if="r.noteMd" class="jl-note">{{ r.noteMd.replace(/\n+/g, ' ').slice(0, 130) }}</div>
           </div>
         </div>
-        <div v-if="!rows.length && !loading" class="paper-card" style="padding:40px"><NEmpty description="暂无符合条件的判分记录" /></div>
+        <div v-if="!rows.length && !loading" class="paper-card" style="padding:40px"><AppEmpty description="暂无符合条件的判分记录" /></div>
       </div>
 
       <div style="display:flex; justify-content:center; margin-top:18px">

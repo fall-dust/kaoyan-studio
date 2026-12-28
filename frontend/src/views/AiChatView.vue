@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { NButton, NInput, NSpace, NSpin, NEmpty, NModal, NList, NListItem, NSelect, NTag, useMessage } from 'naive-ui'
+import { useRouter } from 'vue-router'
+import { NAlert, NButton, NInput, NSpace, NSpin, NModal, NList, NListItem, NSelect, NTag, useMessage } from 'naive-ui'
+import AppEmpty from '@/components/AppEmpty.vue'
 import { aiApi, viewApi } from '@/api'
 import { buildViewGroupOptions } from '@/utils/viewScope'
 import MarkdownView from '@/components/MarkdownView.vue'
@@ -9,6 +11,15 @@ import { useDanger } from '@/composables/useDanger'
 
 const message = useMessage()
 const { plainConfirm } = useDanger()
+const router = useRouter()
+const hasOwnActiveModel = ref(true)
+
+async function checkOwnProvider() {
+  try {
+    const list: any[] = (await aiApi.providers()) || []
+    hasOwnActiveModel.value = list.some(p => p.isActive && p.enabled !== false)
+  } catch { /* 保持默认，不打扰已有提示 */ }
+}
 
 const sessions = ref<any[]>([])
 const activeId = ref<number | null>(null)
@@ -48,6 +59,7 @@ async function changeContext(val: string) {
 
 onMounted(async () => {
   loadSessions()
+  checkOwnProvider()
   try { views.value = await viewApi.list() || [] } catch {}
 })
 onUnmounted(() => { if (evtSource) evtSource.close() })
@@ -237,12 +249,18 @@ function scrollBottom() {
               <button class="s-btn del" title="删除" @click="deleteSession(s)">×</button>
             </div>
           </div>
-          <NEmpty v-if="!sessions.length && !loadingList" description="暂无会话" size="small" style="padding:24px 0" />
+          <AppEmpty v-if="!sessions.length && !loadingList" description="暂无会话" size="small" style="padding:24px 0" />
         </div>
       </aside>
 
       <!-- 对话区 -->
       <section class="chat-col">
+        <NAlert v-if="!hasOwnActiveModel" type="warning" :bordered="false" style="margin:10px 12px 0">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap">
+            <span>AI 对话需要使用你自己的模型密钥（系统不提供公共密钥）。请先添加并激活你的 API Key。</span>
+            <NButton size="tiny" type="primary" secondary @click="router.push('/ai/studio')">去 AI 工坊</NButton>
+          </div>
+        </NAlert>
         <div class="chat-context-bar">
           <span class="muted-sm" style="white-space:nowrap">对话上下文：</span>
           <NSelect
@@ -270,13 +288,13 @@ function scrollBottom() {
             </div>
             <div v-else class="draft-welcome">
               <template v-if="activeId">
-                <NEmpty description="开始你的提问（AI 可读取系统真实页面与菜单清单）" />
+                <AppEmpty description="开始你的提问（AI 可读取系统真实页面与菜单清单）" />
               </template>
-              <NEmpty v-else description="新会话草稿 · 发送第一条消息后自动创建会话并生成标题">
+              <AppEmpty v-else description="新会话草稿 · 发送第一条消息后自动创建会话并生成标题">
                 <template #extra>
                   <span class="muted-sm">支持选择上方上下文视图或输入 q:题目ID 绑定题目</span>
                 </template>
-              </NEmpty>
+              </AppEmpty>
             </div>
           </NSpin>
         </div>

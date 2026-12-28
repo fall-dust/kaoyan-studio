@@ -10,6 +10,7 @@ import lombok.Data;
 public class Tag {
     @TableId(type = IdType.AUTO)
     private Long id;
+    private String uid;
     private Long categoryId;
     private String name;
     private Integer sortOrder;

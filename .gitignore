@@ -26,3 +26,7 @@ runtime/
 *.cnf
 .tmp_cred
 *.pid
+
+# Local backups & generated master secrets
+backups/
+backend/data/.ai-master-secret

@@ -27,11 +27,13 @@ public class RbacService {
     private final SessionRegistry sessionRegistry;
     private final com.kaoyan.studio.security.SessionTracker sessionTracker;
     private final com.kaoyan.studio.modules.bank.BankService bankService;
+    private final com.kaoyan.studio.modules.bank.SubjectDictService subjectDictService;
 
     public RbacService(SysUserMapper userMapper, SysRoleMapper roleMapper, SysPermissionMapper permMapper,
                        PasswordEncoder passwordEncoder, SessionRegistry sessionRegistry,
                        com.kaoyan.studio.security.SessionTracker sessionTracker,
-                       @org.springframework.context.annotation.Lazy com.kaoyan.studio.modules.bank.BankService bankService) {
+                       @org.springframework.context.annotation.Lazy com.kaoyan.studio.modules.bank.BankService bankService,
+                       com.kaoyan.studio.modules.bank.SubjectDictService subjectDictService) {
         this.userMapper = userMapper;
         this.roleMapper = roleMapper;
         this.permMapper = permMapper;
@@ -39,6 +41,7 @@ public class RbacService {
         this.sessionRegistry = sessionRegistry;
         this.sessionTracker = sessionTracker;
         this.bankService = bankService;
+        this.subjectDictService = subjectDictService;
     }
 
     public List<Map<String, Object>> listUsers() {
@@ -81,6 +84,7 @@ public class RbacService {
         u.setMustChange(Boolean.TRUE.equals(body.get("mustChange")));
         u.setFailedCount(0);
         userMapper.insert(u);
+        subjectDictService.seedDefaultsForUser(u.getId());
         Object roleIdsObj = body.get("roleIds");
         if (!(roleIdsObj instanceof Collection<?> col) || col.isEmpty()) {
             // 新建账号未显式指定角色时默认绑定 LEARNER，避免登录后零权限连环 403

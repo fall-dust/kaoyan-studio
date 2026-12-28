@@ -95,4 +95,4 @@ http.interceptors.response.use(
 export const apiGet = <T = any>(url: string, params?: any, cfg?: AxiosRequestConfig) => http.get(url, { ...cfg, params }) as unknown as Promise<T>
 export const apiPost = <T = any>(url: string, data?: any, cfg?: AxiosRequestConfig) => http.post(url, data, cfg) as unknown as Promise<T>
 export const apiPut = <T = any>(url: string, data?: any) => http.put(url, data) as unknown as Promise<T>
-export const apiDelete = <T = any>(url: string) => http.delete(url) as unknown as Promise<T>
+export const apiDelete = <T = any>(url: string, cfg?: AxiosRequestConfig) => http.delete(url, cfg) as unknown as Promise<T>

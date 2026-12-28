@@ -12,13 +12,12 @@ public class Bank {
     private Long id;
     private String code;
     private String name;
-    /** WRONG 每用户一个私有错题总库 / PAPER 试卷同名库 / CUSTOM 自建库 */
+    /** WRONG 每用户一个私有错题总库 / CUSTOM 普通题库（含名为 xx试卷 的普通题库） */
     private String kind;
     /** SYSTEM 平台公共库 / USER 用户私有库 */
     private String scopeType;
     private String uid;
     private Long groupId;
-    private Long paperId;
     private String color;
     private String descr;
     private Boolean builtin;

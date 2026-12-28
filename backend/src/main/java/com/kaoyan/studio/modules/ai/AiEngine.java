@@ -32,8 +32,11 @@ public class AiEngine {
 
     public record ProviderConfig(Long id, String name, String baseUrl, String apiKey, String model) {}
 
+    /** 统一未配置密钥提示：每个用户必须使用自己的密钥，系统不提供公共密钥 */
+    public static final String NO_PRIVATE_KEY_MSG = "尚未配置你自己的可用 AI 模型密钥，请先在「AI 工坊」（右上角齿轮菜单 → AI 工坊）添加并启用你自己的 API Key（系统不提供公共密钥）";
+
     private OpenAiChatModel buildModel(ProviderConfig cfg, int maxTokens, double temperature) {
-        if (cfg == null || cfg.apiKey() == null || cfg.apiKey().isBlank()) throw new BizException("未配置可用的 AI API Key，请先在「AI 工坊 → 提供商」添加并激活一家模型提供商");
+        if (cfg == null || cfg.apiKey() == null || cfg.apiKey().isBlank()) throw new BizException(NO_PRIVATE_KEY_MSG);
         if (cfg.baseUrl() == null || cfg.baseUrl().isBlank()) throw new BizException("提供商缺少 baseUrl");
         String base = cfg.baseUrl().trim();
         try {
@@ -101,14 +104,327 @@ public class AiEngine {
                 ? resp.getResult().getOutput().getText() : "";
     }
 
+    public record RichChatResult(String content, String reasoning, String finishReason, boolean visionUsed, String model) {}
+
+    /**
+     * 原生非流式富文本调用：不设 max_tokens 上限（交由模型原生上限），保留 reasoning_content 思考过程；
+     * Markdown 长文若触发 finish_reason=length 自动无缝续写最多 4 次；支持本地题图转 base64 视觉输入。
+     */
+    public RichChatResult callRich(ProviderConfig cfg, String systemPrompt, String userPrompt, List<String> imageUrls, boolean jsonMode) {
+        if (cfg == null || cfg.apiKey() == null || cfg.apiKey().isBlank()) {
+            throw new BizException(NO_PRIVATE_KEY_MSG);
+        }
+        String base = cfg.baseUrl() == null ? "" : cfg.baseUrl().trim().replaceAll("/+$", "");
+        if (base.isEmpty()) throw new BizException("提供商缺少 baseUrl");
+        String url = base.endsWith("/chat/completions") ? base : base + "/chat/completions";
+        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+
+        java.net.http.HttpClient http = java.net.http.HttpClient.newBuilder()
+                .version(java.net.http.HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofSeconds(25))
+                .build();
+
+        // 构建可重复发送的基础消息列表
+        List<com.fasterxml.jackson.databind.node.ObjectNode> baseMsgs = new ArrayList<>();
+        if (systemPrompt != null && !systemPrompt.isBlank()) {
+            baseMsgs.add(mapper.createObjectNode().put("role", "system").put("content", systemPrompt));
+        }
+
+        StringBuilder dataUriListNote = new StringBuilder();
+        com.fasterxml.jackson.databind.node.ArrayNode userContentArr = mapper.createArrayNode();
+        userContentArr.addObject().put("type", "text").put("text", userPrompt == null ? "" : userPrompt);
+        int attachedImages = 0;
+        if (imageUrls != null) {
+            for (String u : imageUrls) {
+                try {
+                    if (u == null || !u.startsWith("/uploads/")) continue;
+                    String rel = u.substring("/uploads/".length()).split("[?#]")[0];
+                    File f = new File(uploadDir, rel);
+                    if (!f.getCanonicalPath().startsWith(new File(uploadDir).getCanonicalPath())) continue;
+                    if (!f.exists()) continue;
+                    String lower = f.getName().toLowerCase(Locale.ROOT);
+                    String mime = lower.endsWith(".jpg") || lower.endsWith(".jpeg") ? "image/jpeg" : lower.endsWith(".webp") ? "image/webp" : "image/png";
+                    if (lower.endsWith(".svg")) continue;
+                    String b64 = Base64.getEncoder().encodeToString(java.nio.file.Files.readAllBytes(f.toPath()));
+                    com.fasterxml.jackson.databind.node.ObjectNode iu = userContentArr.addObject().put("type", "image_url");
+                    iu.putObject("image_url").put("url", "data:" + mime + ";base64," + b64);
+                    attachedImages++;
+                } catch (Exception ignored) {}
+            }
+        }
+
+        boolean useImages = attachedImages > 0;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            try {
+                List<com.fasterxml.jackson.databind.node.ObjectNode> msgs = new ArrayList<>(baseMsgs);
+                com.fasterxml.jackson.databind.node.ObjectNode um = mapper.createObjectNode().put("role", "user");
+                if (useImages) um.set("content", userContentArr); else um.put("content", userPrompt == null ? "" : userPrompt);
+                msgs.add(um);
+                return executeRichLoop(http, url, cfg, mapper, msgs, jsonMode, useImages);
+            } catch (BizException be) {
+                String msg = String.valueOf(be.getMessage());
+                if (useImages && attempt == 0 && (msg.contains("image") || msg.contains("vision") || msg.contains("400") || msg.contains("content"))) {
+                    useImages = false;
+                    continue;
+                }
+                if (jsonMode && attempt <= 1 && msg.contains("response_format")) {
+                    return executeRichLoop(http, url, cfg, mapper, buildPlainMsgs(mapper, systemPrompt, userPrompt), false, false);
+                }
+                throw be;
+            }
+        }
+        throw new BizException("模型调用失败");
+    }
+
+    private List<com.fasterxml.jackson.databind.node.ObjectNode> buildPlainMsgs(com.fasterxml.jackson.databind.ObjectMapper mapper, String sys, String user) {
+        List<com.fasterxml.jackson.databind.node.ObjectNode> list = new ArrayList<>();
+        if (sys != null && !sys.isBlank()) list.add(mapper.createObjectNode().put("role", "system").put("content", sys));
+        list.add(mapper.createObjectNode().put("role", "user").put("content", user == null ? "" : user));
+        return list;
+    }
+
+    private RichChatResult executeRichLoop(java.net.http.HttpClient http, String url, ProviderConfig cfg,
+                                           com.fasterxml.jackson.databind.ObjectMapper mapper,
+                                           List<com.fasterxml.jackson.databind.node.ObjectNode> initialMsgs,
+                                           boolean jsonMode, boolean visionUsed) {
+        List<com.fasterxml.jackson.databind.node.ObjectNode> msgs = new ArrayList<>(initialMsgs);
+        StringBuilder allContent = new StringBuilder();
+        StringBuilder allReason = new StringBuilder();
+        String finish = "stop";
+        boolean vis = visionUsed;
+        for (int round = 0; round < 5; round++) {
+            try {
+                com.fasterxml.jackson.databind.node.ObjectNode req = mapper.createObjectNode();
+                req.put("model", cfg.model());
+                req.put("stream", false);
+                if (jsonMode) req.putObject("response_format").put("type", "json_object");
+                com.fasterxml.jackson.databind.node.ArrayNode arr = req.putArray("messages");
+                for (var m : msgs) arr.add(m);
+                byte[] payload = req.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                java.net.http.HttpRequest hreq = java.net.http.HttpRequest.newBuilder()
+                        .uri(java.net.URI.create(url))
+                        .header("Authorization", "Bearer " + cfg.apiKey())
+                        .header("Content-Type", "application/json")
+                        .timeout(Duration.ofSeconds(600))
+                        .POST(java.net.http.HttpRequest.BodyPublishers.ofByteArray(payload))
+                        .build();
+                java.net.http.HttpResponse<String> resp = http.send(hreq, java.net.http.HttpResponse.BodyHandlers.ofString(java.nio.charset.StandardCharsets.UTF_8));
+                if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+                    String body = resp.body() == null ? "" : resp.body();
+                    if (jsonMode && jsonModeSupportRetryNeeded(body, resp.statusCode())) {
+                        throw new BizException("__NO_JSON_FORMAT__" + body);
+                    }
+                    throw new BizException("模型接口 HTTP " + resp.statusCode() + "：" + body.substring(0, Math.min(280, body.length())));
+                }
+                com.fasterxml.jackson.databind.JsonNode root = mapper.readTree(resp.body());
+                com.fasterxml.jackson.databind.JsonNode c0 = root.path("choices").path(0);
+                String content = c0.path("message").path("content").asText("");
+                String reason = c0.path("message").path("reasoning_content").asText("");
+                finish = c0.path("finish_reason").asText("stop");
+                allContent.append(content);
+                allReason.append(reason);
+                if (!"length".equals(finish) || jsonMode) break;
+                msgs.add(mapper.createObjectNode().put("role", "assistant").put("content", content));
+                msgs.add(mapper.createObjectNode().put("role", "user").put("content",
+                        "请紧接着上文末尾继续输出剩余部分，直接从断点处续写，不要重复已经写过的任何句子，也不要加开场白。"));
+            } catch (BizException be) {
+                if (String.valueOf(be.getMessage()).startsWith("__NO_JSON_FORMAT__")) {
+                    return executeRichLoop(http, url, cfg, mapper, initialMsgs, false, visionUsed);
+                }
+                throw be;
+            } catch (Exception e) {
+                throw new BizException("AI 调用失败：" + e.getMessage());
+            }
+        }
+        return new RichChatResult(allContent.toString(), allReason.toString(), finish, vis, cfg.model());
+    }
+
+    private boolean jsonModeSupportRetryNeeded(String body, int status) {
+        return status == 400 && (body.contains("response_format") || body.contains("json_object"));
+    }
+
+    /**
+     * 流式富文本调用：OpenAI 兼容 SSE（stream:true），不设 max_tokens 上限；
+     * 逐 token 累积 reasoning_content 与 content，并通过 onProgress（约 600ms 节流 + 每轮结束强制回调）实时回调当前快照；
+     * 支持 finish_reason=length 自动续写、视觉/JSON 模式自动降级与外部取消检查。
+     */
+    public RichChatResult callRichStream(ProviderConfig cfg, String systemPrompt, String userPrompt, List<String> imageUrls,
+                                         boolean jsonMode,
+                                         java.util.function.BiConsumer<String, String> onProgress,
+                                         java.util.function.BooleanSupplier cancelled) {
+        if (cfg == null || cfg.apiKey() == null || cfg.apiKey().isBlank()) {
+            throw new BizException(NO_PRIVATE_KEY_MSG);
+        }
+        String base = cfg.baseUrl() == null ? "" : cfg.baseUrl().trim().replaceAll("/+$", "");
+        if (base.isEmpty()) throw new BizException("提供商缺少 baseUrl");
+        String url = base.endsWith("/chat/completions") ? base : base + "/chat/completions";
+        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+
+        java.net.http.HttpClient http = java.net.http.HttpClient.newBuilder()
+                .version(java.net.http.HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofSeconds(25))
+                .build();
+
+        List<com.fasterxml.jackson.databind.node.ObjectNode> baseMsgs = new ArrayList<>();
+        if (systemPrompt != null && !systemPrompt.isBlank()) {
+            baseMsgs.add(mapper.createObjectNode().put("role", "system").put("content", systemPrompt));
+        }
+        com.fasterxml.jackson.databind.node.ArrayNode userContentArr = mapper.createArrayNode();
+        userContentArr.addObject().put("type", "text").put("text", userPrompt == null ? "" : userPrompt);
+        int attachedImages = 0;
+        if (imageUrls != null) {
+            for (String u : imageUrls) {
+                try {
+                    if (u == null || !u.startsWith("/uploads/")) continue;
+                    String rel = u.substring("/uploads/".length()).split("[?#]")[0];
+                    File f = new File(uploadDir, rel);
+                    if (!f.getCanonicalPath().startsWith(new File(uploadDir).getCanonicalPath())) continue;
+                    if (!f.exists()) continue;
+                    String lower = f.getName().toLowerCase(Locale.ROOT);
+                    String mime = lower.endsWith(".jpg") || lower.endsWith(".jpeg") ? "image/jpeg" : lower.endsWith(".webp") ? "image/webp" : "image/png";
+                    if (lower.endsWith(".svg")) continue;
+                    String b64 = Base64.getEncoder().encodeToString(java.nio.file.Files.readAllBytes(f.toPath()));
+                    com.fasterxml.jackson.databind.node.ObjectNode iu = userContentArr.addObject().put("type", "image_url");
+                    iu.putObject("image_url").put("url", "data:" + mime + ";base64," + b64);
+                    attachedImages++;
+                } catch (Exception ignored) {}
+            }
+        }
+        boolean useImages = attachedImages > 0;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            try {
+                List<com.fasterxml.jackson.databind.node.ObjectNode> msgs = new ArrayList<>(baseMsgs);
+                com.fasterxml.jackson.databind.node.ObjectNode um = mapper.createObjectNode().put("role", "user");
+                if (useImages) um.set("content", userContentArr); else um.put("content", userPrompt == null ? "" : userPrompt);
+                msgs.add(um);
+                return executeRichStreamLoop(http, url, cfg, mapper, msgs, jsonMode, useImages, onProgress, cancelled);
+            } catch (BizException be) {
+                String msg = String.valueOf(be.getMessage());
+                if ("__TUTOR_CANCELLED__".equals(msg)) throw be;
+                if (useImages && attempt == 0 && (msg.contains("image") || msg.contains("vision") || msg.contains("400") || msg.contains("content"))) {
+                    useImages = false;
+                    continue;
+                }
+                if (jsonMode && attempt <= 1 && (msg.startsWith("__NO_JSON_FORMAT__") || msg.contains("response_format"))) {
+                    return executeRichStreamLoop(http, url, cfg, mapper, buildPlainMsgs(mapper, systemPrompt, userPrompt), false, false, onProgress, cancelled);
+                }
+                throw be;
+            }
+        }
+        throw new BizException("模型调用失败");
+    }
+
+    private RichChatResult executeRichStreamLoop(java.net.http.HttpClient http, String url, ProviderConfig cfg,
+                                                 com.fasterxml.jackson.databind.ObjectMapper mapper,
+                                                 List<com.fasterxml.jackson.databind.node.ObjectNode> initialMsgs,
+                                                 boolean jsonMode, boolean visionUsed,
+                                                 java.util.function.BiConsumer<String, String> onProgress,
+                                                 java.util.function.BooleanSupplier cancelled) {
+        List<com.fasterxml.jackson.databind.node.ObjectNode> msgs = new ArrayList<>(initialMsgs);
+        StringBuilder allContent = new StringBuilder();
+        StringBuilder allReason = new StringBuilder();
+        String finish = "stop";
+        for (int round = 0; round < 5; round++) {
+            StringBuilder roundContent = new StringBuilder();
+            StringBuilder roundReason = new StringBuilder();
+            long[] lastFlush = { 0L };
+            long[] lastCancelCheck = { 0L };
+            try {
+                com.fasterxml.jackson.databind.node.ObjectNode req = mapper.createObjectNode();
+                req.put("model", cfg.model());
+                req.put("stream", true);
+                if (jsonMode) req.putObject("response_format").put("type", "json_object");
+                com.fasterxml.jackson.databind.node.ArrayNode arr = req.putArray("messages");
+                for (var m : msgs) arr.add(m);
+                byte[] payload = req.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                java.net.http.HttpRequest hreq = java.net.http.HttpRequest.newBuilder()
+                        .uri(java.net.URI.create(url))
+                        .header("Authorization", "Bearer " + cfg.apiKey())
+                        .header("Content-Type", "application/json")
+                        .header("Accept", "text/event-stream")
+                        .timeout(Duration.ofSeconds(600))
+                        .POST(java.net.http.HttpRequest.BodyPublishers.ofByteArray(payload))
+                        .build();
+                java.net.http.HttpResponse<java.io.InputStream> resp = http.send(hreq, java.net.http.HttpResponse.BodyHandlers.ofInputStream());
+                try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(resp.body(), java.nio.charset.StandardCharsets.UTF_8))) {
+                    if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+                        StringBuilder eb = new StringBuilder();
+                        String eline;
+                        while ((eline = reader.readLine()) != null && eb.length() < 4000) eb.append(eline).append('\n');
+                        String body = eb.toString();
+                        if (jsonMode && jsonModeSupportRetryNeeded(body, resp.statusCode())) {
+                            throw new BizException("__NO_JSON_FORMAT__" + body);
+                        }
+                        throw new BizException("模型接口 HTTP " + resp.statusCode() + "：" + body.substring(0, Math.min(280, body.length())));
+                    }
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        long now = System.currentTimeMillis();
+                        if (cancelled != null && now - lastCancelCheck[0] >= 1000) {
+                            lastCancelCheck[0] = now;
+                            if (cancelled.getAsBoolean()) throw new BizException("__TUTOR_CANCELLED__");
+                        }
+                        String t = line.trim();
+                        if (t.isEmpty() || t.startsWith(":")) continue;
+                        if (t.startsWith("data:")) t = t.substring(5).trim();
+                        if (t.equals("[DONE]")) break;
+                        try {
+                            com.fasterxml.jackson.databind.JsonNode root = mapper.readTree(t);
+                            if (root.has("error") && !root.get("error").isNull()) {
+                                throw new BizException("模型服务错误：" + root.get("error").asText(String.valueOf(root.get("error"))));
+                            }
+                            com.fasterxml.jackson.databind.JsonNode choices = root.path("choices");
+                            if (!choices.isArray() || choices.isEmpty()) continue;
+                            com.fasterxml.jackson.databind.JsonNode ch0 = choices.get(0);
+                            com.fasterxml.jackson.databind.JsonNode delta = ch0.path("delta");
+                            String rc = delta.path("reasoning_content").asText("");
+                            if (rc.isEmpty()) rc = delta.path("reasoning").asText("");
+                            String cc = delta.path("content").asText("");
+                            if (!rc.isEmpty()) roundReason.append(rc);
+                            if (!cc.isEmpty()) roundContent.append(cc);
+                            String fr = ch0.path("finish_reason").asText(null);
+                            if (fr != null && !fr.isEmpty()) finish = fr;
+                            if (onProgress != null && now - lastFlush[0] >= 600) {
+                                lastFlush[0] = now;
+                                onProgress.accept(allReason.toString() + roundReason, allContent.toString() + roundContent);
+                            }
+                        } catch (BizException be) {
+                            throw be;
+                        } catch (Exception parseErr) {
+                            // 忽略非 JSON 的保活行
+                        }
+                    }
+                }
+                allContent.append(roundContent);
+                allReason.append(roundReason);
+                if (onProgress != null) onProgress.accept(allReason.toString(), allContent.toString());
+                if (!"length".equals(finish) || jsonMode) break;
+                msgs.add(mapper.createObjectNode().put("role", "assistant").put("content", roundContent.toString()));
+                msgs.add(mapper.createObjectNode().put("role", "user").put("content",
+                        "请紧接着上文末尾继续输出剩余部分，直接从断点处续写，不要重复已经写过的任何句子，也不要加开场白。"));
+            } catch (BizException be) {
+                if (String.valueOf(be.getMessage()).startsWith("__NO_JSON_FORMAT__")) {
+                    return executeRichStreamLoop(http, url, cfg, mapper, initialMsgs, false, visionUsed, onProgress, cancelled);
+                }
+                throw be;
+            } catch (Exception e) {
+                throw new BizException("AI 流式调用失败：" + e.getMessage());
+            }
+        }
+        return new RichChatResult(allContent.toString(), allReason.toString(), finish, visionUsed, cfg.model());
+    }
+
     /** 在当前线程（虚拟线程）内同步读取 OpenAI 兼容 SSE 流，逐 token 回调，无额外线程与队列 */
     public void streamChat(String systemPrompt, String userPrompt, int maxTokens, java.util.function.Consumer<String> onToken) {
         streamChat(systemPrompt, userPrompt, maxTokens, onToken, null);
     }
 
     public void streamChat(String systemPrompt, String userPrompt, int maxTokens, java.util.function.Consumer<String> onToken, java.util.function.BooleanSupplier cancelled) {
-        ProviderConfig cfg = holder.activeProvider();
-        if (cfg == null || cfg.apiKey() == null || cfg.apiKey().isBlank()) throw new BizException("未配置可用的 AI API Key，请先在「AI 工坊 → 提供商」添加并激活一家模型提供商");
+        streamChat(holder.activeProvider(), systemPrompt, userPrompt, maxTokens, onToken, cancelled);
+    }
+
+    public void streamChat(ProviderConfig cfg, String systemPrompt, String userPrompt, int maxTokens, java.util.function.Consumer<String> onToken, java.util.function.BooleanSupplier cancelled) {
+        if (cfg == null || cfg.apiKey() == null || cfg.apiKey().isBlank()) throw new BizException(NO_PRIVATE_KEY_MSG);
         if (cfg.baseUrl() == null || cfg.baseUrl().isBlank()) throw new BizException("提供商缺少 baseUrl");
         String base = cfg.baseUrl().trim().replaceAll("/+$", "");
         String url = base.endsWith("/chat/completions") ? base : base + "/chat/completions";

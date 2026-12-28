@@ -6,6 +6,7 @@ import org.apache.ibatis.annotations.*;
 
 @Mapper
 public interface QuestionUserMetaMapper extends BaseMapper<QuestionUserMeta> {
-    @Insert("INSERT INTO studio_question_user_meta(uid, question_id, starred, personal_note, chapter_override, in_pool, pool_manual_out) VALUES(#{uid}, #{questionId}, #{starred}, #{personalNote}, #{chapterOverride}, #{inPool}, #{poolManualOut}) ON DUPLICATE KEY UPDATE starred = VALUES(starred), personal_note = VALUES(personal_note), chapter_override = VALUES(chapter_override), in_pool = VALUES(in_pool), pool_manual_out = VALUES(pool_manual_out)")
+    // personal_note 列历史数据保留为备份，应用不再读写；笔记统一走 studio_note / studio_note_question
+    @Insert("INSERT INTO studio_question_user_meta(uid, question_id, starred, starred_at, chapter_override, in_pool, pool_manual_out, updated_at) VALUES(#{uid}, #{questionId}, #{starred}, #{starredAt}, #{chapterOverride}, #{inPool}, #{poolManualOut}, NOW(3)) ON DUPLICATE KEY UPDATE starred = VALUES(starred), starred_at = VALUES(starred_at), chapter_override = VALUES(chapter_override), in_pool = VALUES(in_pool), pool_manual_out = VALUES(pool_manual_out), updated_at = NOW(3)")
     void upsert(QuestionUserMeta meta);
 }

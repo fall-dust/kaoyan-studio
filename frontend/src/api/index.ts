@@ -1,5 +1,5 @@
 import { apiGet, apiPost, apiPut, apiDelete } from './client'
-import type { Bank, BankGroup, QuestionItem, PaperItem, ViewItem, MenuNode, Subsystem, TagCategory, TagItem } from '@/types'
+import type { Bank, BankGroup, QuestionItem, ViewItem, MenuNode, Subsystem, TagCategory, TagItem } from '@/types'
 
 // 认证
 export const authApi = {
@@ -20,6 +20,7 @@ export const bankApi = {
   groups: () => apiGet<BankGroup[]>('/api/bank-groups'),
   createGroup: (data: any) => apiPost<BankGroup>('/api/bank-groups', data),
   updateGroup: (id: number, data: any) => apiPut<BankGroup>(`/api/bank-groups/${id}`, data),
+  reorderStructure: (data: { groups?: Array<{ id: number; sortOrder: number }>; banks?: Array<{ id: number; groupId: number | null; sortOrder: number }> }) => apiPost('/api/banks/reorder-structure', data),
 }
 
 // 题目与标签
@@ -40,6 +41,26 @@ export const questionApi = {
   deleteTag: (id: number) => apiDelete(`/api/tags/${id}`),
 }
 
+
+// 共享题库：统一共享包（一次发布一个不可变包，引入即本地复制）
+export const sharePackApi = {
+  market: (params?: { keyword?: string; subjectName?: string; label?: string; hideImported?: boolean; sortBy?: string; page?: number; size?: number }) =>
+    apiGet<{ total: number; page: number; size: number; list: any[] }>('/api/share-packs/market', params),
+  marketFacets: () => apiGet<{ subjects: { name: string; packCount: number }[]; labels: { name: string; color: string; packCount: number }[] }>('/api/share-packs/market-facets'),
+  mine: () => apiGet<any[]>('/api/share-packs/mine'),
+  detail: (packUid: string) => apiGet<any>(`/api/share-packs/${encodeURIComponent(packUid)}`),
+  publish: (data: any) => apiPost<any>('/api/share-packs', data),
+  importPack: (packUid: string, data: any) => apiPost<any>(`/api/share-packs/${encodeURIComponent(packUid)}/import`, data),
+  importPreview: (packUid: string, data: any) => apiPost<any>(`/api/share-packs/${encodeURIComponent(packUid)}/import-preview`, data),
+  withdraw: (packUid: string) => apiPost<any>(`/api/share-packs/${encodeURIComponent(packUid)}/withdraw`, {}),
+  selectableQuestions: (params?: { bankId?: number | null; keyword?: string; subject?: string }) =>
+    apiGet<any[]>('/api/share-packs/selectable-questions', params),
+}
+
+export const governanceApi = {
+  attributes: () => apiGet<any>('/api/governance/attributes'),
+}
+
 // 危险操作与回撤
 export const undoApi = {
   preview: (actionType: string, payload: any) => apiPost<{ batchCode: string; summary: string; warning?: string; impact?: any; expiresAt?: string }>('/api/undo/preview', { actionType, payload }),
@@ -50,22 +71,43 @@ export const undoApi = {
   dismiss: (batchCode: string) => apiPost(`/api/undo/dismiss/${batchCode}`),
 }
 
-// 试卷与视图
-export const paperApi = {
-  list: () => apiGet<PaperItem[]>('/api/papers'),
-  create: (data: any) => apiPost<PaperItem>('/api/papers', data),
-  update: (id: number, data: any) => apiPut<PaperItem>(`/api/papers/${id}`, data),
-  deletePaper: (id: number) => apiDelete<any>(`/api/papers/${id}`),
-}
-
+// 视图与题单（视图自有有序快照题单，与题库解耦）
 export const viewApi = {
   list: (subsystemId?: number) => apiGet<ViewItem[]>('/api/views', subsystemId ? { subsystemId } : undefined),
   create: (data: any) => apiPost<ViewItem>('/api/views', data),
+  copy: (id: number, name?: string) => apiPost<ViewItem>(`/api/views/${id}/copy`, { name: name || undefined }),
   update: (id: number, data: any) => apiPut<ViewItem>(`/api/views/${id}`, data),
+  reorderViews: (ids: number[]) => apiPost('/api/views/reorder', { ids }),
+  groups: () => apiGet<any[]>('/api/view-groups'),
+  createGroup: (data: any) => apiPost<any>('/api/view-groups', data),
+  updateGroup: (id: number, data: any) => apiPut<any>(`/api/view-groups/${id}`, data),
+  reorderStructure: (data: { groups?: Array<{ id: number; sortOrder: number }>; views?: Array<{ id: number; groupId: number | null; sortOrder: number }> }) => apiPost('/api/views/reorder-structure', data),
+  items: (id: number) => apiGet<any[]>(`/api/views/${id}/items`),
+  addItems: (id: number, questionIds: number[], sourceBankId?: number | null) => apiPost(`/api/views/${id}/items/add`, { questionIds, sourceBankId: sourceBankId || undefined }),
+  importBanks: (id: number, bankIds: number[]) => apiPost(`/api/views/${id}/items/import-banks`, { bankIds }),
+  removeItems: (id: number, questionIds: number[]) => apiPost(`/api/views/${id}/items/remove`, { questionIds }),
+  updateItem: (id: number, questionId: number, data: { itemNo?: string | null; maxScoreOverride?: number | null }) => apiPut(`/api/views/${id}/items/${questionId}`, data),
+  reorderItems: (id: number, questionIds: number[]) => apiPost(`/api/views/${id}/items/reorder`, { questionIds }),
+  sourceBanks: (id: number) => apiGet<any[]>(`/api/views/${id}/source-banks`),
+  syncCandidates: (id: number) => apiGet<{ totalNew: number; groups: any[] }>(`/api/views/${id}/sync-candidates`),
   mounts: (id: number) => apiGet<any>(`/api/views/${id}/mounts`),
   mount: (id: number, data: { bankIds?: number[]; questionIds?: number[] }) => apiPost(`/api/views/${id}/mounts`, data),
+  unmount: (id: number, data: { bankIds?: number[]; questionIds?: number[] }) => apiPost(`/api/views/${id}/unmount`, data),
   questions: (id: number) => apiGet<QuestionItem[]>(`/api/views/${id}/questions`),
   byKeyQuestions: (viewKey: string) => apiGet<QuestionItem[]>(`/api/views/by-key/${encodeURIComponent(viewKey)}/questions`),
+}
+
+// 作答批次（首刷批次封存后永久只读；研习批次相互隔离）
+export const sessionApi = {
+  listByView: (viewId: number) => apiGet<{ items: any[]; firstSession: any; activeSession: any; latestStudySession: any }>(`/api/views/${viewId}/study-sessions`),
+  detail: (id: number) => apiGet<any>(`/api/study-sessions/${id}`),
+  start: (data: { viewId: number; kind?: 'FIRST' | 'STUDY'; fresh?: boolean; title?: string }) => apiPost<any>('/api/study-sessions', data),
+  saveAnswers: (id: number, answers: Array<{ questionId: number; userAnswer: string }>) => apiPut<any>(`/api/study-sessions/${id}/answers`, { answers }),
+  grade: (id: number, data: any) => apiPost<any>(`/api/study-sessions/${id}/grade`, data),
+  seal: (id: number) => apiPost<any>(`/api/study-sessions/${id}/seal`, {}),
+  reopen: (id: number) => apiPost<any>(`/api/study-sessions/${id}/reopen`, {}),
+  exportPdf: (id: number) => apiPost<{ url: string }>(`/api/study-sessions/${id}/export-pdf`, {}),
+  remove: (id: number) => apiDelete<void>(`/api/study-sessions/${id}`),
 }
 
 // 研习判卷与复现
@@ -75,19 +117,35 @@ export const studyApi = {
   drillSubmit: (data: any) => apiPost('/api/drill/submit', data),
   drillSkip: (data: any) => apiPost('/api/drill/skip', data),
   resetState: (questionId: number, viewKey?: string | null) => apiPost('/api/drill/reset-state', { questionId, viewKey }),
-  resetView: (viewId: number, scope = 'all') => apiPost('/api/drill/reset-view', { viewId, scope }),
-  progress: (viewId: number) => apiGet<any[]>(`/api/drill/progress/${viewId}`),
-  saveProgress: (data: any) => apiPost('/api/drill/progress', data),
   attempts: (questionId: number) => apiGet<any[]>('/api/drill/attempts', { questionId }),
   logTime: (questionId: number, seconds: number) => apiPost('/api/study/time', { questionId, seconds }),
   reports: () => apiGet<any[]>('/api/reports'),
   archive: (params: { viewKey?: string; viewId?: number }) => apiGet<any>('/api/study/archive', params),
-  directory: (params: { viewKey?: string; viewId?: number }) => apiGet<any>('/api/study/directory', params),
+  directory: (params: { viewKey?: string; viewId?: number; sessionId?: number; basis?: string }) => apiGet<any>('/api/study/directory', params),
   inode: (questionId: number) => apiGet<any>('/api/study/inode/' + questionId),
   judgeLog: (params?: any) => apiGet<any>('/api/study/judge-log', params),
   kpIndex: (book: string) => apiGet<any>('/api/study/kp-index', { book }),
   center: (scope = 'all') => apiGet<any>('/api/study/center', { scope }),
+  hub: (params?: { scope?: string; spaceId?: number | null }) => apiGet<any>('/api/study/hub', params || {}),
   generateReport: (data: any) => apiPost<{ url: string }>('/api/reports/generate', data),
+}
+
+// 全新 AI 精讲（从零设计：按题定制块序列 + DAG 过程可观测 + 版本回滚）
+export const tutorApi = {
+  overview: (questionId: number) => apiGet<any>(`/api/tutor/question/${questionId}`),
+  versionDetail: (versionId: number) => apiGet<any>(`/api/tutor/versions/${versionId}`),
+  stepDetail: (stepId: number) => apiGet<any>(`/api/tutor/steps/${stepId}`),
+  generate: (questionId: number, data: { feedback?: string; share?: boolean }) => apiPost<any>(`/api/tutor/question/${questionId}/generate`, data),
+  activate: (versionId: number) => apiPost<void>(`/api/tutor/versions/${versionId}/activate`, {}),
+  publish: (versionId: number) => apiPost<any>(`/api/tutor/versions/${versionId}/publish`, {}),
+  unpublish: (versionId: number) => apiPost<void>(`/api/tutor/versions/${versionId}/unpublish`, {}),
+  cancel: (runId: number) => apiPost<void>(`/api/tutor/runs/${runId}/cancel`, {}),
+  retry: (runId: number, stepKey?: string) => apiPost<any>(`/api/tutor/runs/${runId}/retry`, stepKey ? { stepKey } : {}),
+  runs: (limit = 80) => apiGet<any[]>(`/api/tutor/runs?limit=${limit}`),
+  startBatch: (data: { questionIds: number[]; feedback?: string; share?: boolean; force?: boolean }) => apiPost<any>('/api/tutor/batch', data),
+  batchDetail: (batchId: number) => apiGet<any>(`/api/tutor/batch/${batchId}`),
+  batches: (limit = 10) => apiGet<any[]>(`/api/tutor/batches?limit=${limit}`),
+  cancelBatch: (batchId: number) => apiPost<any>(`/api/tutor/batch/${batchId}/cancel`, {}),
 }
 
 // AI
@@ -99,22 +157,11 @@ export const aiApi = {
   activateProvider: (id: number) => apiPost(`/api/ai/providers/${id}/activate`),
   toggleProvider: (id: number, enabled?: boolean) => apiPost(`/api/ai/providers/${id}/toggle`, enabled !== undefined ? { enabled } : {}),
   testProvider: (data: any) => apiPost('/api/ai/providers/test', data),
+  listRemoteModels: (data: any) => apiPost<string[]>('/api/ai/providers/models', data),
+  revealProviderKey: (id: number) => apiPost<{ apiKey: string }>(`/api/ai/providers/${id}/reveal`, {}),
   prompts: () => apiGet<any[]>('/api/ai/prompts'),
   savePrompt: (data: any) => apiPost('/api/ai/prompts', data),
   activatePromptVersion: (id: number) => apiPost(`/api/ai/prompts/version/${id}/activate`),
-  versions: (questionId: number) => apiGet<any[]>(`/api/ai/versions/${questionId}`),
-  versionDetail: (versionId: number) => apiGet<any>(`/api/ai/version/detail/${versionId}`),
-  activateVersion: (questionId: number, versionId: number) => apiPost(`/api/ai/version/${questionId}/activate/${versionId}`),
-  applyVersion: (questionId: number, versionId: number, data?: { indices?: number[]; syncAnalysis?: boolean; setActive?: boolean }) =>
-    apiPost<any>(`/api/ai/version/${questionId}/apply/${versionId}`, data || {}),
-  deleteVersion: (versionId: number) => apiDelete<any>(`/api/ai/version/detail/${versionId}`),
-  saveVersion: (questionId: number, data: any) => apiPost(`/api/ai/version/${questionId}`, data),
-  tasks: () => apiGet<any[]>('/api/ai/tasks'),
-  createTask: (data: any) => apiPost('/api/ai/tasks', data),
-  taskDetail: (id: number | string) => apiGet<any>(`/api/ai/tasks/${id}`),
-  retryStep: (id: number | string, stepKey: string) => apiPost(`/api/ai/tasks/${id}/retry-step`, { stepKey }),
-  cancelTask: (id: number | string) => apiPost(`/api/ai/tasks/${id}/cancel`, {}),
-  deleteTask: (id: number | string) => apiDelete(`/api/ai/tasks/${id}`),
   sessions: () => apiGet<any[]>('/api/ai/chat/sessions'),
   createSession: (title?: string, contextViewKey?: string) => apiPost<any>('/api/ai/chat/sessions', { title, contextViewKey }),
   updateSession: (id: number, data: { title?: string; contextViewKey?: string | null }) => apiPut(`/api/ai/chat/sessions/${id}`, data),
@@ -131,6 +178,7 @@ export const sysApi = {
   createSubsystem: (data: any) => apiPost('/api/subsystems', data),
   updateSubsystem: (id: number, data: any) => apiPut(`/api/subsystems/${id}`, data),
   deleteSubsystem: (id: number) => apiDelete(`/api/subsystems/${id}`),
+  setSpaceHidden: (id: number, hidden: boolean) => apiPut(`/api/subsystems/${id}/hide`, { hidden }),
   reorderSubsystem: (ids: number[]) => apiPost('/api/subsystems/reorder', { ids }),
   menus: () => apiGet<MenuNode[]>('/api/menus'),
   menusFlat: () => apiGet<MenuNode[]>('/api/menus/flat'),
@@ -140,25 +188,8 @@ export const sysApi = {
   reorderMenu: (data: any) => apiPost('/api/menus/reorder', data),
 }
 
-// 运维与内容（题卡模块、数据模块、知识库、每日一句、文件、统计、RBAC、审计）
+// 运维与内容（知识库、每日一句、文件、统计、RBAC、审计）
 export const opsApi = {
-  cardModules: () => apiGet<any[]>('/api/card-modules'),
-  saveCardModule: (data: any) => apiPost('/api/card-modules', data),
-  updateCardModule: (id: number, data: any) => apiPost('/api/card-modules', { ...data, id }),
-  deleteCardModule: (id: number) => apiDelete(`/api/card-modules/${id}`),
-  dataModules: () => apiGet<any[]>('/api/data-modules'),
-  createDataModule: (data: any) => apiPost('/api/data-modules', data),
-  updateDataModule: (id: number, data: any) => apiPost('/api/data-modules', { ...data, id }),
-  deleteDataModule: (id: number) => apiDelete<any>(`/api/data-modules/${id}`),
-  deletedDataModules: () => apiGet<any[]>('/api/data-modules/deleted/list'),
-  restoreDataModule: (id: number) => apiPost(`/api/data-modules/${id}/restore`, {}),
-  dataFields: (moduleId: number) => apiGet<any[]>('/api/data-modules').then((list: any) => (list.find((m: any) => m.id === moduleId)?.fields || [])),
-  saveDataField: (moduleId: number, data: any) => apiPost(`/api/data-modules/${moduleId}/fields`, data),
-  deleteDataField: (fieldId: number) => apiDelete(`/api/data-fields/${fieldId}`),
-  dataRecords: (moduleId: number) => apiGet<any[]>(`/api/data-modules/${moduleId}/records`),
-  saveDataRecord: (moduleId: number, data: any) => apiPost(`/api/data-modules/${moduleId}/records`, data),
-  updateDataRecord: (moduleId: number, id: number, body: any) => apiPost(`/api/data-modules/${moduleId}/records`, { id, body }),
-  deleteDataRecord: (id: number) => apiDelete(`/api/data-records/${id}`),
   kb: () => apiGet<any[]>('/api/kb'),
   saveKb: (data: any) => apiPost('/api/kb', data),
   updateKb: (id: number, data: any) => apiPost('/api/kb', { ...data, id }),
@@ -198,7 +229,85 @@ export const opsApi = {
   userKvGet: (key: string) => apiGet<any>(`/api/user-kv/${encodeURIComponent(key)}`),
   userKvPut: (key: string, value: any) => apiPut(`/api/user-kv/${encodeURIComponent(key)}`, { value }),
   profile: () => apiGet<any>('/api/profile'),
+  profileCenter: () => apiGet<any>('/api/profile/center'),
   saveProfile: (data: any) => apiPut('/api/profile', data),
+  uploadAvatar: (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return apiPost<{ avatarUrl: string }>('/api/profile/avatar', fd)
+  },
+  clearAvatar: () => apiDelete('/api/profile/avatar'),
 }
+
+// 收藏与笔记：个人级、与题目绑定、不属于任何空间（不传 scope / space）
+export const favApi = {
+  overview: (params?: any) => apiGet<any>('/api/fav/overview', params),
+  items: (params?: any) => apiGet<any>('/api/fav/items', params),
+  questionFolders: (questionId: number) => apiGet<any>(`/api/fav/question-folders/${questionId}`),
+  setQuestionFolders: (questionId: number, folderIds: number[]) => apiPost<any>('/api/fav/items/set-folders', { questionId, folderIds }),
+  createFolder: (data: any) => apiPost<any>('/api/fav/folders', data),
+  updateFolder: (id: number, data: any) => apiPut<any>(`/api/fav/folders/${id}`, data),
+  deleteFolder: (id: number) => apiDelete<any>(`/api/fav/folders/${id}`),
+  reorderFolders: (items: any[]) => apiPost('/api/fav/folders/reorder', { items }),
+  addItems: (folderIds: number[], questionIds: number[]) => apiPost<any>('/api/fav/items/add', { folderIds, questionIds }),
+  removeItems: (folderId: number, questionIds: number[]) => apiPost<any>('/api/fav/items/remove', { folderId, questionIds }),
+  unstar: (questionIds: number[]) => apiPost<any>('/api/fav/items/unstar', { questionIds }),
+  reorderItems: (folderId: number, questionIds: number[]) => apiPost('/api/fav/items/reorder', { folderId, questionIds }),
+  toView: (data: any) => apiPost<any>('/api/fav/to-view', data),
+}
+
+
+export const noteApi = {
+  overview: () => apiGet<any>('/api/note/overview'),
+  list: (params?: any) => apiGet<any>('/api/note/list', params),
+  detail: (id: number) => apiGet<any>(`/api/note/${id}`),
+  save: (data: any) => apiPost<any>('/api/note', data),
+  remove: (id: number) => apiDelete<any>(`/api/note/${id}`),
+  byQuestion: (questionId: number) => apiGet<any[]>(`/api/note/by-question/${questionId}`),
+}
+
+// 错题复现全局进度（取消轮次：错题池 / 研习卷 / 题库共用同一题的一份全局四态）
+export const drillRoundApi = {
+  candidates: (params?: { subject?: string; sourceType?: string; sourceId?: number | null }) =>
+    apiGet<any>('/api/drill/candidates', params),
+  items: (params?: { subject?: string; sourceType?: string; sourceId?: number | null }) =>
+    apiGet<any>('/api/drill/items', params),
+  saveDraft: (questionId: number, userAnswer: string, baseAttemptId?: number | null) =>
+    apiPut<any>(`/api/drill/items/${questionId}/draft`, { userAnswer, baseAttemptId: baseAttemptId ?? null }),
+  // 选题重刷（批量）：只对已复现题重置为「未复现」
+  openReanswer: (data: { questionIds: number[] }) =>
+    apiPost<any>('/api/drill/reanswer', data),
+  // 重新作答（单题）：只暂时清空作答框进入重答草稿态，提交前不改四态
+  startReanswer: (questionId: number) => apiPost<any>('/api/drill/reanswer/start', { questionId }),
+  cancelReanswer: (questionId: number) => apiPost<any>('/api/drill/reanswer/cancel', { questionId }),
+  submitGrade: (data: { questionId: number; userAnswer?: string; useAi?: boolean; score?: number; sourceType?: string; sourceId?: number | null }) =>
+    apiPost<any>('/api/drill/submit-grade', data),
+  submitSkip: (questionId: number, userAnswer?: string) =>
+    apiPost<any>('/api/drill/submit-skip', { questionId, userAnswer: userAnswer ?? '' }),
+  unskip: (questionId: number) =>
+    apiPost<any>('/api/drill/unskip', { questionId }),
+  resetItem: (questionId: number) =>
+    apiPost<any>('/api/drill/reset-item', { questionId }),
+  exportPdf: (data: { subject?: string; sourceType?: string; sourceId?: number | null; questionIds?: number[] }) =>
+    apiPost<any>('/api/drill/export-pdf', data),
+}
+// 错题池（池成员唯一事实表，按科目管理）
+export const poolApi = {
+  summary: (scope?: string) => apiGet<any>('/api/pool/summary', scope ? { scope } : undefined),
+  items: (params?: { scope?: string; status?: string; state?: string; kw?: string; page?: number; size?: number }) =>
+    apiGet<{ total: number; page: number; size: number; list: any[] }>('/api/pool/items', params),
+}
+
+// 我的科目与固定题型字典
+export const dictApi = {
+  catalog: () => apiGet<{ subjects: any[]; qtypes: any[]; canManage?: boolean }>('/api/dict/catalog', undefined, { silent: true }),
+  subjectsManage: () => apiGet<any[]>('/api/dict/my-subjects/manage'),
+  createSubject: (data: { name: string; tagType?: string; sortOrder?: number }) =>
+    apiPost('/api/dict/my-subjects', data),
+  updateSubject: (code: string, data: { name?: string; tagType?: string; sortOrder?: number }) =>
+    apiPut(`/api/dict/my-subjects/${encodeURIComponent(code)}`, data),
+  deleteSubject: (code: string) => apiDelete(`/api/dict/my-subjects/${encodeURIComponent(code)}`, { silent: true }),
+}
+
 
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from 'vue'
-import { NButton, NPopover, NTag, useMessage } from 'naive-ui'
+import { NButton, NPopover, NTag, NBadge, useMessage } from 'naive-ui'
 import { useAppStore } from '@/stores/app'
 import { useDanger } from '@/composables/useDanger'
 import AppIcon from '@/components/AppIcon.vue'
@@ -13,10 +13,14 @@ const { undoBatch, dismissBatch } = useDanger()
 const ticks = ref<Record<string, number>>({})
 let timer: any = null
 
+function keyOf(item: any) {
+  return item.batchCode || item.batch_code
+}
+
 function syncTicks() {
   const next: Record<string, number> = {}
   for (const item of appStore.undoList) {
-    const code = item.batchCode || item.batch_code
+    const code = keyOf(item)
     const prev = ticks.value[code]
     next[code] = prev !== undefined ? Math.min(prev, Number(item.secondsLeft ?? item.seconds_left ?? 1800)) : Number(item.secondsLeft ?? item.seconds_left ?? 1800)
   }
@@ -51,45 +55,45 @@ async function doUndo(code: string) {
 </script>
 
 <template>
-  <Transition name="fade">
-    <div v-if="appStore.undoList.length" class="undo-bar">
-      <div class="undo-bar-head">
-        <AppIcon name="Undo2" :size="15" />
-        <span>可撤回操作（{{ appStore.undoList.length }}）</span>
+  <!-- 改为顶栏轻量入口：不再固定悬浮右下角遮挡内容；无撤回任务时完全不显示 -->
+  <NPopover v-if="appStore.undoList.length" trigger="click" placement="bottom-end" :width="380" class="undo-popover">
+    <template #trigger>
+      <span class="undo-trigger-wrap" data-testid="undo-entry">
+        <NBadge :value="appStore.undoList.length" :max="99" :offset="[-2, 2]">
+          <NButton quaternary circle size="small" title="撤回操作入口（点击展开可撤回列表）" aria-label="撤回操作入口（点击展开可撤回列表）">
+            <template #icon><AppIcon name="Undo2" :size="16" /></template>
+          </NButton>
+        </NBadge>
+      </span>
+    </template>
+    <div class="undo-panel">
+      <div class="undo-panel-head">
+        <div style="display:flex;align-items:center;gap:6px">
+          <AppIcon name="Undo2" :size="14" />
+          <strong>可撤回操作（{{ appStore.undoList.length }}）</strong>
+        </div>
         <NTag size="tiny" :bordered="false" type="success">有效期内可还原</NTag>
       </div>
       <div class="undo-list">
-        <div v-for="item in appStore.undoList.slice(0, 3)" :key="item.batchCode" class="undo-item">
+        <div v-for="item in appStore.undoList" :key="keyOf(item)" class="undo-item">
           <span class="undo-summary" :title="item.summary">{{ item.summary }}</span>
-          <span class="undo-time">{{ fmt(ticks[item.batchCode] ?? 0) }}</span>
-          <NButton size="tiny" type="primary" secondary :disabled="(ticks[item.batchCode] ?? 0) <= 0" @click="doUndo(item.batchCode)">撤回</NButton>
-          <NButton size="tiny" quaternary circle title="收起（不撤回）" @click="dismissBatch(item.batchCode)">
+          <span class="undo-time">{{ fmt(ticks[keyOf(item)] ?? 0) }}</span>
+          <NButton size="tiny" type="primary" secondary :disabled="(ticks[keyOf(item)] ?? 0) <= 0" @click="doUndo(keyOf(item))">撤回</NButton>
+          <NButton size="tiny" quaternary circle title="收起（不撤回）" @click="dismissBatch(keyOf(item))">
             <template #icon><AppIcon name="X" :size="12" /></template>
           </NButton>
         </div>
       </div>
     </div>
-  </Transition>
+  </NPopover>
 </template>
 
 <style scoped>
-.undo-bar {
-  position: fixed;
-  right: 22px;
-  bottom: 20px;
-  z-index: 1500;
-  background: var(--paper-card);
-  border: 1px solid var(--brand-border);
-  box-shadow: 0 10px 32px rgba(20, 40, 36, 0.18);
-  border-radius: 12px;
-  min-width: 300px;
-  max-width: 440px;
-  padding: 10px 14px;
-  color: var(--ink-primary);
-}
-.undo-bar-head { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--brand); margin-bottom: 8px; }
-.undo-list { display: flex; flex-direction: column; gap: 6px; }
-.undo-item { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
-.undo-summary { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.undo-time { color: var(--ink-muted); font-variant-numeric: tabular-nums; font-size: 11.5px; }
+.undo-trigger-wrap { display: inline-flex; align-items: center; margin-right: 4px; }
+.undo-panel-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--border-soft); margin-bottom: 8px; font-size: 12.5px; color: var(--ink-primary); }
+.undo-list { display: flex; flex-direction: column; gap: 6px; max-height: 300px; overflow-y: auto; }
+.undo-item { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink-primary); }
+.undo-summary { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.4; word-break: break-all; }
+.undo-time { color: var(--ink-muted); font-variant-numeric: tabular-nums; font-size: 11.5px; flex-shrink: 0; }
 </style>
+

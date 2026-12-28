@@ -6,7 +6,9 @@ import com.kaoyan.studio.common.ApiResult;
 import com.kaoyan.studio.common.BizException;
 import com.kaoyan.studio.common.CurrentUser;
 import com.kaoyan.studio.modules.bank.QuestionService;
+import com.kaoyan.studio.modules.bank.SubjectCodes;
 import com.kaoyan.studio.modules.paper.ViewService;
+import com.kaoyan.studio.security.OwnershipGuard;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.*;
 
@@ -28,13 +30,15 @@ public class StudyInsightController {
     private final QuestionService questionService;
     private final ViewService viewService;
     private final ObjectMapper objectMapper;
+    private final OwnershipGuard guard;
 
     public StudyInsightController(JdbcTemplate jdbc, QuestionService questionService,
-                                  ViewService viewService, ObjectMapper objectMapper) {
+                                  ViewService viewService, ObjectMapper objectMapper, OwnershipGuard guard) {
         this.jdbc = jdbc;
         this.questionService = questionService;
         this.viewService = viewService;
         this.objectMapper = objectMapper;
+        this.guard = guard;
     }
 
     // ==================== 试卷/视图「我的做题详情」聚合 ====================
@@ -51,18 +55,12 @@ public class StudyInsightController {
         viewService.assertViewReadable(vid);
 
         List<Long> qids = viewService.resolveQuestionIds(vid);
-        if (qids.isEmpty() && v.get("paper_id") != null) {
-            qids = jdbc.queryForList(
-                    "SELECT bi.question_id FROM studio_view_question vq JOIN studio_bank_item bi ON bi.bank_id = ? " +
-                            "WHERE vq.view_id=? ORDER BY bi.id", Long.class, ((Number) v.get("paper_id")).longValue(), vid);
-        }
 
         List<Map<String, Object>> items = qids.isEmpty() ? new ArrayList<>() : questionService.listByIdsInOrder(qids, true);
 
-        // 批量补齐完整首刷判卷记录（讲评 noteMd、解析 review、手写/文本作答）、停留时长、AI 生效解析 blocks
+        // 批量补齐完整首刷判卷记录（讲评 noteMd、解析 review、手写/文本作答）与停留时长
         Map<Long, Map<String, Object>> ansMap = new HashMap<>();
         Map<Long, Long> stayMap = new HashMap<>();
-        Map<Long, List<Map<String, Object>>> aiMap = new HashMap<>();
         if (!qids.isEmpty()) {
             String in = "(" + String.join(",", Collections.nCopies(qids.size(), "?")) + ")";
             Object[] idArgs = qids.toArray();
@@ -89,21 +87,6 @@ public class StudyInsightController {
             for (Map<String, Object> t : jdbc.queryForList("SELECT question_id, SUM(seconds) AS sec FROM studio_study_time_log WHERE question_id IN " + in + " GROUP BY question_id", idArgs)) {
                 stayMap.put(num(t.get("question_id")), num(t.get("sec")));
             }
-            for (Map<String, Object> a : jdbc.queryForList("SELECT question_id, blocks_json FROM studio_ai_answer_version WHERE is_active=1 AND question_id IN " + in + " ORDER BY id DESC", idArgs)) {
-                Long qid = num(a.get("question_id"));
-                if (!aiMap.containsKey(qid)) {
-                    Object blocks = parseJson(a.get("blocks_json"));
-                    if (blocks instanceof List<?> bl) {
-                        List<Map<String, Object>> clean = new ArrayList<>();
-                        for (Object o : bl) if (o instanceof Map<?, ?> mm) {
-                            Map<String, Object> c = new LinkedHashMap<>();
-                            for (Map.Entry<?, ?> en : mm.entrySet()) c.put(String.valueOf(en.getKey()), en.getValue());
-                            clean.add(c);
-                        }
-                        aiMap.put(qid, clean);
-                    }
-                }
-            }
         }
 
         BigDecimal sumGot = BigDecimal.ZERO, sumMax = BigDecimal.ZERO;
@@ -112,7 +95,6 @@ public class StudyInsightController {
         for (Map<String, Object> q : items) {
             Long id = num(q.get("id"));
             q.put("staySeconds", stayMap.getOrDefault(id, 0L));
-            q.put("aiBlocks", aiMap.getOrDefault(id, List.of()));
             Map<String, Object> rec = ansMap.get(id);
             if (rec != null) q.put("answerRecord", rec);
             else {
@@ -132,29 +114,19 @@ public class StudyInsightController {
             Map<?, ?> mm = (Map<?, ?>) q.get("myMeta");
             if (mm != null) {
                 if (Boolean.TRUE.equals(mm.get("starred"))) starred++;
-                if (!str(mm.get("personalNote")).isBlank()) noted++;
+                if (Boolean.TRUE.equals(mm.get("hasNote"))) noted++;
             }
             totalStay += stayMap.getOrDefault(id, 0L);
         }
 
-        Map<String, Object> paperInfo = null;
-        BigDecimal earned = sumGot, fullScore = dec(v.get("paper_id")) != null ? null : null;
-        Long paperId = v.get("paper_id") != null ? ((Number) v.get("paper_id")).longValue() : null;
-        if (paperId != null) {
-            List<Map<String, Object>> ps = jdbc.queryForList("SELECT p.*, s.earned AS paper_earned FROM studio_paper p LEFT JOIN studio_paper_score s ON s.paper_id=p.id AND s.uid=? WHERE p.id=?", uid, paperId);
-            if (!ps.isEmpty()) {
-                Map<String, Object> p = ps.get(0);
-                Map<String, Object> pi = new LinkedHashMap<>();
-                pi.put("id", p.get("id")); pi.put("title", p.get("title")); pi.put("year", p.get("year"));
-                pi.put("fullScore", p.get("full_score"));
-                Object ex = parseJson(p.get("extra_json"));
-                pi.put("extra", ex);
-                paperInfo = pi;
-                fullScore = dec(p.get("full_score"));
-                if (p.get("paper_earned") != null) earned = dec(p.get("paper_earned"));
-            }
+        BigDecimal earned = sumGot, fullScore = sumMax;
+        List<Map<String, Object>> fsRows = jdbc.queryForList(
+                "SELECT total_score, max_score FROM studio_study_session WHERE uid=? AND view_id=? AND kind='FIRST' AND status='GRADED' ORDER BY (sealed=1) DESC, id DESC LIMIT 1",
+                uid, vid);
+        if (!fsRows.isEmpty()) {
+            if (fsRows.get(0).get("total_score") != null) earned = dec(fsRows.get(0).get("total_score"));
+            if (fsRows.get(0).get("max_score") != null && dec(fsRows.get(0).get("max_score")).signum() > 0) fullScore = dec(fsRows.get(0).get("max_score"));
         }
-        if (fullScore == null || fullScore.signum() == 0) fullScore = sumMax;
         BigDecimal rate = fullScore.signum() > 0 ? earned.multiply(BigDecimal.valueOf(100)).divide(fullScore, 1, RoundingMode.HALF_UP) : BigDecimal.ZERO;
 
         Map<String, Object> summary = new LinkedHashMap<>();
@@ -171,13 +143,11 @@ public class StudyInsightController {
         viewOut.put("name", v.get("name"));
         viewOut.put("kind", v.get("kind"));
         viewOut.put("renderer", v.get("renderer"));
-        viewOut.put("paperId", paperId);
         viewOut.put("subsystemId", v.get("subsystem_id"));
         viewOut.put("config", parseJson(v.get("config_json")));
 
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("view", viewOut);
-        res.put("paper", paperInfo);
         res.put("summary", summary);
         res.put("items", items);
         return ApiResult.ok(res);
@@ -188,27 +158,34 @@ public class StudyInsightController {
     @GetMapping("/api/stats/dashboard")
     public ApiResult<Map<String, Object>> statsDashboard(@RequestParam(defaultValue = "all") String scope) {
         String uid = CurrentUser.uid();
-        String cond = scopeFilter(scope, "q");
+        String cond = scopeFilter(scope, "q") + visibleQuestionsCond("q", uid);
         Map<String, Object> out = new LinkedHashMap<>();
 
         Map<String, Object> kpi = jdbc.queryForMap(
-                "SELECT COUNT(*) AS totalQ, SUM(CASE WHEN q.book_name IN ('ds','co','os','net') THEN 1 ELSE 0 END) AS q408, " +
-                        "SUM(CASE WHEN q.book_name='数学' THEN 1 ELSE 0 END) AS qMath FROM studio_question q WHERE 1=1 " + cond);
+                "SELECT COUNT(*) AS totalQ, SUM(CASE WHEN q.subject_code='" + SubjectCodes.CS408 + "' THEN 1 ELSE 0 END) AS q408, " +
+                        "SUM(CASE WHEN q.subject_code='" + SubjectCodes.MATH + "' THEN 1 ELSE 0 END) AS qMath, " +
+                        "SUM(CASE WHEN q.subject_code IS NULL OR q.subject_code NOT IN ('" + SubjectCodes.CS408 + "','" + SubjectCodes.MATH + "') THEN 1 ELSE 0 END) AS qOther " +
+                        "FROM studio_question q WHERE 1=1 " + cond);
         Map<String, Object> ansKpi = jdbc.queryForMap(
                 "SELECT COUNT(*) AS gradedQ, SUM(r.is_ok) AS okQ, SUM(r.got_score) AS gotSum, SUM(r.max_score) AS maxSum " +
                         "FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id WHERE r.uid=? " + cond, uid);
-        Map<String, Object> poolKpi = jdbc.queryForMap(
-                "SELECT SUM(CASE WHEN m.in_pool=1 THEN 1 ELSE 0 END) AS inPool, SUM(m.starred) AS starred " +
-                        "FROM studio_question_user_meta m JOIN studio_question q ON q.id=m.question_id WHERE m.uid=? " + cond, uid);
-        Long noteCount = jdbc.queryForObject("SELECT COUNT(*) FROM studio_question_user_meta m JOIN studio_question q ON q.id=m.question_id WHERE m.uid=? AND m.personal_note IS NOT NULL AND m.personal_note<>'' " + cond, Long.class, uid);
+        Long poolInCnt = jdbc.queryForObject("SELECT COUNT(*) FROM studio_wrong_pool_item pi JOIN studio_question q ON q.id=pi.question_id WHERE pi.uid=? AND pi.status='IN' " + cond, Long.class, uid);
+        Map<String, Object> starKpi = jdbc.queryForMap(
+                "SELECT COUNT(*) AS starred FROM studio_question_user_meta m JOIN studio_question q ON q.id=m.question_id WHERE m.uid=? AND m.starred=1 " + cond, uid);
+        Map<String, Object> poolKpi = new LinkedHashMap<>();
+        poolKpi.put("inPool", poolInCnt);
+        poolKpi.put("starred", starKpi.get("starred"));
+        Long noteCount = jdbc.queryForObject(
+                "SELECT COUNT(DISTINCT nq.question_id) FROM studio_note n JOIN studio_note_question nq ON nq.note_id=n.id JOIN studio_question q ON q.id=nq.question_id WHERE n.uid=? " + cond,
+                Long.class, uid);
         Long kbCount = jdbc.queryForObject("SELECT COUNT(*) FROM studio_kb_doc WHERE uid=? OR uid IS NULL", Long.class, uid);
-        Map<String, Object> timeKpi = jdbc.queryForMap("SELECT COALESCE(SUM(seconds),0) AS sec, COUNT(DISTINCT question_id) AS timedQ FROM studio_study_time_log WHERE uid=?", uid);
+        Map<String, Object> timeKpi = jdbc.queryForMap("SELECT COALESCE(SUM(t.seconds),0) AS sec, COUNT(DISTINCT t.question_id) AS timedQ FROM studio_study_time_log t JOIN studio_question q ON q.id=t.question_id WHERE t.uid=? " + cond, uid);
 
         long sec = num(timeKpi.get("sec"));
         BigDecimal okQ = dec(ansKpi.get("okQ")), gradedQ = dec(ansKpi.get("gradedQ"));
         out.put("kpi", Map.ofEntries(
                 Map.entry("totalQ", num(kpi.get("totalQ"))),
-                Map.entry("q408", num(kpi.get("q408"))), Map.entry("qMath", num(kpi.get("qMath"))),
+                Map.entry("q408", num(kpi.get("q408"))), Map.entry("qMath", num(kpi.get("qMath"))), Map.entry("qOther", Math.max(0, num(kpi.get("qOther")))),
                 Map.entry("gradedQ", num(gradedQ)),
                 Map.entry("okRate", gradedQ.signum() > 0 ? okQ.multiply(BigDecimal.valueOf(100)).divide(gradedQ, 1, RoundingMode.HALF_UP) : BigDecimal.ZERO),
                 Map.entry("inPool", num(poolKpi.get("inPool"))),
@@ -220,23 +197,41 @@ public class StudyInsightController {
                 Map.entry("timedQ", num(timeKpi.get("timedQ")))
         ));
 
-        // 各卷得分（关联卷面自增 id 与年份，绝不拿年份当 id）
-        String pqCond = "math".equals(scope) ? " AND (p.title LIKE '%数学%' OR p.extra_json LIKE '%math%')" : ("408".equals(scope) ? " AND p.title LIKE '%408%'" : "");
-        List<Map<String, Object>> paperScores = jdbc.queryForList(
-                "SELECT p.id, p.title, p.year, p.full_score AS fullScore, s.earned AS earned FROM studio_paper p " +
-                        "JOIN studio_paper_score s ON s.paper_id=p.id AND s.uid=? WHERE p.full_score>0 " + pqCond + " ORDER BY p.year, p.id", uid);
-        for (Map<String, Object> ps : paperScores) {
-            BigDecimal f = dec(ps.get("fullScore")), e = dec(ps.get("earned"));
-            ps.put("rate", f.signum() > 0 ? e.multiply(BigDecimal.valueOf(100)).divide(f, 1, RoundingMode.HALF_UP) : BigDecimal.ZERO);
+        // 各视图首刷得分（由作答批次实时汇总，paperScores 兼容旧工作台配置字段名）
+        List<Map<String, Object>> scoreList = new ArrayList<>();
+        Set<Long> seenViewIds = new HashSet<>();
+        String sessionSubjectCond = "";
+        String normScope = SubjectCodes.normalizeScopeFilter(scope);
+        if (normScope != null && SubjectCodes.isValidCode(normScope)) {
+            sessionSubjectCond = " AND EXISTS (SELECT 1 FROM studio_study_session_item si JOIN studio_question sq ON sq.id=si.question_id WHERE si.session_id=s.id AND sq.subject_code='" + normScope + "')";
         }
-        out.put("paperScores", paperScores);
+        for (Map<String, Object> r : jdbc.queryForList(
+                "SELECT s.id, s.view_id, s.title, s.total_score AS earned, s.max_score AS fullScore, " +
+                        "CASE WHEN COALESCE(s.max_score,0)>0 THEN ROUND(s.total_score*100/s.max_score,1) ELSE 0 END AS rate " +
+                        "FROM studio_study_session s WHERE s.uid=? AND s.kind='FIRST' AND s.status='GRADED' AND s.view_id IS NOT NULL " + sessionSubjectCond +
+                        "ORDER BY (s.sealed=1) DESC, s.id DESC", uid)) {
+            Long vid = ((Number) r.get("view_id")).longValue();
+            if (!seenViewIds.add(vid)) continue;
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", r.get("id"));
+            row.put("viewId", vid);
+            row.put("title", r.get("title"));
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("(19|20)\\d{2}").matcher(str(r.get("title")));
+            row.put("year", m.find() ? Integer.valueOf(m.group()) : null);
+            row.put("fullScore", r.get("fullScore"));
+            row.put("earned", r.get("earned"));
+            row.put("rate", r.get("rate"));
+            scoreList.add(row);
+        }
+        out.put("viewScores", scoreList);
+        out.put("paperScores", scoreList);
 
         // 四科/数学模块得分率
         List<Map<String, Object>> subjRates = jdbc.queryForList(
-                "SELECT q.book_name AS book, COUNT(*) AS total, SUM(r.is_ok) AS ok, SUM(r.got_score) AS got, SUM(r.max_score) AS maxS " +
+                "SELECT CASE WHEN q.subject_code='" + SubjectCodes.MATH + "' THEN '数学（二）' WHEN q.subject_code='" + SubjectCodes.DB + "' THEN '数据库' WHEN q.subject_code='" + SubjectCodes.ENGLISH + "' THEN '英语（二）' WHEN q.book_name IS NULL OR q.book_name='' THEN '未分类' ELSE q.book_name END AS book, COUNT(*) AS total, SUM(r.is_ok) AS ok, SUM(r.got_score) AS got, SUM(r.max_score) AS maxS " +
                         "FROM studio_question q LEFT JOIN studio_answer_record r ON r.question_id=q.id AND r.uid=? " +
-                        "WHERE 1=1 " + cond + " GROUP BY q.book_name ORDER BY total DESC", uid);
-        Map<String, String> bookNames = Map.of("ds", "数据结构", "co", "计算机组成原理", "os", "操作系统", "net", "计算机网络", "数学", "考研数学（二）");
+                        "WHERE 1=1 " + cond + " GROUP BY book ORDER BY total DESC", uid);
+        Map<String, String> bookNames = Map.of("ds", "数据结构", "co", "计算机组成原理", "os", "操作系统", "net", "计算机网络", "数学（二）", "考研数学（二）", "数据库", "数据库系统概论", "英语（二）", "考研英语（二）", "未分类", "未分类题目");
         for (Map<String, Object> sr : subjRates) {
             sr.put("label", bookNames.getOrDefault(str(sr.get("book")), str(sr.get("book"))));
             BigDecimal g = dec(sr.get("got")), m = dec(sr.get("maxS"));
@@ -259,7 +254,7 @@ public class StudyInsightController {
         // 错题闭环漏斗
         Map<String, Object> funnel = jdbc.queryForMap(
                 "SELECT SUM(CASE WHEN r.is_ok=0 THEN 1 ELSE 0 END) AS firstWrong, " +
-                        "SUM(CASE WHEN m.in_pool=1 THEN 1 ELSE 0 END) AS inPool, " +
+                        "SUM(CASE WHEN EXISTS (SELECT 1 FROM studio_wrong_pool_item pi WHERE pi.uid=r.uid AND pi.question_id=q.id AND pi.status='IN') THEN 1 ELSE 0 END) AS inPool, " +
                         "SUM(CASE WHEN d.state IN ('OK','WRONG') THEN 1 ELSE 0 END) AS reviewed, " +
                         "SUM(CASE WHEN d.state='OK' THEN 1 ELSE 0 END) AS drillOk, " +
                         "SUM(CASE WHEN r.is_ok=0 AND d.state='OK' THEN 1 ELSE 0 END) AS closedLoop " +
@@ -369,60 +364,57 @@ public class StudyInsightController {
 
     @GetMapping("/api/study/kp-index")
     public ApiResult<Map<String, Object>> kpIndex(@RequestParam(defaultValue = "ds") String book) {
-        String where;
-        String[] params;
         String uid = CurrentUser.uid();
+        String bookCond;
+        String bookParam = null;
         switch (book) {
             case "math-gs" -> {
                 // 数二非线代即高数：漏标/空 section 兜底进高数，保证不漏题、零人工维护
-                where = "q.book_name='数学' AND (q.section IS NULL OR q.section='' OR q.section NOT IN ('线代','线性代数'))";
-                params = new String[]{uid};
+                bookCond = "q.subject_code='" + SubjectCodes.MATH + "' AND (q.section IS NULL OR q.section='' OR q.section NOT IN ('线代','线性代数'))";
             }
-            case "math-xd" -> {
-                where = "q.book_name='数学' AND q.section IN ('线代','线性代数')";
-                params = new String[]{uid};
-            }
-            case "math" -> {
-                where = "q.book_name='数学'";
-                params = new String[]{uid};
-            }
+            case "math-xd" -> bookCond = "q.subject_code='" + SubjectCodes.MATH + "' AND q.section IN ('线代','线性代数')";
+            case "math" -> bookCond = "q.subject_code='" + SubjectCodes.MATH + "'";
             default -> {
-                where = "q.book_name=?";
-                params = new String[]{uid, book};
+                bookCond = "q.book_name=?";
+                bookParam = book;
             }
         }
-        // 通过数值外键 studio_bank_item -> studio_bank.paper_id -> studio_paper.id 关联试卷；
-        // 绝不从 qid 字符串正则提取年份或把年份字符串当主键/外键，年份仅作为试卷普通展示属性。
+        // 与 OwnershipGuard 统一的题目可读口径：普通用户仅本人题+可见题库挂载题+本人在池错题，不裸认题目 SYSTEM 标签
+        String visWhere = guard.readableQuestionsSql("q");
+        // 横轴按题目来源说明（source_note）分组，key 为内容哈希串，年份仅作显示文本的一部分。
         String sql = "SELECT q.id, q.qid, COALESCE(q.chapter_name,'') AS tagName, LEFT(COALESCE(q.stem_md,''), 600) AS stemMd, q.max_score AS maxScore, r.got_score AS score, r.is_ok AS isOk, " +
-                "p.id AS paperId, p.year AS paperYear, p.title AS paperTitle " +
+                "NULLIF(TRIM(COALESCE(q.source_note,'')), '') AS sourceNote " +
                 "FROM studio_question q " +
-                "LEFT JOIN studio_answer_record r ON r.question_id=q.id AND r.uid=? " +
-                "LEFT JOIN (SELECT i.question_id, MIN(b.paper_id) AS paper_id FROM studio_bank_item i JOIN studio_bank b ON b.id=i.bank_id AND b.paper_id IS NOT NULL GROUP BY i.question_id) qb ON qb.question_id=q.id " +
-                "LEFT JOIN studio_paper p ON p.id=qb.paper_id WHERE " + where + " ORDER BY q.id";
-        List<Map<String, Object>> qs = params.length == 1 ? jdbc.queryForList(sql, params) : jdbc.queryForList(sql, params[0], params[1]);
+                "LEFT JOIN studio_answer_record r ON r.question_id=q.id AND r.uid=? WHERE " + visWhere + " AND (" + bookCond + ") ORDER BY q.id";
+        List<Object> sqlArgs = new ArrayList<>();
+        sqlArgs.add(uid);
+        if (bookParam != null) sqlArgs.add(bookParam);
+        List<Map<String, Object>> qs = jdbc.queryForList(sql, sqlArgs.toArray());
 
-        // 列身份只用真实试卷主键 paperId（key = paper-<id>）；年份只是普通显示属性，同年多卷标签自动附加 paperId 区分
-        Map<Long, Map<String, Object>> paperCols = new HashMap<>();
+        // 列身份按来源说明分组：key 为稳定哈希串（非年份标识），年份仅作显示标签的一部分
+        Map<String, Map<String, Object>> paperCols = new LinkedHashMap<>();
         for (Map<String, Object> q : qs) {
-            if (q.get("paperId") == null) continue;
-            Long pid = ((Number) q.get("paperId")).longValue();
-            paperCols.computeIfAbsent(pid, id -> {
+            String src = q.get("sourceNote") != null ? String.valueOf(q.get("sourceNote")).trim() : "";
+            if (src.isEmpty()) continue;
+            String key = "src-" + java.util.UUID.nameUUIDFromBytes(src.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString().substring(0, 10);
+            paperCols.computeIfAbsent(key, id -> {
                 Map<String, Object> c = new LinkedHashMap<>();
-                c.put("key", "paper-" + id);
-                c.put("paperId", id);
-                c.put("year", q.get("paperYear"));
-                c.put("paperTitle", str(q.get("paperTitle")));
+                c.put("key", id);
+                c.put("paperId", null);
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("(19|20)\\d{2}").matcher(src);
+                c.put("year", m.find() ? Integer.valueOf(m.group()) : null);
+                c.put("paperTitle", src);
                 return c;
             });
         }
         List<Map<String, Object>> colList = new ArrayList<>(paperCols.values());
         colList.sort((a, b) -> {
             Integer ya = (Integer) a.get("year"), yb = (Integer) b.get("year");
-            if (ya == null && yb == null) return Long.compare((Long) a.get("paperId"), (Long) b.get("paperId"));
+            if (ya == null && yb == null) return str(a.get("paperTitle")).compareTo(str(b.get("paperTitle")));
             if (ya == null) return 1;
             if (yb == null) return -1;
             if (!ya.equals(yb)) return Integer.compare(ya, yb);
-            return Long.compare((Long) a.get("paperId"), (Long) b.get("paperId"));
+            return str(a.get("paperTitle")).compareTo(str(b.get("paperTitle")));
         });
         Map<String, Integer> labelCount = new HashMap<>();
         for (Map<String, Object> c : colList) {
@@ -430,10 +422,12 @@ public class StudyInsightController {
             labelCount.merge(base, 1, Integer::sum);
         }
         Set<String> seenLabel = new HashSet<>();
+        int dupSeq = 1;
         for (Map<String, Object> c : colList) {
             String base = c.get("year") != null ? String.valueOf(c.get("year")) : str(c.get("paperTitle"));
             if (labelCount.get(base) > 1) {
-                c.put("label", seenLabel.contains(base) ? base + "·" + c.get("paperId") : base);
+                c.put("label", seenLabel.contains(base) ? base + "·" + (dupSeq) : base);
+                dupSeq++;
                 seenLabel.add(base);
             } else {
                 c.put("label", base);
@@ -457,9 +451,10 @@ public class StudyInsightController {
             if (tagName.isEmpty()) tagName = "未标细考点";
             String stemMd = str(q.get("stemMd"));
             String groupName = KpChapterClassifier.classify(book, tagName, stemMd);
+            String src = q.get("sourceNote") != null ? String.valueOf(q.get("sourceNote")).trim() : "";
             String colKey;
-            if (q.get("paperId") != null) {
-                colKey = "paper-" + ((Number) q.get("paperId")).longValue();
+            if (!src.isEmpty()) {
+                colKey = "src-" + java.util.UUID.nameUUIDFromBytes(src.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString().substring(0, 10);
             } else {
                 colKey = "unassigned";
                 hasUnassigned = true;
@@ -470,7 +465,7 @@ public class StudyInsightController {
             item.put("qid", q.get("qid"));
             item.put("chapterName", tagName);
             item.put("isOk", q.get("isOk") == null ? -1 : num(q.get("isOk")));
-            item.put("score", q.get("score") == null ? BigDecimal.ZERO : q.get("score"));
+            item.put("score", q.get("score"));
             item.put("maxScore", q.get("maxScore") == null ? BigDecimal.ZERO : q.get("maxScore"));
 
             Bucket gb = groupMap.computeIfAbsent(groupName, Bucket::new);
@@ -514,7 +509,7 @@ public class StudyInsightController {
         if (hasUnassigned) {
             Map<String, Object> un = new LinkedHashMap<>();
             un.put("key", "unassigned"); un.put("paperId", null); un.put("year", null);
-            un.put("paperTitle", "未关联试卷"); un.put("label", "未关联");
+            un.put("paperTitle", "未标注来源"); un.put("label", "未标注");
             cols.add(un);
         }
         List<String> legacyYears = cols.stream().map(c -> str(c.get("label"))).collect(Collectors.toList());
@@ -531,17 +526,239 @@ public class StudyInsightController {
         String cond = scopeFilter(scope, "q");
         List<Map<String, Object>> favs = jdbc.queryForList(
                 "SELECT q.id, q.qid, q.book_name AS bookName, q.chapter_name AS chapterName, LEFT(q.stem_md, 140) AS preview, r.got_score AS score, r.max_score AS maxScore, r.is_ok AS isOk " +
-                        "FROM studio_question_user_meta m JOIN studio_question q ON q.id=m.question_id LEFT JOIN studio_answer_record r ON r.question_id=q.id AND r.uid=? WHERE m.uid=? AND m.starred=1 " + cond + " ORDER BY m.updated_at DESC LIMIT 100", uid, uid);
+                        "FROM studio_question_user_meta m JOIN studio_question q ON q.id=m.question_id LEFT JOIN studio_answer_record r ON r.question_id=q.id AND r.uid=? WHERE m.uid=? AND m.starred=1 " + cond + visibleQuestionsCond("q", uid) + " ORDER BY COALESCE(m.starred_at, m.updated_at) DESC LIMIT 100", uid, uid);
+        // 笔记统一来自 studio_note ↔ studio_note_question（必关联题目）；按当前视图 scope 过滤关联题目
         List<Map<String, Object>> notes = jdbc.queryForList(
-                "SELECT q.id, q.qid, q.book_name AS bookName, q.chapter_name AS chapterName, m.personal_note AS personalNote, m.updated_at AS updatedAt, LEFT(q.stem_md, 100) AS preview " +
-                        "FROM studio_question_user_meta m JOIN studio_question q ON q.id=m.question_id WHERE m.uid=? AND m.personal_note IS NOT NULL AND m.personal_note<>'' " + cond + " ORDER BY m.updated_at DESC LIMIT 100", uid);
+                "SELECT n.id, n.title, LEFT(n.content_md, 300) AS preview, n.updated_at AS updatedAt FROM studio_note n WHERE n.uid=? " +
+                        "AND EXISTS (SELECT 1 FROM studio_note_question nq JOIN studio_question q ON q.id=nq.question_id WHERE nq.note_id=n.id " + cond + visibleQuestionsCond("q", uid) + ") " +
+                        "ORDER BY n.updated_at DESC LIMIT 100", uid);
+        for (Map<String, Object> n : notes) {
+            n.put("linkedQuestions", jdbc.queryForList(
+                    "SELECT q.id, q.qid, q.book_name AS bookName, q.chapter_name AS chapterName, LEFT(q.stem_md, 100) AS preview " +
+                            "FROM studio_note_question nq JOIN studio_question q ON q.id=nq.question_id WHERE nq.note_id=? " + cond + visibleQuestionsCond("q", uid) + " ORDER BY nq.sort_order, nq.id",
+                    n.get("id")));
+        }
         return ApiResult.ok(Map.of("favorites", favs, "notes", notes));
     }
 
+    // ==================== 学习中心（本空间学习行动驾驶舱） ====================
+
+    @GetMapping("/api/study/hub")
+    public ApiResult<Map<String, Object>> studyHub(@RequestParam(defaultValue = "all") String scope,
+                                                  @RequestParam(required = false) Long spaceId) {
+        String uid = CurrentUser.uid();
+        String cond = scopeFilter(scope, "q");
+        String vis = visibleQuestionsCond("q", uid);
+        Map<String, Object> out = new LinkedHashMap<>();
+
+        // 1. 核心指标
+        Long totalQ = jdbc.queryForObject("SELECT COUNT(*) FROM studio_question q WHERE 1=1 " + cond + vis, Long.class);
+        Map<String, Object> ans = jdbc.queryForMap(
+                "SELECT COUNT(*) AS judgedCnt, COUNT(DISTINCT r.question_id) AS gradedQ, COALESCE(SUM(r.is_ok),0) AS okQ " +
+                        "FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id WHERE r.uid=?" + cond + vis, uid);
+        Map<String, Object> tm = jdbc.queryForMap(
+                "SELECT COALESCE(SUM(t.seconds),0) AS sec, COUNT(DISTINCT t.question_id) AS timedQ " +
+                        "FROM studio_study_time_log t JOIN studio_question q ON q.id=t.question_id WHERE t.uid=?" + cond + vis, uid);
+        Long inPool = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM studio_wrong_pool_item p JOIN studio_question q ON q.id=p.question_id WHERE p.uid=? AND p.status='IN'" + cond + vis, Long.class, uid);
+
+        long tQ = totalQ == null ? 0 : totalQ;
+        long gQ = num(ans.get("gradedQ")), judgedCnt = num(ans.get("judgedCnt")), okQ = num(ans.get("okQ"));
+        long sec = num(tm.get("sec"));
+        Map<String, Object> kpi = new LinkedHashMap<>();
+        kpi.put("totalQ", tQ);
+        kpi.put("gradedQ", gQ);
+        kpi.put("coverageRate", tQ > 0 ? BigDecimal.valueOf(gQ * 100.0).divide(BigDecimal.valueOf(tQ), 1, RoundingMode.HALF_UP) : BigDecimal.ZERO);
+        kpi.put("judgedCnt", judgedCnt);
+        kpi.put("okRate", judgedCnt > 0 ? BigDecimal.valueOf(okQ * 100.0).divide(BigDecimal.valueOf(judgedCnt), 1, RoundingMode.HALF_UP) : BigDecimal.ZERO);
+        kpi.put("studyHours", BigDecimal.valueOf(sec / 3600.0).setScale(1, RoundingMode.HALF_UP));
+        kpi.put("timedQ", num(tm.get("timedQ")));
+        kpi.put("inPool", inPool == null ? 0 : inPool);
+        out.put("kpi", kpi);
+
+        // 2. 今日进度 vs 个人档案每日目标
+        Map<String, Object> todayAns = jdbc.queryForMap(
+                "SELECT COUNT(*) AS cnt, COALESCE(SUM(r.is_ok),0) AS ok FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id " +
+                        "WHERE r.uid=? AND DATE(r.judged_at)=CURDATE()" + cond + vis, uid);
+        Long todaySec = jdbc.queryForObject(
+                "SELECT COALESCE(SUM(t.seconds),0) FROM studio_study_time_log t JOIN studio_question q ON q.id=t.question_id " +
+                        "WHERE t.uid=? AND DATE(t.created_at)=CURDATE()" + cond + vis, Long.class, uid);
+        Map<String, Object> today = new LinkedHashMap<>();
+        today.put("seconds", todaySec == null ? 0 : todaySec);
+        today.put("hours", BigDecimal.valueOf((todaySec == null ? 0 : todaySec) / 3600.0).setScale(1, RoundingMode.HALF_UP));
+        today.put("judgedCnt", num(todayAns.get("cnt")));
+        today.put("okRate", num(todayAns.get("cnt")) > 0 ? BigDecimal.valueOf(num(todayAns.get("ok")) * 100.0).divide(BigDecimal.valueOf(num(todayAns.get("cnt"))), 1, RoundingMode.HALF_UP) : BigDecimal.ZERO);
+        List<Map<String, Object>> goals = jdbc.queryForList("SELECT daily_goal_hours, daily_goal_qs FROM studio_profile WHERE user_id=?", uid);
+        if (!goals.isEmpty()) {
+            Object gh = goals.get(0).get("daily_goal_hours");
+            Object gq = goals.get(0).get("daily_goal_qs");
+            today.put("goalHours", gh == null ? null : new BigDecimal(String.valueOf(gh)));
+            today.put("goalQs", gq == null ? null : num(gq));
+        } else {
+            today.put("goalHours", null);
+            today.put("goalQs", null);
+        }
+        out.put("today", today);
+
+        // 3. 错题池内复现四态（未复现/对/错/跳过，严格四态，未知兜底归未复现）
+        Map<String, Long> dmap = new HashMap<>();
+        for (Map<String, Object> r : jdbc.queryForList(
+                "SELECT COALESCE(d.state, 'UNSEEN') AS st, COUNT(*) AS cnt " +
+                        "FROM studio_wrong_pool_item p JOIN studio_question q ON q.id=p.question_id " +
+                        "LEFT JOIN studio_drill_state d ON d.question_id=p.question_id AND d.uid=p.uid " +
+                        "WHERE p.uid=? AND p.status='IN'" + cond + vis + " GROUP BY COALESCE(d.state, 'UNSEEN')", uid)) {
+            dmap.put(str(r.get("st")), num(r.get("cnt")));
+        }
+        long dUnseen = dmap.getOrDefault("UNSEEN", 0L);
+        long dOk = dmap.getOrDefault("OK", 0L);
+        long dWrong = dmap.getOrDefault("WRONG", 0L);
+        long dSkip = dmap.getOrDefault("SKIP", 0L);
+        long knownSum = dUnseen + dOk + dWrong + dSkip;
+        long totalPool = inPool == null ? 0 : inPool;
+        if (totalPool > knownSum) dUnseen += (totalPool - knownSum);
+        Map<String, Object> drill = new LinkedHashMap<>();
+        drill.put("unseen", dUnseen);
+        drill.put("ok", dOk);
+        drill.put("wrong", dWrong);
+        drill.put("skip", dSkip);
+        drill.put("pending", dUnseen + dWrong + dSkip);
+        out.put("drill", drill);
+
+        // 4. 本空间研习卷/视图进度与首刷成绩（按空间 subsystem_id 精确归属，批量查询无 N+1）
+        List<Map<String, Object>> views = new ArrayList<>();
+        long viewTotal = 0;
+        if (spaceId != null) {
+            Long exists = jdbc.queryForObject("SELECT COUNT(*) FROM studio_subsystem WHERE id=?", Long.class, spaceId);
+            if (exists == null || exists == 0) spaceId = null;
+        }
+        {
+            {
+                String viewWhere = " WHERE uid=? AND enabled=1 " + (spaceId != null ? "AND subsystem_id=? " : "");
+                List<Object> vArgs = new ArrayList<>(); vArgs.add(uid); if (spaceId != null) vArgs.add(spaceId);
+                List<Map<String, Object>> vdefs = jdbc.queryForList(
+                        "SELECT id, name, view_key FROM studio_view_def" + viewWhere + "ORDER BY sort_order, id DESC",
+                        vArgs.toArray());
+                viewTotal = vdefs.size();
+                if (!vdefs.isEmpty()) {
+                    List<Long> vids = vdefs.stream().map(v -> ((Number) v.get("id")).longValue()).toList();
+                    String vin = "(" + String.join(",", Collections.nCopies(vids.size(), "?")) + ")";
+                    Map<Long, Long> totalMap = new HashMap<>();
+                    Object[] idArgs = vids.toArray();
+                    for (Map<String, Object> r : jdbc.queryForList(
+                            "SELECT view_id, COUNT(*) AS cnt FROM studio_view_item WHERE view_id IN " + vin + " GROUP BY view_id", idArgs)) {
+                        totalMap.put(num(r.get("view_id")), num(r.get("cnt")));
+                    }
+                    List<Object> gArgs = new ArrayList<>(); gArgs.add(uid); Collections.addAll(gArgs, idArgs);
+                    Map<Long, Long> gradedMap = new HashMap<>();
+                    for (Map<String, Object> r : jdbc.queryForList(
+                            "SELECT vi.view_id, COUNT(DISTINCT r.question_id) AS cnt FROM studio_view_item vi " +
+                                    "JOIN studio_answer_record r ON r.question_id=vi.question_id AND r.uid=? " +
+                                    "WHERE vi.view_id IN " + vin + " GROUP BY vi.view_id", gArgs.toArray())) {
+                        gradedMap.put(num(r.get("view_id")), num(r.get("cnt")));
+                    }
+                    List<Object> sArgs = new ArrayList<>(); sArgs.add(uid); Collections.addAll(sArgs, idArgs);
+                    Map<Long, Map<String, Object>> firstScoreMap = new HashMap<>();
+                    for (Map<String, Object> r : jdbc.queryForList(
+                            "SELECT view_id, total_score, max_score FROM studio_study_session " +
+                                    "WHERE uid=? AND kind='FIRST' AND status='GRADED' AND view_id IN " + vin +
+                                    " ORDER BY (sealed=1) DESC, id DESC", sArgs.toArray())) {
+                        firstScoreMap.putIfAbsent(num(r.get("view_id")), r);
+                    }
+                    for (Map<String, Object> v : vdefs) {
+                        Long vid = ((Number) v.get("id")).longValue();
+                        long tc = totalMap.getOrDefault(vid, 0L);
+                        long gc = gradedMap.getOrDefault(vid, 0L);
+                        Map<String, Object> row = new LinkedHashMap<>();
+                        row.put("id", vid);
+                        row.put("name", v.get("name"));
+                        row.put("viewKey", v.get("view_key"));
+                        row.put("totalCount", tc);
+                        row.put("gradedCount", gc);
+                        row.put("progressRate", tc > 0 ? BigDecimal.valueOf(gc * 100.0).divide(BigDecimal.valueOf(tc), 1, RoundingMode.HALF_UP) : BigDecimal.ZERO);
+                        Map<String, Object> fs = firstScoreMap.get(vid);
+                        if (fs != null) {
+                            BigDecimal earned = dec(fs.get("total_score")), full = dec(fs.get("max_score"));
+                            row.put("hasScore", true);
+                            row.put("earned", earned);
+                            row.put("fullScore", full);
+                            row.put("scoreRate", full.signum() > 0 ? earned.multiply(BigDecimal.valueOf(100)).divide(full, 1, RoundingMode.HALF_UP) : BigDecimal.ZERO);
+                        } else {
+                            row.put("hasScore", false);
+                        }
+                        views.add(row);
+                    }
+                }
+            }
+        }
+        Map<String, Object> viewBlock = new LinkedHashMap<>();
+        viewBlock.put("totalViews", viewTotal);
+        viewBlock.put("items", views.size() > 10 ? views.subList(0, 10) : views);
+        out.put("views", viewBlock);
+
+        // 5. 薄弱章节 Top 8（按错题次数聚合）
+        List<Map<String, Object>> weak = jdbc.queryForList(
+                "SELECT COALESCE(NULLIF(q.chapter_name,''), NULLIF(q.book_name,''), '未标注章节') AS chapter, " +
+                        "COUNT(*) AS gradedCnt, SUM(CASE WHEN r.is_ok=0 THEN 1 ELSE 0 END) AS wrongCnt " +
+                        "FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id WHERE r.uid=?" + cond + vis +
+                        " GROUP BY chapter HAVING wrongCnt > 0 ORDER BY wrongCnt DESC, gradedCnt DESC LIMIT 8", uid);
+        for (Map<String, Object> w : weak) {
+            long gc = num(w.get("gradedCnt")), wc = num(w.get("wrongCnt"));
+            w.put("errorRate", gc > 0 ? BigDecimal.valueOf(wc * 100.0).divide(BigDecimal.valueOf(gc), 1, RoundingMode.HALF_UP) : BigDecimal.ZERO);
+        }
+        out.put("weakChapters", weak);
+
+        // 6. 近 14 天判题节奏
+        List<Map<String, Object>> raw14 = jdbc.queryForList(
+                "SELECT DATE(r.judged_at) AS d, COUNT(*) AS cnt, COALESCE(SUM(r.is_ok),0) AS ok " +
+                        "FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id " +
+                        "WHERE r.uid=? AND r.judged_at >= DATE_SUB(CURDATE(), INTERVAL 13 DAY)" + cond + vis + " GROUP BY DATE(r.judged_at)", uid);
+        Map<String, Map<String, Object>> d14map = new HashMap<>();
+        for (Map<String, Object> r : raw14) d14map.put(str(r.get("d")).substring(0, 10), r);
+        List<Map<String, Object>> rhythm = new ArrayList<>();
+        int maxCnt = 1;
+        for (int i = 13; i >= 0; i--) {
+            String ds = LocalDate.now().minusDays(i).toString();
+            Map<String, Object> row = d14map.get(ds);
+            long cnt = row == null ? 0 : num(row.get("cnt"));
+            long ok = row == null ? 0 : num(row.get("ok"));
+            if (cnt > maxCnt) maxCnt = (int) cnt;
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("date", ds.substring(5));
+            o.put("count", cnt);
+            o.put("ok", ok);
+            rhythm.add(o);
+        }
+        for (Map<String, Object> o : rhythm) o.put("maxCount", maxCnt);
+        out.put("rhythm", rhythm);
+
+        // 7. 最近判题足迹
+        List<Map<String, Object>> recent = jdbc.queryForList(
+                "SELECT r.question_id AS questionId, q.qid, q.book_name AS bookName, r.got_score AS score, r.max_score AS maxScore, r.is_ok AS isOk, r.judged_at AS judgedAt " +
+                        "FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id WHERE r.uid=?" + cond + vis +
+                        " ORDER BY r.judged_at DESC LIMIT 10", uid);
+        out.put("recentJudge", recent);
+
+        // 8. 全局个人资产计数（口径与全局收藏/笔记模块一致：不随空间或 scope 变化）
+        String readable = visibleQuestionsCond("q", uid);
+        Long favAll = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM studio_question_user_meta m JOIN studio_question q ON q.id=m.question_id " +
+                        "WHERE m.uid=? AND m.starred=1 " + readable, Long.class, uid);
+        Long noteTotal = jdbc.queryForObject("SELECT COUNT(*) FROM studio_note WHERE uid=?", Long.class, uid);
+        Map<String, Object> assets = new LinkedHashMap<>();
+        assets.put("favCount", favAll == null ? 0 : favAll);
+        assets.put("noteCount", noteTotal == null ? 0 : noteTotal);
+        out.put("globalAssets", assets);
+
+        return ApiResult.ok(out);
+    }
+
     private String scopeFilter(String scope, String alias) {
-        if ("408".equals(scope)) return " AND " + alias + ".book_name IN ('ds','co','os','net')";
-        if ("math".equals(scope)) return " AND " + alias + ".book_name='数学'";
-        return "";
+        return SubjectCodes.sqlCondition(scope, alias);
+    }
+
+    /** 与 OwnershipGuard 统一的当前用户可读题目范围（普通用户=可见题库题∪本人在池错题∪本人题，管理员全量）。 */
+    private String visibleQuestionsCond(String alias, String uid) {
+        return " AND " + guard.readableQuestionsSql(alias);
     }
 
     private Object parseJson(Object v) {

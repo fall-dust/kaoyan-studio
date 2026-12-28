@@ -103,12 +103,21 @@ public class AssetAccessFilter extends OncePerRequestFilter {
             resp.sendError(HttpServletResponse.SC_FORBIDDEN);
             return;
         }
-        // 1) 公开内容引用的图片：匿名或任意登录用户均可读取（与 fig-gate 扫描口径一致）
+        // 用户头像目录：头像作为公开个人形象可跨用户展示，直接放行
+        if (rel.startsWith("avatars/")) {
+            chain.doFilter(req, resp);
+            return;
+        }
         if (isPublicUpload(rel)) {
             chain.doFilter(req, resp);
             return;
         }
         String uid = CurrentUserSafe.uid();
+        // 发布包自有资产：作者可读；公开未撤回包可被登录用户预览；接收方即使源包撤回后仍可读其已引入副本的图片。
+        if (uid != null && hasReleaseAssetAccess("/uploads/" + rel, uid)) {
+            chain.doFilter(req, resp);
+            return;
+        }
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT uid FROM studio_sys_file WHERE rel_path=? LIMIT 10", rel);
         if (!rows.isEmpty()) {
             for (Map<String, Object> r : rows) {
@@ -133,6 +142,21 @@ public class AssetAccessFilter extends OncePerRequestFilter {
         resp.sendError(HttpServletResponse.SC_FORBIDDEN);
     }
 
+    private boolean hasReleaseAssetAccess(String urlKey, String uid) {
+        String like = likeArg(urlKey);
+        try {
+            Integer cnt = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM studio_share_pack p JOIN studio_share_pack_item pi ON pi.pack_id=p.id " +
+                            "WHERE pi.asset_manifest_json LIKE ? AND (" +
+                            "p.author_uid=? OR p.status='PUBLISHED' OR " +
+                            "EXISTS(SELECT 1 FROM studio_share_pack_import i WHERE i.pack_id=p.id AND i.uid=?))",
+                    Integer.class, like, uid, uid);
+            return cnt != null && cnt > 0;
+        } catch (Exception e) {
+            return false; // 迁移前或查询异常均失败关闭，不把发布资产退回匿名公开规则
+        }
+    }
+
     private boolean isPublicUpload(String rel) {
         String urlKey = "/uploads/" + rel;
         Set<String> set = publicUploadSet;
@@ -143,11 +167,9 @@ public class AssetAccessFilter extends OncePerRequestFilter {
         // 缓存未命中的新上传图片做一次精确库内复核（不缓存否定结果，保证刚嵌入题干的图片立即可见）
         try {
             Integer cnt = jdbc.queryForObject(
-                    "SELECT (SELECT COUNT(*) FROM studio_question WHERE stem_md LIKE ? OR analysis_md LIKE ? OR answer_md LIKE ? OR modules_json LIKE ?) + " +
-                            "(SELECT COUNT(*) FROM studio_kb_doc WHERE content_md LIKE ?) + " +
-                            "(SELECT COUNT(*) FROM studio_ai_answer_version WHERE is_active=1 AND blocks_json LIKE ?)",
-                    Integer.class, likeArg(urlKey), likeArg(urlKey), likeArg(urlKey), likeArg(urlKey),
-                    likeArg(urlKey), likeArg(urlKey));
+                    "SELECT (SELECT COUNT(*) FROM studio_question WHERE scope_type='SYSTEM' AND (stem_md LIKE ? OR analysis_md LIKE ? OR answer_md LIKE ? OR CAST(figures_json AS CHAR) LIKE ?)) + " +
+                            "(SELECT COUNT(*) FROM studio_kb_doc WHERE content_md LIKE ?)",
+                    Integer.class, likeArg(urlKey), likeArg(urlKey), likeArg(urlKey), likeArg(urlKey), likeArg(urlKey));
             return cnt != null && cnt > 0;
         } catch (Exception e) {
             return false;
@@ -167,10 +189,10 @@ public class AssetAccessFilter extends OncePerRequestFilter {
             if (System.currentTimeMillis() - publicUploadBuiltAt <= 120_000L) return publicUploadSet;
             Set<String> found = new HashSet<>();
             List<String> sqls = List.of(
-                    "SELECT CONCAT_WS('\n', COALESCE(stem_md,''), COALESCE(analysis_md,''), COALESCE(answer_md,''), COALESCE(modules_json,'')) FROM studio_question",
-                    "SELECT COALESCE(content_md,'') FROM studio_kb_doc",
-                    "SELECT COALESCE(blocks_json,'') FROM studio_ai_answer_version WHERE is_active=1"
+                    "SELECT CONCAT_WS('\n', COALESCE(stem_md,''), COALESCE(analysis_md,''), COALESCE(answer_md,''), COALESCE(CAST(figures_json AS CHAR),'')) FROM studio_question WHERE scope_type='SYSTEM'",
+                    "SELECT COALESCE(content_md,'') FROM studio_kb_doc"
             );
+            boolean allOk = true;
             for (String sql : sqls) {
                 try {
                     for (String text : jdbc.queryForList(sql, String.class)) {
@@ -182,9 +204,12 @@ public class AssetAccessFilter extends OncePerRequestFilter {
                             found.add(decodeSafe(u));
                         }
                     }
-                } catch (Exception ignored) {
+                } catch (Exception e) {
+                    allOk = false;
                 }
             }
+            // 查询部分失败时绝不把残缺集合写成 120 秒缓存，避免大面积题图误判不可达；下一次请求重试，且单条精确复核兜底
+            if (!allOk) return publicUploadSet;
             publicUploadSet = Set.copyOf(found);
             publicUploadBuiltAt = System.currentTimeMillis();
             return publicUploadSet;

@@ -10,22 +10,27 @@ const routes: RouteRecordRaw[] = [
     children: [
       { path: '', name: 'home', component: () => import('@/views/DashboardView.vue'), meta: { title: '书斋首页' } },
       { path: 'bank-admin', name: 'bank-admin', component: () => import('@/views/BankAdminView.vue'), meta: { title: '题库管理' } },
-      { path: 'papers', name: 'papers', component: () => import('@/views/PapersView.vue'), meta: { title: '试卷库' } },
-      { path: 'views', name: 'views', component: () => import('@/views/ViewsManageView.vue'), meta: { title: '视图与挂载' } },
+      { path: 'shared', name: 'shared', component: () => import('@/views/SharedCenterView.vue'), meta: { title: '共享题库' } },
+      { path: 'subject-type-admin', name: 'subject-type-admin', component: () => import('@/views/SubjectTypeAdminView.vue'), meta: { title: '我的科目' } },
+      { path: 'papers', redirect: (to) => ({ path: '/views', query: to.query }) },
+      { path: 'views', name: 'views', component: () => import('@/views/ViewsManageView.vue'), meta: { title: '视图管理' } },
+      { path: 'menus', name: 'menus', component: () => import('@/views/MenuManageView.vue'), meta: { title: '菜单管理' } },
       { path: 'view/:viewKey', name: 'view-study', component: () => import('@/views/ViewStudyView.vue'), meta: { title: '视图研习' } },
       { path: 'drill', name: 'drill', component: () => import('@/views/DrillPoolView.vue'), meta: { title: '错题复现' } },
-      { path: 'pool', name: 'pool', component: () => import('@/views/PoolView.vue'), meta: { title: '错题池管理' } },
+      { path: 'pool', name: 'pool', component: () => import('@/views/PoolManageView.vue'), meta: { title: '错题池管理' } },
       { path: 'math-log', name: 'math-log', component: () => import('@/views/JudgeLogView.vue'), meta: { title: '判分记录' } },
       { path: 'judge-log', name: 'judge-log', component: () => import('@/views/JudgeLogView.vue'), meta: { title: '判分记录' } },
       { path: 'kpmap', name: 'kpmap', component: () => import('@/views/KpIndexView.vue'), meta: { title: '考点索引' } },
-      { path: 'card-modules', name: 'card-modules', component: () => import('@/views/KpmapView.vue'), meta: { title: '题卡模块', permsAny: ['content:write'] } },
       { path: 'my', name: 'my', component: () => import('@/views/MyCenterView.vue'), meta: { title: '学习中心' } },
-      { path: 'profile', name: 'profile', component: () => import('@/views/ProfileView.vue'), meta: { title: '个人资料' } },
+      { path: 'favorites', name: 'favorites', component: () => import('@/views/FavoritesView.vue'), meta: { title: '收藏' } },
+      { path: 'notes', name: 'notes', component: () => import('@/views/NotesView.vue'), meta: { title: '笔记' } },
+      { path: 'profile', name: 'profile', component: () => import('@/views/ProfileView.vue'), meta: { title: '个人中心' } },
       { path: 'knowledge', name: 'knowledge', component: () => import('@/views/KnowledgeView.vue'), meta: { title: '知识库' } },
       { path: 'ai/chat', name: 'ai-chat', component: () => import('@/views/AiChatView.vue'), meta: { title: 'AI 工作台' } },
-      { path: 'ai/studio', name: 'ai-studio', component: () => import('@/views/AiStudioView.vue'), meta: { title: 'AI 工坊', permsAny: ['ai:admin', 'content:write'] } },
+      { path: 'ai/studio', name: 'ai-studio', component: () => import('@/views/AiStudioView.vue'), meta: { title: 'AI 工坊', permsAny: ['ai:use'] } },
+      { path: 'ai/prompts', name: 'ai-prompts', component: () => import('@/views/AiPromptView.vue'), meta: { title: '提示词治理', permsAny: ['system:admin'] } },
       { path: 'stats', name: 'stats', component: () => import('@/views/StatsView.vue'), meta: { title: '统计看板' } },
-      { path: 'data', name: 'data', component: () => import('@/views/DataAdminView.vue'), meta: { title: '数据管理', permsAny: ['content:write'] } },
+      { path: 'report-center', name: 'reports', component: () => import('@/views/ReportsView.vue'), meta: { title: '批改报告' } },
       { path: 'system', name: 'system', component: () => import('@/views/SystemAdminView.vue'), meta: { title: '系统治理', permsAny: ['user:manage', 'role:manage', 'system:admin'] } },
       { path: 'logs', name: 'logs', component: () => import('@/views/LogsView.vue'), meta: { title: '运行与审计日志', permsAny: ['audit:read', 'ops:system', 'system:admin'] } },
       { path: 'theme', name: 'theme', component: () => import('@/views/ThemeView.vue'), meta: { title: '主题中心' } },
@@ -45,10 +50,11 @@ function legacyHashToPath(hash: string): string | null {
   if (!hash || !hash.startsWith('#/')) return null
   let raw = hash.slice(1)
   let scope: string | null = null
+  // 旧书签 / 旧菜单链接兼容：/math/… 映射到数学（二）科目代码 302
   if (raw.startsWith('/408/')) { scope = '408'; raw = raw.slice(4) }
-  else if (raw === '/408') { return '/papers' }
-  else if (raw.startsWith('/math/')) { scope = 'math'; raw = raw.slice(5) }
-  else if (raw === '/math') { return '/papers?scope=math' }
+  else if (raw === '/408') { return '/views' }
+  else if (raw.startsWith('/math/')) { scope = '302'; raw = raw.slice(5) }
+  else if (raw === '/math') { return '/views?scope=302' }
   const map: Record<string, string> = {
     '/bank-admin': '/bank-admin', '/my': '/my', '/stats': '/stats', '/drill': '/drill',
     '/pool': '/pool', '/kpmap': '/kpmap', '/knowledge': '/knowledge', '/math-log': '/judge-log',

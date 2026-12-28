@@ -21,6 +21,9 @@ public class Question {
     private String subNo;
     private String chapterName;
     private String bookName;
+    private String subjectCode;
+    @TableField(exist = false)
+    private boolean subjectCodeProvided;
     private BigDecimal maxScore;
     private String stemMd;
     @TableField(value = "opts_json", typeHandler = JacksonTypeHandler.class)

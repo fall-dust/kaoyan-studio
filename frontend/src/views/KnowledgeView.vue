@@ -2,12 +2,14 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  NButton, NEmpty, NInput, NModal, NForm, NFormItem, NSwitch, NSelect, NTag, NSpin, NSpace, useMessage, NPopconfirm, NDrawer, NDrawerContent,
+  NButton, NInput, NModal, NForm, NFormItem, NSwitch, NSelect, NTag, NSpin, NSpace, useMessage, NPopconfirm, NDrawer, NDrawerContent,
 } from 'naive-ui'
+import AppEmpty from '@/components/AppEmpty.vue'
 import { opsApi } from '@/api'
 import MarkdownView from '@/components/MarkdownView.vue'
 import MdEditor from '@/components/MdEditor.vue'
 import AppIcon from '@/components/AppIcon.vue'
+import { useSpaceParam } from '@/utils/spaceEnv'
 
 const route = useRoute()
 const router = useRouter()
@@ -17,7 +19,8 @@ const loading = ref(false)
 const list = ref<any[]>([])
 const selectedId = ref<number | null>(null)
 const kw = ref('')
-const catFilter = ref<string | null>(route.query.cat ? String(route.query.cat) : null)
+const catParam = useSpaceParam('cat', '')
+const catFilter = ref<string | null>(catParam.value || null)
 const collapsedCats = ref<Record<string, boolean>>({})
 const mobileListOpen = ref(false)
 
@@ -144,11 +147,11 @@ function setCatFilter(c: string | null) {
   router.replace({ path: route.path, query: q }).catch(() => {})
 }
 watch(() => route.query.space, () => {
-  catFilter.value = route.query.cat ? String(route.query.cat) : null
+  catFilter.value = catParam.value || null
   selectedId.value = null
 }, { immediate: false })
-watch(() => route.query.cat, (v) => {
-  const next = v ? String(v) : null
+watch(catParam, (v) => {
+  const next = v || null
   if (catFilter.value !== next) catFilter.value = next
 }, { immediate: false })
 onMounted(() => load())
@@ -271,7 +274,7 @@ onMounted(() => load())
               <MarkdownView :text="selected.content_md" />
             </div>
           </template>
-          <NEmpty v-else description="点击左侧任意笔记阅读，或点击右上角新建笔记" style="padding:90px 0" />
+          <AppEmpty v-else description="点击左侧任意笔记阅读，或点击右上角新建笔记" style="padding:90px 0" />
         </section>
       </div>
     </NSpin>

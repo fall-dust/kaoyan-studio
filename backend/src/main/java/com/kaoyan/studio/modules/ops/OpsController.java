@@ -49,24 +49,6 @@ public class OpsController implements ApplicationRunner {
         if (wrongs.isEmpty()) {
             jdbc.update("INSERT INTO studio_bank(code, name, kind, color, descr, builtin, sort_order) VALUES('global-wrong','错题库','WRONG','#B54736','全局唯一错题库（不按科目隔离，可自定义分类收纳）',1,0)");
         }
-        // 初始化题卡固定模块（固定模块任何清单必含，AI 可改标题/位置/写法但不能删除）
-        List<Map<String, Object>> modules = jdbc.queryForList("SELECT code FROM studio_card_module");
-        if (modules.isEmpty()) {
-            Object[][] defs = {
-                    {"answer", "官方答案锚点", "官方答案", 1},
-                    {"grading", "判卷评分", "判卷结果与评分点", 1},
-                    {"analysis", "核心解析", "解题过程与思路", 0}
-            };
-            int order = 0;
-            for (Object[] d : defs) {
-                jdbc.update("INSERT INTO studio_card_module(code, slot, title, descr, is_fixed, enabled_by_default, sort_order) VALUES(?,?,?,?,?,1,?)",
-                        d[0], "slot_" + (order + 1), d[1], d[2], d[3], order);
-                Long mid = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-                jdbc.update("INSERT INTO studio_card_module_field(module_id, field_key, label, required, fallback, sort_order) VALUES(?,?,?,1,0,0)", mid, "main", "正文");
-                jdbc.update("INSERT INTO studio_card_module_field(module_id, field_key, label, required, fallback, sort_order) VALUES(?,?,?,0,1,1)", mid, "fallback", "");
-                order++;
-            }
-        }
         // 默认子系统与菜单（首次启动为空库时播种）
         if (jdbc.queryForObject("SELECT COUNT(*) FROM studio_subsystem", Integer.class) == 0) {
             String[][] subs = {{"408", "计算机408", "408", "Cpu", "#224D48"}, {"math", "数学", "数学", "Sigma", "#2D6A4F"}, {"eng", "英语", "英语", "BookOpen", "#B54736"}, {"global", "书斋总览", "总览", "LayoutDashboard", "#8C6D46"}};
@@ -81,7 +63,7 @@ public class OpsController implements ApplicationRunner {
             Long subGlobal = jdbc.queryForObject("SELECT id FROM studio_subsystem WHERE code='global'", Long.class);
             Object[][] menus = {
                     {subGlobal, "工作台首页", "LayoutDashboard", "dashboard"}, {subGlobal, "题库管理", "Database", "bank-admin"},
-                    {subGlobal, "AI 工作台", "Sparkles", "ai-chat"}, {subGlobal, "AI 工坊", "Wand2", "ai-workshop"},
+                    {subGlobal, "AI 工作台", "Sparkles", "ai-chat"}, {subGlobal, "AI 工坊", "KeyRound", "ai-studio"},
                     {subGlobal, "知识库", "NotebookPen", "kb"}, {subGlobal, "统计看板", "ChartColumn", "stats"},
                     {sub408, "整卷研习", "FileText", "papers-408"}, {sub408, "错题复现", "RotateCcw", "drill-408"},
                     {sub408, "视图管理", "LayoutGrid", "views-408"},
@@ -94,169 +76,6 @@ public class OpsController implements ApplicationRunner {
                         m[0], m[1], m[2], m[3], mi++);
             }
         }
-    }
-
-    // ==================== 题卡模块 CRUD 与铁律校验 ====================
-
-    @PreAuthorize("hasAuthority('content:write')")
-    @GetMapping("/api/card-modules")
-    public ApiResult<List<Map<String, Object>>> cardModules() {
-        List<Map<String, Object>> list = jdbc.queryForList("SELECT * FROM studio_card_module ORDER BY sort_order, id");
-        for (Map<String, Object> m : list) {
-            m.put("fields", jdbc.queryForList("SELECT * FROM studio_card_module_field WHERE module_id=? ORDER BY sort_order, id", m.get("id")));
-        }
-        return ApiResult.ok(list);
-    }
-
-    @PreAuthorize("hasAuthority('content:write')")
-    @PostMapping("/api/card-modules")
-    public ApiResult<Map<String, Object>> saveCardModule(@RequestBody Map<String, Object> body) {
-        String code = String.valueOf(body.getOrDefault("code", "mod-" + UUID.randomUUID().toString().substring(0, 6)));
-        String title = String.valueOf(body.getOrDefault("title", "新模块"));
-        List<Map<String, Object>> fields = body.get("fields") instanceof List<?> l ? (List<Map<String, Object>>) l : new ArrayList<>();
-        boolean isFixed = body.get("isFixed") != null && Boolean.parseBoolean(String.valueOf(body.get("isFixed")));
-        if (body.get("id") != null) {
-            long id = Long.parseLong(String.valueOf(body.get("id")));
-            Map<String, Object> old = jdbc.queryForList("SELECT * FROM studio_card_module WHERE id=?", id).stream().findFirst().orElseThrow(() -> new BizException(404, "模块不存在"));
-            if (toBool(old.get("is_fixed"))) isFixed = true; // 固定模块铁律不可改非固定
-        }
-        // 字段铁律：字段分必填/可选，每个内置槽恰好一个可无名的兜底字段（fallback=1）
-        int fallbackCount = 0;
-        for (Map<String, Object> f : fields) {
-            if (f.get("fallback") != null && (Boolean.TRUE.equals(f.get("fallback")) || "true".equals(String.valueOf(f.get("fallback"))) || "1".equals(String.valueOf(f.get("fallback"))))) {
-                fallbackCount++;
-            }
-        }
-        if (!fields.isEmpty() && fallbackCount != 1) {
-            throw new BizException("字段铁律校验失败：每个模块槽必须恰好有 1 个「兜底字段」（当前设置了 " + fallbackCount + " 个）");
-        }
-        jdbc.update("INSERT INTO studio_card_module(code, slot, title, descr, is_fixed, enabled_by_default, sort_order) VALUES(?,?,?,?,?,1,999) ON DUPLICATE KEY UPDATE title=VALUES(title), descr=VALUES(descr), slot=VALUES(slot)",
-                code, String.valueOf(body.getOrDefault("slot", "slot_default")), title, String.valueOf(body.getOrDefault("descr", "")), isFixed ? 1 : 0);
-        List<Long> ids = jdbc.queryForList("SELECT id FROM studio_card_module WHERE code=?", Long.class, code);
-        long mid = ids.get(0);
-        jdbc.update("DELETE FROM studio_card_module_field WHERE module_id=?", mid);
-        int order = 0;
-        for (Map<String, Object> f : fields) {
-            boolean fb = "true".equals(String.valueOf(f.get("fallback")));
-            jdbc.update("INSERT INTO studio_card_module_field(module_id, field_key, label, required, fallback, rows_count, placeholder, sort_order) VALUES(?,?,?,?,?,?,?,?)",
-                    mid, String.valueOf(f.getOrDefault("fieldKey", f.getOrDefault("field_key", "f" + order))),
-                    fb ? "" : String.valueOf(f.getOrDefault("label", "")),
-                    toBool(f.get("required")) ? 1 : 0, fb ? 1 : 0,
-                    f.get("rowsCount") != null ? Integer.parseInt(String.valueOf(f.get("rowsCount"))) : 3,
-                    String.valueOf(f.getOrDefault("placeholder", "")), order++);
-        }
-        // 模块联动铁律：返回需评估联动的其他模块清单
-        List<String> otherModules = jdbc.queryForList("SELECT title FROM studio_card_module WHERE id <> ? ORDER BY sort_order LIMIT 8", String.class, mid);
-        return ApiResult.ok(Map.of("id", mid, "linkedModules", otherModules, "linkHint", "修改本模块后请评估上述关联模块的口径是否需同步调整（固定模块不可删除）"));
-    }
-
-    @PreAuthorize("hasAuthority('content:write')")
-    @DeleteMapping("/api/card-modules/{id}")
-    public ApiResult<Map<String, Object>> deleteCardModule(@PathVariable Long id) {
-        return ApiResult.ok(undoService.executeDirect("OPS_DELETE", Map.of("kind", "card-module", "id", id)));
-    }
-
-    // ==================== 自定义数据模块（元数据 + 字段 + 记录全 CRUD） ====================
-
-    @PreAuthorize("hasAuthority('content:write')")
-    @GetMapping("/api/data-modules")
-    public ApiResult<List<Map<String, Object>>> dataModules() {
-        List<Map<String, Object>> list = jdbc.queryForList("SELECT * FROM studio_data_module WHERE deleted_at IS NULL ORDER BY id");
-        for (Map<String, Object> m : list) {
-            m.put("fields", jdbc.queryForList("SELECT * FROM studio_data_module_field WHERE module_id=? ORDER BY sort_order, id", m.get("id")));
-            Integer rc = jdbc.queryForObject("SELECT COUNT(*) FROM studio_data_module_record WHERE module_id=?", Integer.class, m.get("id"));
-            m.put("recordCount", rc == null ? 0 : rc);
-        }
-        return ApiResult.ok(list);
-    }
-
-    @PreAuthorize("hasAuthority('content:write')")
-    @PostMapping("/api/data-modules")
-    public ApiResult<Map<String, Object>> saveDataModule(@RequestBody Map<String, Object> body) {
-        String code = body.get("code") != null ? String.valueOf(body.get("code")) : "dm-" + UUID.randomUUID().toString().substring(0, 8);
-        String title = String.valueOf(body.getOrDefault("title", "新数据模块"));
-        if (body.get("id") != null) {
-            jdbc.update("UPDATE studio_data_module SET title=?, descr=?, icon=?, id_prefix=? WHERE id=?",
-                    title, String.valueOf(body.getOrDefault("descr", "")), String.valueOf(body.getOrDefault("icon", "Database")), String.valueOf(body.getOrDefault("idPrefix", "R")), body.get("id"));
-        } else {
-            jdbc.update("INSERT INTO studio_data_module(code, title, short_name, descr, icon, id_prefix) VALUES(?,?,?,?,?,?)",
-                    code, title, title, String.valueOf(body.getOrDefault("descr", "")), String.valueOf(body.getOrDefault("icon", "Database")), String.valueOf(body.getOrDefault("idPrefix", "R")));
-        }
-        return ApiResult.ok(jdbc.queryForMap("SELECT * FROM studio_data_module WHERE code=?", code));
-    }
-
-    @PreAuthorize("hasAuthority('content:write')")
-    @DeleteMapping("/api/data-modules/{id}")
-    public ApiResult<Map<String, Object>> deleteDataModule(@PathVariable Long id) {
-        return ApiResult.ok(undoService.executeDirect("OPS_DELETE", Map.of("kind", "data-module", "id", id)));
-    }
-
-    @GetMapping("/api/data-modules/deleted/list")
-    @PreAuthorize("hasAuthority('content:write')")
-    public ApiResult<List<Map<String, Object>>> deletedDataModules() {
-        return ApiResult.ok(jdbc.queryForList("SELECT * FROM studio_data_module WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC"));
-    }
-
-    @PostMapping("/api/data-modules/{id}/restore")
-    @PreAuthorize("hasAuthority('content:write')")
-    public ApiResult<Map<String, Object>> restoreDataModule(@PathVariable Long id) {
-        jdbc.update("UPDATE studio_data_module SET deleted_at=NULL WHERE id=? AND deleted_at IS NOT NULL", id);
-        return ApiResult.ok(jdbc.queryForMap("SELECT * FROM studio_data_module WHERE id=?", id));
-    }
-
-    @PreAuthorize("hasAuthority('content:write')")
-    @PostMapping("/api/data-modules/{id}/fields")
-    public ApiResult<Void> saveDataField(@PathVariable Long id, @RequestBody Map<String, Object> body) {
-        String key = String.valueOf(body.getOrDefault("fieldKey", "field_" + System.currentTimeMillis()));
-        jdbc.update("INSERT INTO studio_data_module_field(module_id, field_key, label, field_type, required, hint, sort_order) VALUES(?,?,?,?,?,?,99) ON DUPLICATE KEY UPDATE label=VALUES(label), field_type=VALUES(field_type), required=VALUES(required), hint=VALUES(hint)",
-                id, key, String.valueOf(body.getOrDefault("label", key)), String.valueOf(body.getOrDefault("fieldType", "text")),
-                toBool(body.get("required")) ? 1 : 0, String.valueOf(body.getOrDefault("hint", "")));
-        return ApiResult.ok();
-    }
-
-    @PreAuthorize("hasAuthority('content:write')")
-    @DeleteMapping("/api/data-fields/{fieldId}")
-    public ApiResult<Map<String, Object>> deleteDataField(@PathVariable Long fieldId) {
-        return ApiResult.ok(undoService.executeDirect("OPS_DELETE", Map.of("kind", "data-field", "id", fieldId)));
-    }
-
-    @PreAuthorize("hasAuthority('content:write')")
-    @GetMapping("/api/data-modules/{id}/records")
-    public ApiResult<List<Map<String, Object>>> dataRecords(@PathVariable Long id) {
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM studio_data_module_record WHERE module_id=? ORDER BY id DESC", id);
-        for (Map<String, Object> r : rows) r.put("body", readMap(String.valueOf(r.get("body_json"))));
-        return ApiResult.ok(rows);
-    }
-
-    @PreAuthorize("hasAuthority('content:write')")
-    @PostMapping("/api/data-modules/{id}/records")
-    public ApiResult<Map<String, Object>> saveDataRecord(@PathVariable Long id, @RequestBody Map<String, Object> body) {
-        Map<String, Object> payload = body.get("body") instanceof Map<?, ?> m ? (Map<String, Object>) m : body;
-        List<Map<String, Object>> fields = jdbc.queryForList("SELECT field_key, label, required FROM studio_data_module_field WHERE module_id=?", id);
-        for (Map<String, Object> f : fields) {
-            if (toBool(f.get("required")) && (payload.get(String.valueOf(f.get("field_key"))) == null || String.valueOf(payload.get(String.valueOf(f.get("field_key")))).isBlank())) {
-                throw new BizException("字段「" + f.get("label") + "」为必填项");
-            }
-        }
-        long moduleId = id;
-        String recordKey;
-        if (body.get("id") != null) {
-            long rid = Long.parseLong(String.valueOf(body.get("id")));
-            jdbc.update("UPDATE studio_data_module_record SET body_json=? WHERE id=? AND module_id=?", writeJson(payload), rid, id);
-            recordKey = String.valueOf(jdbc.queryForObject("SELECT record_key FROM studio_data_module_record WHERE id=?", String.class, rid));
-        } else {
-            Integer seq = jdbc.queryForObject("SELECT COALESCE(MAX(sort_order),0)+1 FROM studio_data_module_record WHERE module_id=?", Integer.class, id);
-            String prefix = jdbc.queryForObject("SELECT id_prefix FROM studio_data_module WHERE id=?", String.class, id);
-            recordKey = (prefix == null ? "R" : prefix) + "-" + (seq == null ? 1 : seq);
-            jdbc.update("INSERT INTO studio_data_module_record(module_id, record_key, body_json, sort_order) VALUES(?,?,?,?)", moduleId, recordKey, writeJson(payload), seq == null ? 1 : seq);
-        }
-        return ApiResult.ok(Map.of("recordKey", recordKey));
-    }
-
-    @PreAuthorize("hasAuthority('content:write')")
-    @DeleteMapping("/api/data-records/{id}")
-    public ApiResult<Map<String, Object>> deleteDataRecord(@PathVariable Long id) {
-        return ApiResult.ok(undoService.executeDirect("OPS_DELETE", Map.of("kind", "data-record", "id", id)));
     }
 
     // ==================== 知识库 CRUD ====================
@@ -546,12 +365,11 @@ public class OpsController implements ApplicationRunner {
                 ? jdbc.queryForObject("SELECT COUNT(*) FROM studio_question", Integer.class)
                 : jdbc.queryForObject("SELECT COUNT(*) FROM studio_question q WHERE " + readableQSql, Integer.class, uid, uid));
         out.put("bankTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_bank WHERE scope_type='SYSTEM' OR (scope_type='USER' AND uid=?)", Integer.class, uid));
-        out.put("paperTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_paper WHERE scope_type='SYSTEM' OR (scope_type='USER' AND uid=?)", Integer.class, uid));
         out.put("bankGroupTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_bank_group WHERE scope_type='SYSTEM' OR (scope_type='USER' AND uid=?)", Integer.class, uid));
         out.put("viewTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_view_def WHERE enabled=1 AND (scope_type='SYSTEM' OR (scope_type='USER' AND uid=?))", Integer.class, uid));
         out.put("kbTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_kb_doc WHERE uid=? OR uid IS NULL", Integer.class, uid));
         out.put("gradedTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_answer_record WHERE uid=?", Integer.class, uid));
-        out.put("poolTotal", jdbc.queryForObject("SELECT COUNT(DISTINCT question_id) FROM (SELECT question_id FROM studio_question_user_meta WHERE uid=? AND in_pool=1 AND (pool_manual_out=0 OR pool_manual_out IS NULL) UNION SELECT bi.question_id FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE b.kind='WRONG' AND b.scope_type='USER' AND b.uid=?) t WHERE question_id NOT IN (SELECT question_id FROM studio_question_user_meta WHERE uid=? AND pool_manual_out=1)", Integer.class, uid, uid, uid));
+        out.put("poolTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_wrong_pool_item WHERE uid=? AND status='IN'", Integer.class, uid));
         out.put("studySeconds", jdbc.queryForObject("SELECT COALESCE(SUM(seconds),0) FROM studio_study_time_log WHERE uid=?", Integer.class, uid));
         out.put("todaySeconds", jdbc.queryForObject("SELECT COALESCE(SUM(seconds),0) FROM studio_study_time_log WHERE uid=? AND DATE(created_at)=CURDATE()", Integer.class, uid));
         out.put("avgScoreRatio", jdbc.queryForObject("SELECT ROUND(COALESCE(SUM(got_score)/NULLIF(SUM(max_score),0),0)*100, 1) FROM studio_answer_record WHERE uid=?", BigDecimal.class, uid));

@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { NModal, NForm, NFormItem, NInput, NInputNumber, NSelect, NSwitch, NTabs, NTabPane, NButton, NSpace, NTag, NCard, NGrid, NGridItem, NCheckboxGroup, NCheckbox, useMessage } from 'naive-ui'
-import { questionApi, bankApi } from '@/api'
+import { questionApi, bankApi, opsApi } from '@/api'
 import type { Bank, QuestionItem, TagCategory, TagItem } from '@/types'
 import MdEditor from './MdEditor.vue'
 import MarkdownView from './MarkdownView.vue'
+import { optionLetter } from '@/utils/questionOptions'
+import { SUBJECT_CODE_OPTIONS, refreshDictCatalog } from '@/utils/subjectScope'
+import { QTYPE_OPTIONS } from '@/utils/questionOptions'
+
 
 const props = defineProps<{ show: boolean; question?: QuestionItem | null; defaultBankId?: number | null }>()
 const emit = defineEmits<{ (e: 'update:show', v: boolean): void; (e: 'saved'): void }>()
@@ -27,9 +31,11 @@ function emptyForm() {
     subNo: '',
     chapterName: '',
     bookName: '',
+    subjectCode: '',
     maxScore: 2,
     stemMd: '',
     optsText: ['', '', '', ''] as string[],
+    optsMeta: [null, null, null, null] as any[],
     answerMd: '',
     analysisMd: '',
     sourceNote: '',
@@ -44,8 +50,10 @@ function emptyForm() {
 
 watch(() => props.show, async (v) => {
   if (!v) return
-  await Promise.all([loadBanksAndTags(), initForm()])
+  await Promise.all([refreshDictCatalog(true), refreshDictCatalog(true), loadBanksAndTags(), initForm()])
 })
+
+onMounted(() => { refreshDictCatalog(true); refreshDictCatalog(true) })
 
 async function loadBanksAndTags() {
   loadingTags.value = true
@@ -68,10 +76,13 @@ async function initForm() {
     f.subNo = q.subNo || ''
     f.chapterName = q.chapterName || ''
     f.bookName = q.bookName || ''
+    f.subjectCode = q.subjectCode || ''
     f.maxScore = q.maxScore ?? 2
     f.stemMd = q.stemMd || ''
-    f.optsText = (q.opts || []).map(o => (typeof o === 'string' ? o : (o?.text ?? o?.label ?? JSON.stringify(o))))
-    if (!f.optsText.length) f.optsText = ['', '', '', '']
+    const rawOpts = Array.isArray(q.opts) ? q.opts : []
+    f.optsText = rawOpts.map(o => (typeof o === 'string' ? o : (o?.text ?? o?.t ?? '')))
+    f.optsMeta = rawOpts.map(o => (o && typeof o === 'object') ? { orig: { ...o }, html: String(o.h ?? o.html ?? ''), img: String(o.img ?? o.image ?? ''), showRich: false } : { orig: null, html: '', img: '', showRich: false })
+    if (!f.optsText.length) { f.optsText = ['', '', '', '']; f.optsMeta = [null, null, null, null].map(() => ({ orig: null, html: '', img: '', showRich: false })) }
     f.answerMd = q.answerMd || ''
     f.analysisMd = q.analysisMd || ''
     f.sourceNote = q.sourceNote || ''
@@ -86,12 +97,54 @@ async function initForm() {
   form.value = f
 }
 
-const qTypeOptions = [
-  { label: '选择题', value: 'choice' },
-  { label: '填空题', value: 'fill' },
-  { label: '主观/综合题', value: 'essay' },
-]
-const bankOptions = computed(() => banks.value.map(b => ({ label: `${b.name}${b.kind === 'WRONG' ? '（错题库）' : b.kind === 'PAPER' ? '（试卷）' : ''}`, value: b.id })))
+const qTypeOptions = computed(() => QTYPE_OPTIONS.map(o => ({ label: o.value === 'choice' ? '选择题（单选）' : o.label, value: o.value })))
+
+function newOptMeta() { return { orig: null, html: '', img: '', showRich: false } }
+function addOpt() { form.value.optsText.push(''); form.value.optsMeta.push(newOptMeta()) }
+function removeOpt(idx: number) { form.value.optsText.splice(idx, 1); form.value.optsMeta.splice(idx, 1) }
+async function uploadOptImg(idx: number) {
+  const input = document.createElement('input')
+  input.type = 'file'
+  input.accept = 'image/*,.svg'
+  input.onchange = async () => {
+    const f = input.files?.[0]
+    if (!f) return
+    try {
+      const r: any = await opsApi.upload(f, 'option')
+      if (r?.url) { form.value.optsMeta[idx].img = r.url; form.value.optsMeta[idx].showRich = true }
+    } catch {}
+  }
+  input.click()
+}
+
+function buildOptionPayload(): any[] {
+  const out: any[] = []
+  form.value.optsText.forEach((s: string, idx: number) => {
+    const meta = form.value.optsMeta[idx] || newOptMeta()
+    const text = (s || '').trim()
+    const html = (meta.html || '').trim()
+    const img = (meta.img || '').trim()
+    if (!text && !html && !img) return
+    if (!html && !img && (!meta.orig || typeof meta.orig === 'string')) { out.push(text); return }
+    const orig = (meta.orig && typeof meta.orig === 'object') ? meta.orig : {}
+    const obj: any = { ...orig }
+    const useTStyle = ('t' in orig || 'h' in orig) && !('text' in orig)
+    if (useTStyle) {
+      obj.t = text
+      delete obj.text
+      if (html) obj.h = html; else if ('h' in obj) delete obj.h
+    } else {
+      obj.text = text
+      delete obj.t
+      if (html) obj.h = html; else if ('h' in obj) delete obj.h
+    }
+    if (img) obj.img = img; else if ('img' in obj) delete obj.img
+    if (!obj.label || !/^[A-Za-z]$/.test(String(obj.label))) delete obj.label
+    out.push(obj)
+  })
+  return out
+}
+const bankOptions = computed(() => banks.value.map(b => ({ label: b.name, value: b.id })))
 const groupedTagOptions = computed(() => {
   const map: Record<string, { label: string; options: any[] }> = {}
   for (const cat of categories.value) map[cat.id] = { label: cat.name, options: [] }
@@ -130,9 +183,10 @@ async function save() {
       subNo: form.value.subNo || null,
       chapterName: form.value.chapterName || null,
       bookName: form.value.bookName || null,
+      subjectCode: form.value.subjectCode || null,
       maxScore: form.value.maxScore,
       stemMd: form.value.stemMd,
-      opts: form.value.optsText.map((s: string) => s.trim()).filter(Boolean),
+      opts: buildOptionPayload(),
       answerMd: form.value.answerMd,
       analysisMd: form.value.analysisMd,
       sourceNote: form.value.sourceNote || null,
@@ -209,22 +263,38 @@ async function save() {
                 </NFormItem>
               </NGridItem>
             </NGrid>
+            <NFormItem label="所属科目（subjectCode，与空间环境变量 scope 同一口径）" style="max-width: 420px">
+              <NSelect
+                v-model:value="form.subjectCode"
+                :options="SUBJECT_CODE_OPTIONS as any"
+                clearable
+                placeholder="留空则按参考教材 / 题号自动识别"
+              />
+            </NFormItem>
 
-            <NFormItem label="选择题选项（每行一个选项文本，无需手写 A/B/C/D 前缀，系统按顺序自动标号）">
+            <NFormItem label="选择题 / 多选题选项（按顺序自动标号 A–Z；支持保留与编辑富选项 HTML/SVG、配图，不会丢失原对象字段）">
               <div style="width:100%; display:flex; flex-direction:column; gap:8px">
-                <div v-for="(_, idx) in form.optsText" :key="idx" style="display:flex; gap:8px; align-items:center">
-                  <NTag size="small" :bordered="false" style="width:26px; justify-content:center">{{ String.fromCharCode(65 + idx) }}</NTag>
-                  <NInput v-model:value="form.optsText[idx]" :placeholder="`选项 ${String.fromCharCode(65 + idx)} 内容（支持公式如 $O(n)$）`" />
-                  <NButton quaternary circle type="error" size="small" title="移除选项" @click="form.optsText.splice(idx, 1)">
-                    <template #icon><span style="font-size:16px">×</span></template>
-                  </NButton>
+                <div v-for="(_, idx) in form.optsText" :key="idx" style="padding:8px; border:1px solid var(--border-soft); border-radius:8px; display:flex; flex-direction:column; gap:6px">
+                  <div style="display:flex; gap:8px; align-items:center">
+                    <NTag size="small" :bordered="false" style="min-width:26px; justify-content:center">{{ optionLetter(idx) }}</NTag>
+                    <NInput v-model:value="form.optsText[idx]" :placeholder="`选项 ${optionLetter(idx)} 内容（支持公式如 $O(n)$）`" />
+                    <NButton size="tiny" quaternary :type="(form.optsMeta[idx]?.html || form.optsMeta[idx]?.img) ? 'primary' : 'default'" @click="form.optsMeta[idx].showRich = !form.optsMeta[idx].showRich">富选项/图</NButton>
+                    <NButton quaternary circle type="error" size="small" title="移除选项" @click="removeOpt(idx)">
+                      <span style="font-size:16px">×</span>
+                    </NButton>
+                  </div>
+                  <div v-if="form.optsMeta[idx]?.showRich || form.optsMeta[idx]?.html || form.optsMeta[idx]?.img" style="display:grid; grid-template-columns:1fr 1fr auto; gap:6px; align-items:center; padding-left:34px">
+                    <NInput v-model:value="form.optsMeta[idx].html" size="small" placeholder="可选 HTML/SVG（存为 h 字段，如图形选项）" />
+                    <NInput v-model:value="form.optsMeta[idx].img" size="small" placeholder="可选配图 URL（img 字段）" />
+                    <NButton size="tiny" secondary @click="uploadOptImg(idx)">上传配图</NButton>
+                  </div>
                 </div>
-                <NButton size="small" dashed style="width:160px" @click="form.optsText.push('')">+ 增加选项</NButton>
+                <NButton size="small" dashed style="width:180px" @click="addOpt">+ 增加选项</NButton>
               </div>
             </NFormItem>
 
-            <NFormItem label="所属标签（同类标签同色）">
-              <NSelect v-model:value="form.tagIds" multiple filterable :options="groupedTagOptions" placeholder="选择题目标签" />
+            <NFormItem label="标签（我的标签，同类标签同色）">
+              <NSelect v-model:value="form.tagIds" multiple filterable clearable :options="groupedTagOptions" placeholder="选择我的标签（在「标签管理」中新建自己的标签）" />
             </NFormItem>
             <NFormItem label="加入哪些题库（跨题库自由选择）">
               <NSelect v-model:value="form.bankIds" multiple filterable :options="bankOptions" placeholder="选择一个或多个子题库" />
@@ -256,7 +326,7 @@ async function save() {
             <NFormItem label="自定义模块 modules（JSON 对象或数组）">
               <NInput v-model:value="form.modulesText" type="textarea" rows="5" style="font-family:monospace" />
             </NFormItem>
-            <NFormItem label="独立附图 figures（JSON 数组，用于附加结构化图示记录）">
+            <NFormItem label="独立附图 figures（JSON 数组 [{url 或 svg/html, caption}]，保存后将在题干下方结构化渲染）">
               <NInput v-model:value="form.figuresText" type="textarea" rows="4" style="font-family:monospace" />
             </NFormItem>
           </NForm>
@@ -279,3 +349,4 @@ async function save() {
 .edit-modal-body { max-height: 74vh; overflow-y: auto; padding-right: 6px; }
 .md-hint { font-size: 12px; margin-bottom: 8px; }
 </style>
+

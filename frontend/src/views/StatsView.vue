@@ -1,15 +1,37 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
-import { NSpin, NButton, NRadioGroup, NRadioButton, NEmpty, NTag } from 'naive-ui'
+import { NSpin, NButton, NRadioGroup, NRadioButton, NTag } from 'naive-ui'
+import AppEmpty from '@/components/AppEmpty.vue'
 import * as echarts from 'echarts'
 import { opsApi, studyApi } from '@/api'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
+import { useSpaceParam } from '@/utils/spaceEnv'
+import { useThemeStore } from '@/stores/theme'
+import { SUBJECT_CS408, SUBJECT_DB, SUBJECT_ENGLISH, SUBJECT_MATH, SUBJECT_SCOPE_VALUES, normalizeSubjectCode } from '@/utils/subjectScope'
+import { useRoute, useRouter } from 'vue-router'
 
+type SubjectScopeVal = 'all' | typeof SUBJECT_CS408 | typeof SUBJECT_MATH | typeof SUBJECT_DB | typeof SUBJECT_ENGLISH
+function parseScope(v: unknown): SubjectScopeVal {
+  const s = normalizeSubjectCode(String(v ?? ''))
+  return (SUBJECT_SCOPE_VALUES.includes(s) ? s : 'all') as SubjectScopeVal
+}
 const route = useRoute()
-function parseScope(v: unknown): 'all' | '408' | 'math' { return v === '408' || v === 'math' ? v : 'all' }
-const scope = ref<'all' | '408' | 'math'>(parseScope(route.query.scope))
-watch(() => route.query.scope, v => { scope.value = parseScope(v) })
+const router = useRouter()
+const themeStore = useThemeStore()
+const scopeParam = useSpaceParam('scope', '')
+const scope = ref<SubjectScopeVal>(parseScope(scopeParam.value))
+watch(scopeParam, v => {
+  const next = parseScope(v)
+  if (scope.value !== next) scope.value = next
+})
+/** 页内切换科目时同步写回 URL，避免 URL 仍残留 ?scope=302 而页面已是全部科目，刷新后又跳回数学 */
+function onScopeChange(v: any) {
+  const s = parseScope(v)
+  scope.value = s
+  const cur = route.query.scope ? String(route.query.scope) : ''
+  if (cur === s) return
+  router.replace({ query: { ...route.query, scope: s } })
+}
 const loading = ref(false)
 const d = ref<any>(null)
 const detailId = ref<number | null>(null)
@@ -17,6 +39,7 @@ const showDetail = ref(false)
 
 const chartEls: Record<string, HTMLElement | null> = {}
 let charts: echarts.ECharts[] = []
+let chartPalette: Record<string, any> = {}
 
 function setEl(key: string) {
   return (el: any) => { chartEls[key] = el as HTMLElement | null }
@@ -27,7 +50,7 @@ function openQ(id: number) { detailId.value = id; showDetail.value = true }
 const kpis = computed(() => {
   const k = d.value?.kpi || {}
   return [
-    { label: '题库题目总数', val: k.totalQ ?? 0, sub: `408 题 ${k.q408 ?? 0} · 数学 ${k.qMath ?? 0}` },
+    { label: '题库题目总数', val: k.totalQ ?? 0, sub: Number(k.qOther || 0) > 0 ? `408 题 ${k.q408 ?? 0} · 数学（二） ${k.qMath ?? 0} · 其他 ${k.qOther}` : `408 题 ${k.q408 ?? 0} · 数学（二） ${k.qMath ?? 0}` },
     { label: '首刷已判题数', val: k.gradedQ ?? 0, sub: `整体判对率 ${k.okRate ?? 0}%` },
     { label: '错题库在池题数', val: k.inPool ?? 0, sub: '点击「错题闭环」查看掌握情况' },
     { label: '累计学习时长', val: `${k.studyHours ?? 0}h`, sub: `${k.timedQ ?? 0} 道题有停留计时记录` },
@@ -47,16 +70,23 @@ function renderCharts() {
   charts.forEach(c => c.dispose())
   charts = []
   if (!d.value) return
-  const isDark = document.documentElement.classList.contains('dark') || document.body.classList.contains('dark')
-  const baseText = { color: isDark ? '#c7cdd3' : '#5d686b' }
+  const isDark = themeStore.dark
+  const css = getComputedStyle(document.documentElement)
+  const cardBg = (css.getPropertyValue('--paper-card') || '').trim() || (isDark ? '#1c2129' : '#fdfbf6')
+  const axisColor = isDark ? '#c8d0da' : '#4a555b'
+  const labelColor = isDark ? '#e8edf3' : '#263033'
+  const axisLineColor = isDark ? '#4c5766' : '#cbd2d6'
+  const splitColor = isDark ? 'rgba(255,255,255,.075)' : 'rgba(34,60,56,.08)'
+  const baseText = { color: axisColor }
+  chartPalette = { isDark, cardBg, axisColor, labelColor, axisLineColor, splitColor }
   const grid = { left: 50, right: 24, top: 42, bottom: 36, containLabel: true }
 
   // 1. 历年卷得分走势（408 与数学分开成独立系列，避免不同满分/收录范围交错成锯齿）
   const allPs = d.value.paperScores || []
-  const isMathPaper = (p: any) => String(p.title || '').includes('数学') || p.category === 'math' || p.subject === 'math'
+  const isMathPaper = (p: any) => String(p.title || '').includes('数学') || normalizeSubjectCode(p.category) === SUBJECT_MATH || normalizeSubjectCode(p.subject) === SUBJECT_MATH
   const qPs = allPs.filter((p: any) => !isMathPaper(p)).sort((a: any, b: any) => Number(a.year) - Number(b.year))
   const mPs = allPs.filter((p: any) => isMathPaper(p)).sort((a: any, b: any) => Number(a.year) - Number(b.year))
-  if (scope.value === 'math') {
+  if (scope.value === SUBJECT_MATH) {
     make('paper', {
       tooltip: { trigger: 'axis', formatter: (params: any) => { const p = mPs[params?.[0]?.dataIndex]; return p ? `${p.title}<br/>已录题实得分：${p.earned} 分` : '' } },
       grid,
@@ -88,33 +118,37 @@ function renderCharts() {
     xAxis: { type: 'value', max: 100, axisLabel: { formatter: '{value}%', ...baseText } },
     yAxis: { type: 'category', data: br.map((b: any) => b.label), axisLabel: baseText },
     series: [
-      { name: '得分率', type: 'bar', barWidth: 22, data: br.map((b: any) => b.scoreRate), label: { show: true, position: 'right', formatter: '{c}%', color: isDark ? '#c7cdd3' : '#333' }, itemStyle: { color: '#224d48', borderRadius: [0, 6, 6, 0] } },
+      { name: '得分率', type: 'bar', barWidth: 22, data: br.map((b: any) => b.scoreRate), label: { show: true, position: 'right', formatter: '{c}%', color: labelColor, fontWeight: 600 }, itemStyle: { color: themeStore.primary || '#3fa796', borderRadius: [0, 6, 6, 0] } },
     ],
   })
   // 3. 得分结构环图
   const tr = d.value.typeRates || []
   make('type', {
     tooltip: { trigger: 'item', formatter: '{b}: 得分率 {d}%' },
-    legend: { bottom: 0, textStyle: baseText },
+    legend: { bottom: 0, textStyle: { color: labelColor, fontSize: 12 } },
     series: [{
-      type: 'pie', radius: ['45%', '70%'], center: ['50%', '45%'],
-      data: tr.map((t: any) => ({ name: t.qType === 'choice' ? '选择题' : t.qType === 'fill' ? '填空题' : '综合/解答题', value: t.scoreRate, itemStyle: { color: t.qType === 'choice' ? '#3f7d74' : t.qType === 'fill' ? '#d49a2a' : '#b54534' } })),
-      label: { formatter: '{b}\n{c}%', color: isDark ? '#ddd' : '#333' },
+      type: 'pie', radius: ['45%', '68%'], center: ['50%', '44%'],
+      data: tr.map((t: any) => ({ name: t.qType === 'choice' ? '选择题' : t.qType === 'fill' ? '填空题' : '综合/解答题', value: t.scoreRate, itemStyle: { color: t.qType === 'choice' ? '#4a9e92' : t.qType === 'fill' ? '#d49a2a' : '#c45040', borderColor: cardBg, borderWidth: 2 } })),
+      label: { formatter: '{b}\n{c}%', color: labelColor, fontSize: 12.5, lineHeight: 18, fontWeight: 600 },
+      labelLine: { length: 14, length2: 12, lineStyle: { color: isDark ? '#7b8797' : '#9aa5b1' } },
+      emphasis: { label: { show: true, color: labelColor, fontWeight: 700 } },
     }],
   })
-  // 4. 错题闭环漏斗
+  // 4. 错题闭环漏斗（固定业务顺序 + 最小层高 + 间隙，避免 0 值层塌缩叠字；白字去同色描边）
   const f = d.value.funnel || {}
   make('funnel', {
-    tooltip: { trigger: 'item' },
+    tooltip: { trigger: 'item', formatter: '{b}：{c}' },
     series: [{
-      type: 'funnel', left: '12%', width: '76%', top: 12, bottom: 12,
-      label: { show: true, position: 'inside', formatter: '{b}: {c}', fontSize: 12 },
+      type: 'funnel', left: '3%', width: '94%', top: 12, bottom: 12,
+      sort: 'none', minSize: '40%', maxSize: '100%', gap: 6,
+      label: { show: true, position: 'inside', formatter: '{b}：{c}', color: '#ffffff', fontSize: 11.5, fontWeight: 600, textBorderWidth: 0, textShadowColor: 'rgba(0,0,0,.38)', textShadowBlur: 4 },
+      labelLine: { show: false },
       data: [
         { name: '首刷未判对', value: Number(f.firstWrong || 0), itemStyle: { color: '#b54534' } },
-        { name: '当前在错题池', value: Number(f.inPool || 0), itemStyle: { color: '#d49a2a' } },
-        { name: '已进入复现作答', value: Number(f.reviewed || 0), itemStyle: { color: '#5b8db8' } },
-        { name: '复现已判对', value: Number(f.drillOk || 0), itemStyle: { color: '#4aa381' } },
-        { name: '首刷错→复现对闭环', value: Number(f.closedLoop || 0), itemStyle: { color: '#2c7d5d' } },
+        { name: '当前在错题池', value: Number(f.inPool || 0), itemStyle: { color: '#a87318' } },
+        { name: '已进入复现作答', value: Number(f.reviewed || 0), itemStyle: { color: '#3d70a6' } },
+        { name: '复现已判对', value: Number(f.drillOk || 0), itemStyle: { color: '#2b7f62' } },
+        { name: '首刷错→复现对闭环', value: Number(f.closedLoop || 0), itemStyle: { color: '#1e6b52' } },
       ],
     }],
   })
@@ -148,13 +182,32 @@ function renderCharts() {
     grid: { left: 8, right: 36, top: 10, bottom: 24, containLabel: true },
     xAxis: { type: 'value', minInterval: 1, axisLabel: baseText },
     yAxis: { type: 'category', data: wc.map((w: any) => String(w.chapter).slice(0, 12)), axisLabel: { fontSize: 11, ...baseText } },
-    series: [{ type: 'bar', data: wc.map((w: any) => w.wrongCnt), itemStyle: { color: '#c46a58', borderRadius: [0, 4, 4, 0] }, label: { show: true, position: 'right', color: isDark ? '#ccc' : '#333' } }],
+    series: [{ type: 'bar', data: wc.map((w: any) => w.wrongCnt), itemStyle: { color: '#c46a58', borderRadius: [0, 4, 4, 0] }, label: { show: true, position: 'right', color: labelColor, fontWeight: 600 } }],
   })
 }
 
 function make(key: string, opt: any) {
   const el = chartEls[key]
   if (!el) return
+  const p = chartPalette
+  const isDark = !!p.isDark
+  // 统一坐标轴文字、轴线、柔和网格线、图例与提示框对比度（暗色主题下不再出现深灰字或刺眼白网格）
+  for (const axisKey of ['xAxis', 'yAxis']) {
+    const ax = opt[axisKey]
+    if (!ax || Array.isArray(ax)) continue
+    ax.axisLabel = { color: p.axisColor, ...ax.axisLabel }
+    ax.axisLine = { lineStyle: { color: p.axisLineColor }, ...(ax.axisLine || {}) }
+    ax.splitLine = { lineStyle: { color: p.splitColor }, ...(ax.splitLine || {}) }
+  }
+  if (opt.legend) opt.legend.textStyle = { color: p.axisColor, ...(opt.legend.textStyle || {}) }
+  opt.textStyle = { color: p.labelColor, ...(opt.textStyle || {}) }
+  opt.tooltip = {
+    backgroundColor: isDark ? '#252c37' : '#ffffff',
+    borderColor: isDark ? 'rgba(255,255,255,.14)' : 'rgba(34,60,56,.16)',
+    textStyle: { color: isDark ? '#eceae3' : '#222b2d' },
+    extraCssText: 'border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.18);',
+    ...(opt.tooltip || {}),
+  }
   const c = echarts.init(el)
   c.setOption(opt)
   charts.push(c)
@@ -169,6 +222,9 @@ async function load() {
 }
 function onResize() { charts.forEach(c => c.resize()) }
 watch(scope, load)
+watch(() => [themeStore.dark, themeStore.primary, themeStore.presetKey, themeStore.customBg, themeStore.customCard], () => {
+  if (d.value) setTimeout(renderCharts, 60)
+})
 onMounted(() => { load(); window.addEventListener('resize', onResize) })
 onUnmounted(() => { window.removeEventListener('resize', onResize); charts.forEach(c => c.dispose()) })
 </script>
@@ -180,10 +236,12 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); charts.forEa
         <h1 class="page-title">学习数据统计大盘</h1>
         <div class="page-subtitle">全部指标来自后端实时数据库聚合（作答判分、错题闭环、逐题停留计时、失分讲评归因）</div>
       </div>
-      <NRadioGroup v-model:value="scope" size="small">
+      <NRadioGroup :value="scope" size="small" @update:value="onScopeChange">
         <NRadioButton value="all">全部科目</NRadioButton>
-        <NRadioButton value="408">只看 408</NRadioButton>
-        <NRadioButton value="math">只看数学二</NRadioButton>
+        <NRadioButton :value="SUBJECT_CS408">只看 408</NRadioButton>
+        <NRadioButton :value="SUBJECT_MATH">只看数学（二）</NRadioButton>
+        <NRadioButton :value="SUBJECT_DB">只看数据库</NRadioButton>
+        <NRadioButton :value="SUBJECT_ENGLISH">只看英语（二）</NRadioButton>
       </NRadioGroup>
     </div>
 
@@ -200,11 +258,11 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); charts.forEa
       <!-- 图表面板 -->
       <div class="st-grid">
         <div class="paper-card st-panel span2">
-          <div class="stp-head"><h3>各套试卷得分走势</h3><span class="muted-sm">{{ scope === 'math' ? '数学已收录题实得分（原卷满分 150）' : '墨青柱为 408 实得分，琥珀折线为数学已录题得分（分系列不混排）' }}</span></div>
+          <div class="stp-head"><h3>各套试卷得分走势</h3><span class="muted-sm">{{ scope === SUBJECT_MATH ? '数学（二）已收录题实得分（原卷满分 150）' : '墨青柱为 408 实得分，琥珀折线为数学（二）已录题得分（分系列不混排）' }}</span></div>
           <div :ref="setEl('paper')" class="st-chart" />
         </div>
         <div class="paper-card st-panel">
-          <div class="stp-head"><h3>科目模块得分率</h3><span class="muted-sm">408 四科 / 数学</span></div>
+          <div class="stp-head"><h3>科目模块得分率</h3><span class="muted-sm">{{ scope === SUBJECT_MATH ? '考研数学（二）模块' : scope === SUBJECT_CS408 ? '408 四科' : '各科目模块' }}</span></div>
           <div :ref="setEl('book')" class="st-chart" />
         </div>
         <div class="paper-card st-panel">
@@ -218,7 +276,7 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); charts.forEa
         <div class="paper-card st-panel">
           <div class="stp-head"><h3>失分归因分析</h3><span class="muted-sm">自动分析 806 条判卷讲评里的思路断点</span></div>
           <div v-if="(d?.lossReasons || []).some((x: any) => x.value > 0)" :ref="setEl('loss')" class="st-chart" />
-          <NEmpty v-else description="暂未检测到失分讲评" style="padding:40px 0" />
+          <AppEmpty v-else description="暂未检测到失分讲评" style="padding:40px 0" />
         </div>
         <div class="paper-card st-panel span2">
           <div class="stp-head"><h3>近 30 天作答判卷节奏</h3><span class="muted-sm">按判卷完成日期统计</span></div>

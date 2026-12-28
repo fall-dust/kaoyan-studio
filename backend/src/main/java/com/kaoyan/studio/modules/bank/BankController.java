@@ -39,7 +39,6 @@ public class BankController {
         b.setKind(body.get("kind") != null ? String.valueOf(body.get("kind")) : "CUSTOM");
         if (body.get("scopeType") != null) b.setScopeType(String.valueOf(body.get("scopeType")));
         if (body.get("groupId") != null) b.setGroupId(Long.valueOf(String.valueOf(body.get("groupId"))));
-        if (body.get("paperId") != null) b.setPaperId(Long.valueOf(String.valueOf(body.get("paperId"))));
         b.setColor(body.get("color") != null ? String.valueOf(body.get("color")) : "#1f5c5a");
         b.setDescr(body.get("descr") != null ? String.valueOf(body.get("descr")) : null);
         List<Long> qids = body.get("questionIds") != null ? UndoListHelper.longs(body.get("questionIds")) : List.of();
@@ -65,8 +64,17 @@ public class BankController {
     @GetMapping("/api/banks/{id}/questions")
     public ApiResult<List<Map<String, Object>>> bankQuestions(@PathVariable Long id,
                                                              @RequestParam(required = false) String keyword,
-                                                             @RequestParam(required = false) String qType) {
-        return ApiResult.ok(questionService.listByBank(id, keyword, qType));
+                                                             @RequestParam(required = false) String qType,
+                                                             @RequestParam(required = false) String intersectBankIds,
+                                                             @RequestParam(required = false) String subject) {
+        List<Long> otherIds = new java.util.ArrayList<>();
+        if (intersectBankIds != null && !intersectBankIds.isBlank()) {
+            for (String part : intersectBankIds.split(",")) {
+                String t = part.trim();
+                if (!t.isEmpty() && t.chars().allMatch(Character::isDigit)) otherIds.add(Long.parseLong(t));
+            }
+        }
+        return ApiResult.ok(questionService.listByBank(id, keyword, qType, otherIds, subject));
     }
 
     @PreAuthorize("hasAnyAuthority('library:own','content:write')")
@@ -77,10 +85,20 @@ public class BankController {
     }
 
     @PreAuthorize("hasAnyAuthority('library:own','content:write')")
+    @PostMapping("/api/banks/reorder-structure")
+    public ApiResult<Void> reorderStructure(@RequestBody Map<String, Object> body) {
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> groups = body.get("groups") instanceof List<?> gl ? (List<Map<String, Object>>) gl : List.of();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> banks = body.get("banks") instanceof List<?> bl ? (List<Map<String, Object>>) bl : List.of();
+        bankService.reorderStructure(groups, banks);
+        return ApiResult.ok();
+    }
+
+    @PreAuthorize("hasAnyAuthority('library:own','content:write')")
     @PostMapping("/api/banks/{id}/reorder")
     public ApiResult<Void> reorderMembers(@PathVariable Long id, @RequestBody Map<String, Object> body) {
-        Long viewId = body.get("viewId") != null ? Long.valueOf(String.valueOf(body.get("viewId"))) : null;
-        bankService.reorderMembers(id, UndoListHelper.longs(body.get("questionIds")), viewId);
+        bankService.reorderMembers(id, UndoListHelper.longs(body.get("questionIds")), null);
         return ApiResult.ok();
     }
 
@@ -110,3 +128,4 @@ public class BankController {
         }
     }
 }
+

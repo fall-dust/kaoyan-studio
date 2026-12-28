@@ -158,12 +158,14 @@ public class AuthController {
         Map<String, Object> out = new HashMap<>();
         out.put("uid", p.getUid());
         out.put("username", p.getUsername());
-        out.put("displayName", p.getDisplayName());
+        SysUser u = userMapper.selectById(p.getUid());
+        String dn = u != null && u.getDisplayName() != null && !u.getDisplayName().isBlank() ? u.getDisplayName() : p.getDisplayName();
+        out.put("displayName", dn);
+        out.put("avatarUrl", u != null ? u.getAvatarUrl() : null);
         out.put("permissions", p.getAuthorities().stream().map(a -> a.getAuthority()).toList());
         out.put("roles", roleMapper.findRoleCodesByUserId(p.getUid()));
-        SysUser u = userMapper.selectById(p.getUid());
         out.put("mustChange", u != null && Boolean.TRUE.equals(u.getMustChange()));
-        out.put("display", displayNameOf(p));
+        out.put("display", dn == null || dn.isBlank() ? p.getUsername() : dn);
         return out;
     }
 

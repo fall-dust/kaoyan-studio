@@ -1,10 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { NTabs, NTabPane, NCard, NButton, NSpace, NTag, NModal, NForm, NFormItem, NInput, NSelect, NSwitch, NSpin, NCheckbox, NCheckboxGroup, NAlert, useMessage } from 'naive-ui'
 import { opsApi, sysApi } from '@/api'
 import { useAppStore } from '@/stores/app'
 import { useDanger } from '@/composables/useDanger'
 import OpsLogsPanel from '@/components/OpsLogsPanel.vue'
+import DragSortList from '@/components/DragSortList.vue'
+import AppIcon from '@/components/AppIcon.vue'
+
+const router = useRouter()
 
 const message = useMessage()
 const app = useAppStore()
@@ -204,80 +209,18 @@ async function toggleSubEnabled(s: any, next: boolean) {
   }
 }
 
-const showMenuModal = ref(false)
-const menuForm = ref<any>({})
-function openMenu(m?: any) {
-  menuForm.value = m ? { ...m } : { subsystemId: app.subsystems[0]?.id || 1, parentId: null, title: '', shortLabel: '', icon: 'BookOpen', viewKey: '', nodeType: 'PAGE', hidden: false, sortOrder: 0 }
-  showMenuModal.value = true
-}
-async function saveMenu() {
-  if (!menuForm.value.title?.trim()) { message.warning('菜单标题不能为空'); return }
-  const body = { ...menuForm.value, sortOrder: Number(menuForm.value.sortOrder || 0), hidden: !!menuForm.value.hidden }
-  if (body.id) await sysApi.updateMenu(body.id, body)
-  else await sysApi.createMenu(body)
-  showMenuModal.value = false
-  message.success('菜单节点已保存')
-  await loadStructure()
-  await app.loadNav(true)
-}
-function deleteMenu(m: any) {
-  plainConfirm('删除菜单节点？', `确定删除菜单「${m.title}」吗？（危险操作：若有子菜单请先处理子节点，删除后可通过底部撤回恢复）`, async () => {
-    await sysApi.deleteMenu(m.id)
-    message.success('菜单节点已删除')
-    await appStoreRefreshAndReload()
-  }, '删除菜单')
-}
-async function appStoreRefreshAndReload() {
-  await app.loadNav(true)
-  await loadStructure()
-}
-
-async function moveSubsystem(idx: number, delta: number) {
-  const target = idx + delta
-  if (target < 0 || target >= subsystems.value.length) return
-  const arr = [...subsystems.value]
-  const tmp = arr[idx]; arr[idx] = arr[target]; arr[target] = tmp
-  subsystems.value = arr
-  await sysApi.reorderSubsystem(arr.map(s => s.id))
-  await loadStructure()
-  await app.loadNav(true)
-  message.success('子系统顺序已持久化保存')
-}
-
-function siblingMenusOf(m: any): any[] {
-  const pid = m.parentId ?? m.parent_id ?? null
-  return menuNodes.value
-    .filter(x => (x.parentId ?? x.parent_id ?? null) === pid)
-    .sort((a, b) => (Number(a.sortOrder ?? a.sort_order ?? 0) - Number(b.sortOrder ?? b.sort_order ?? 0)) || a.id - b.id)
-}
-async function moveMenu(m: any, delta: number) {
-  const sibs = siblingMenusOf(m)
-  const idx = sibs.findIndex(s => s.id === m.id)
-  const target = idx + delta
-  if (idx < 0 || target < 0 || target >= sibs.length) return
-  const ordered = [...sibs]
-  const tmp = ordered[idx]; ordered[idx] = ordered[target]; ordered[target] = tmp
-  await sysApi.reorderMenu({ subsystemId: m.subsystemId ?? m.subsystem_id, ids: ordered.map(s => s.id) })
-  await loadStructure()
-  await app.loadNav(true)
-  message.success('菜单顺序已持久化保存')
-}
-function menuSortInfo(m: any) {
-  const sibs = siblingMenusOf(m)
-  return { index: sibs.findIndex(s => s.id === m.id), count: sibs.length }
-}
-const menuTreeForTable = computed(() => {
-  const map = new Map<number, any>()
-  const roots: any[] = []
-  for (const m of menuNodes.value) map.set(m.id, { ...m, children: [] })
-  for (const m of menuNodes.value) {
-    const node = map.get(m.id)
-    const pid = m.parentId ?? m.parent_id
-    if (pid && map.has(pid)) map.get(pid).children.push(node)
-    else roots.push(node)
+async function onSubsystemsReorder(next: any[]) {
+  subsystems.value = next
+  try {
+    await sysApi.reorderSubsystem(next.map(s => Number(s.id)))
+    await loadStructure()
+    await app.loadNav(true)
+    message.success('子系统顺序已持久化保存')
+  } catch (e: any) {
+    message.error(e?.message || '子系统排序失败')
+    await loadStructure()
   }
-  return roots
-})
+}
 </script>
 
 <template>
@@ -356,59 +299,49 @@ const menuTreeForTable = computed(() => {
 
           <!-- 子系统与菜单 -->
           <NTabPane name="structure" tab="子系统与菜单">
-            <div style="display:grid; grid-template-columns: 1fr 1.8fr; gap:20px">
+            <div style="display:grid; grid-template-columns: minmax(320px, 1fr) 1.5fr; gap:24px">
               <div>
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px">
-                  <strong>子系统列表（可上移下移排序）</strong>
+                  <strong>子系统列表（按住左侧手柄拖拽排序）</strong>
                   <NButton size="tiny" type="primary" secondary @click="openSub()">新建子系统</NButton>
                 </div>
-                <div v-for="(s, idx) in subsystems" :key="s.id" class="sub-row" :style="isSubEnabled(s) ? '' : 'opacity:0.72'">
-                  <div>
-                    <NSpace :size="6" align="center">
-                      <strong>{{ s.name }}</strong>
-                      <NTag size="tiny" :type="isSubEnabled(s) ? 'success' : 'default'" :bordered="false">{{ isSubEnabled(s) ? '已启用' : '已停用' }}</NTag>
-                    </NSpace>
-                    <div class="muted-sm">{{ s.code }} · 排序 {{ s.sortOrder || s.sort_order || 0 }}</div>
-                  </div>
-                  <NSpace :size="8" align="center">
-                    <span style="display:inline-flex;align-items:center;gap:4px" :title="'启用后出现在左侧空间切换器；停用后暂时隐藏该空间（数据保留）'">
-                      <small class="muted-sm">启用</small>
-                      <NSwitch size="small" :value="isSubEnabled(s)" :loading="subTogglingId === s.id" @update:value="(v: boolean) => toggleSubEnabled(s, v)" />
-                    </span>
-                    <NButton size="tiny" quaternary :disabled="idx === 0" @click="moveSubsystem(idx, -1)">上移</NButton>
-                    <NButton size="tiny" quaternary :disabled="idx === subsystems.length - 1" @click="moveSubsystem(idx, 1)">下移</NButton>
-                    <NButton size="tiny" quaternary @click="openSub(s)">编辑</NButton>
-                  </NSpace>
-                </div>
+                <DragSortList :items="subsystems" item-key="id" @change="onSubsystemsReorder">
+                  <template #default="{ item: s }">
+                    <div class="sub-row" :style="isSubEnabled(s) ? '' : 'opacity:0.72'">
+                      <div>
+                        <NSpace :size="6" align="center">
+                          <strong>{{ s.name }}</strong>
+                          <NTag size="tiny" :type="isSubEnabled(s) ? 'success' : 'default'" :bordered="false">{{ isSubEnabled(s) ? '已启用' : '已停用' }}</NTag>
+                        </NSpace>
+                        <div class="muted-sm">{{ s.code }} · 排序 {{ s.sortOrder || s.sort_order || 0 }}</div>
+                      </div>
+                      <NSpace :size="8" align="center">
+                        <span style="display:inline-flex;align-items:center;gap:4px" title="启用后出现在左侧空间切换器；停用后暂时隐藏该空间（数据保留）">
+                          <small class="muted-sm">启用</small>
+                          <NSwitch size="small" :value="isSubEnabled(s)" :loading="subTogglingId === s.id" @update:value="(v: boolean) => toggleSubEnabled(s, v)" />
+                        </span>
+                        <NButton size="tiny" quaternary @click="openSub(s)">编辑</NButton>
+                      </NSpace>
+                    </div>
+                  </template>
+                </DragSortList>
               </div>
 
-              <div>
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px">
-                  <strong>菜单节点树（同级可上移下移）</strong>
-                  <NButton size="tiny" type="primary" secondary @click="openMenu()">新建菜单节点</NButton>
+              <div class="paper-card" style="padding:20px; background:var(--paper-bg-soft); border:1px solid var(--border-soft); border-radius:12px">
+                <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px">
+                  <AppIcon name="Menu" :size="22" style="color:var(--brand)" />
+                  <strong style="font-size:16px">菜单项管理已统一升级至「菜单管理系统」</strong>
+                  <NTag size="tiny" type="info" :bordered="false">当前共 {{ menuNodes.length }} 个菜单节点</NTag>
                 </div>
-                <div style="max-height:56vh; overflow-y:auto">
-                  <div v-for="root in menuTreeForTable" :key="root.id" style="padding:7px 0; border-bottom:1px solid var(--border-soft)">
-                    <div style="display:flex; justify-content:space-between; align-items:center; font-size:13px">
-                      <span><strong>{{ root.title }}</strong> <span class="muted-sm">{{ root.viewKey || root.view_key || 'GROUP' }} · sort={{ root.sortOrder ?? root.sort_order }}</span></span>
-                      <NSpace :size="4">
-                        <NButton size="tiny" quaternary :disabled="menuSortInfo(root).index <= 0" @click="moveMenu(root, -1)">上移</NButton>
-                        <NButton size="tiny" quaternary :disabled="menuSortInfo(root).index >= menuSortInfo(root).count - 1" @click="moveMenu(root, 1)">下移</NButton>
-                        <NButton size="tiny" quaternary @click="openMenu(root)">编辑</NButton>
-                        <NButton size="tiny" quaternary type="error" @click="deleteMenu(root)">删除</NButton>
-                      </NSpace>
-                    </div>
-                    <div v-for="ch in root.children || []" :key="ch.id" style="display:flex; justify-content:space-between; align-items:center; font-size:12.5px; padding-left:22px; margin-top:6px">
-                      <span class="muted">└ {{ ch.title }} <span class="muted-sm">({{ ch.viewKey || ch.view_key || '' }})</span></span>
-                      <NSpace :size="4">
-                        <NButton size="tiny" quaternary :disabled="menuSortInfo(ch).index <= 0" @click="moveMenu(ch, -1)">上移</NButton>
-                        <NButton size="tiny" quaternary :disabled="menuSortInfo(ch).index >= menuSortInfo(ch).count - 1" @click="moveMenu(ch, 1)">下移</NButton>
-                        <NButton size="tiny" quaternary @click="openMenu(ch)">编辑</NButton>
-                        <NButton size="tiny" quaternary type="error" @click="deleteMenu(ch)">删除</NButton>
-                      </NSpace>
-                    </div>
-                  </div>
+                <div class="muted" style="line-height:1.8; margin-bottom:16px">
+                  为避免两套菜单编辑入口规则不一致，菜单的新建、挂载任意视图、父级调整、删除与树形拖拽调序全部集中在独立菜单管理系统完成，保存后左侧图标轨与菜单浮层立即生效。此处仅负责子系统启停与空间顺序。
                 </div>
+                <NSpace wrap>
+                  <NButton type="primary" @click="router.push('/menus')">
+                    <template #icon><AppIcon name="Menu" :size="15" /></template>进入菜单管理系统
+                  </NButton>
+                  <NButton secondary @click="router.push('/views')">前往视图管理挂载视图</NButton>
+                </NSpace>
               </div>
             </div>
           </NTabPane>
@@ -424,9 +357,9 @@ const menuTreeForTable = computed(() => {
     <!-- 用户编辑弹窗 -->
     <NModal v-model:show="showUserModal" preset="card" :title="userForm.uid ? '编辑用户与角色' : '新建用户'" style="width:min(500px,92vw)" :bordered="false">
       <NForm label-placement="top">
-        <NFormItem label="登录账号"><NInput v-model:value="userForm.username" :disabled="!!userForm.uid" placeholder="字母数字下划线" /></NFormItem>
-        <NFormItem label="显示昵称"><NInput v-model:value="userForm.displayName" /></NFormItem>
-        <NFormItem :label="userForm.uid ? '重置密码（留空不改，至少 6 位）' : '初始密码（至少 6 位）'"><NInput v-model:value="userForm.password" type="password" show-password-on="click" placeholder="不少于 6 位" /></NFormItem>
+        <NFormItem label="登录账号"><NInput v-model:value="userForm.username" :input-props="{ autocomplete: 'off' }" :disabled="!!userForm.uid" placeholder="字母数字下划线" /></NFormItem>
+        <NFormItem label="显示昵称"><NInput v-model:value="userForm.displayName" :input-props="{ autocomplete: 'off' }" /></NFormItem>
+        <NFormItem :label="userForm.uid ? '重置密码（留空不改，至少 6 位）' : '初始密码（至少 6 位）'"><NInput v-model:value="userForm.password" type="password" show-password-on="click" :input-props="{ autocomplete: 'new-password', name: 'newUserPassword' }" placeholder="不少于 6 位" /></NFormItem>
         <NFormItem label="绑定角色（保存后立即写入用户角色关系表）"><NSelect v-model:value="userForm.roleIds" multiple :options="roleOptions" placeholder="选择角色，可多选" /></NFormItem>
         <NFormItem label="账号启用"><NSwitch v-model:value="userForm.enabled" /></NFormItem>
       </NForm>
@@ -479,20 +412,6 @@ const menuTreeForTable = computed(() => {
       <template #footer><NSpace justify="end"><NButton @click="showSubModal = false">取消</NButton><NButton type="primary" :loading="subSaving" @click="saveSub">保存</NButton></NSpace></template>
     </NModal>
 
-    <!-- 菜单弹窗 -->
-    <NModal v-model:show="showMenuModal" preset="card" :title="menuForm.id ? '编辑菜单节点' : '新建菜单节点'" style="width:500px" :bordered="false">
-      <NForm label-placement="top">
-        <NFormItem label="所属子系统"><NSelect v-model:value="menuForm.subsystemId" :options="subsystems.map(s => ({ label: s.name, value: s.id }))" /></NFormItem>
-        <NFormItem label="菜单标题"><NInput v-model:value="menuForm.title" /></NFormItem>
-        <NFormItem label="viewKey（内置页如 card-modules / logs / bank-admin，或视图 viewKey）"><NInput v-model:value="menuForm.viewKey" placeholder="如 card-modules" /></NFormItem>
-        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px">
-          <NFormItem label="节点类型"><NSelect v-model:value="menuForm.nodeType" :options="[{label:'页面 PAGE',value:'PAGE'},{label:'分组 GROUP',value:'GROUP'}]" /></NFormItem>
-          <NFormItem label="排序值 sortOrder"><NInput v-model:value="menuForm.sortOrder" /></NFormItem>
-        </div>
-        <NFormItem label="在侧边栏隐藏"><NSwitch v-model:value="menuForm.hidden" /></NFormItem>
-      </NForm>
-      <template #footer><NSpace justify="end"><NButton @click="showMenuModal = false">取消</NButton><NButton type="primary" @click="saveMenu">保存菜单</NButton></NSpace></template>
-    </NModal>
   </div>
 </template>
 

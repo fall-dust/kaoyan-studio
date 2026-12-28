@@ -1,12 +1,17 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NDrawer, NDrawerContent, NTag, NButton, NSpace, NTabs, NTabPane, NDescriptions, NDescriptionsItem, NSpin, NEmpty, NSelect, NInput, NCard, NAlert, NPopconfirm, NCheckboxGroup, NCheckbox, useMessage } from 'naive-ui'
-import { questionApi, aiApi, studyApi } from '@/api'
+import { NDrawer, NDrawerContent, NTag, NButton, NSpace, NTabs, NTabPane, NDescriptions, NDescriptionsItem, NSpin, NSelect, NInput, NCard, NAlert, NPopconfirm, NModal, useMessage } from 'naive-ui'
+import { questionApi, noteApi } from '@/api'
+import TagManagePanel from './TagManagePanel.vue'
 import type { QuestionItem, TagItem } from '@/types'
 import MarkdownView from './MarkdownView.vue'
+import OptionContent from './OptionContent.vue'
+import QuestionFigures from './QuestionFigures.vue'
+import { normalizeOptions, standardLettersFallback } from '@/utils/questionOptions'
 import QuestionEditModal from './QuestionEditModal.vue'
+import MoveQuestionToBankModal from './MoveQuestionToBankModal.vue'
+import FavoriteButton from './FavoriteButton.vue'
 import { useDanger, refreshTick } from '@/composables/useDanger'
-import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useRouter } from 'vue-router'
 
@@ -23,13 +28,16 @@ const loading = ref(false)
 const detail = ref<QuestionItem | null>(null)
 const activeTab = ref('body')
 const showEdit = ref(false)
+const showMoveBank = ref(false)
 
 const allTags = ref<TagItem[]>([])
 const tagCategories = ref<any[]>([])
+const showTagManage = ref(false)
+
+let detailLoadSeq = 0
 const selectedTagIds = ref<number[]>([])
 const savingTags = ref(false)
-const editingPersonalNote = ref(false)
-const personalNote = ref('')
+const qNotes = ref<any[]>([])
 
 watch(() => [props.show, props.questionId] as const, async ([show, id]) => {
   if (show && id) {
@@ -38,17 +46,25 @@ watch(() => [props.show, props.questionId] as const, async ([show, id]) => {
 }, { immediate: true })
 
 async function loadDetail() {
-  if (!props.questionId) return
+  const qid = props.questionId
+  if (!qid) return
+  const seq = ++detailLoadSeq
   loading.value = true
   try {
-    const [d, t] = await Promise.all([questionApi.detail(props.questionId), questionApi.tagList().catch(() => ({ categories: [], tags: [] }))])
+    const [d, t, notes] = await Promise.all([
+      questionApi.detail(qid),
+      questionApi.tagList().catch(() => ({ categories: [], tags: [] })),
+      noteApi.byQuestion(qid).catch(() => []),
+    ])
+    // 抽屉快速切题时，旧请求不得覆盖当前题目的详情与标签选择
+    if (seq !== detailLoadSeq || props.questionId !== qid) return
     detail.value = d
     allTags.value = t.tags || []
     tagCategories.value = t.categories || []
     selectedTagIds.value = (d.tags || []).map(x => x.id)
-    personalNote.value = d.myMeta?.personalNote || ''
+    qNotes.value = notes || []
   } finally {
-    loading.value = false
+    if (seq === detailLoadSeq) loading.value = false
   }
 }
 
@@ -56,21 +72,26 @@ watch(refreshTick, () => {
   if (props.show && props.questionId && !detail.value) loadDetail()
 })
 
-const tagOptions = computed(() => allTags.value.map(t => ({ label: t.name, value: t.id, color: t.color })))
-
-const normalizedOpts = computed(() => {
-  const opts = detail.value?.opts || []
-  return opts.map((o: any, i: number) => ({
-    label: String.fromCharCode(65 + i),
-    text: typeof o === 'string' ? o : (o?.text ?? o?.label ?? JSON.stringify(o)),
-  }))
+const tagOptions = computed(() => {
+  const groups = tagCategories.value.map((c: any) => ({
+    label: c.name, type: 'group', key: 'g' + c.id,
+    children: allTags.value.filter(t => Number(t.categoryId) === Number(c.id)).map(t => ({ label: t.name, value: t.id })),
+  })).filter((g: any) => g.children.length)
+  return groups.length ? groups as any[] : allTags.value.map(t => ({ label: t.name, value: t.id }))
 })
+async function onTagManageChanged() {
+  const t = await questionApi.tagList().catch(() => ({ categories: [], tags: [] }))
+  tagCategories.value = t.categories || []
+  allTags.value = t.tags || []
+  if (detail.value) {
+    const fresh = await questionApi.detail(detail.value.id).catch(() => null)
+    if (fresh) detail.value = fresh
+  }
+  emit('changed')
+}
 
-const correctLetter = computed(() => {
-  const a = (detail.value?.answerMd || '').trim().replace(/^[A-Z]?[:：\s]*/i, '').toUpperCase()
-  const m = a.match(/^[A-Z]/)
-  return m ? m[0] : ''
-})
+const normalizedOpts = computed(() => normalizeOptions(detail.value?.opts || []))
+const correctSet = computed(() => new Set(standardLettersFallback(detail.value?.answerMd, detail.value?.analysisMd, detail.value?.correctLetters).split('')))
 
 function fmtJson(v: any) {
   if (v === null || v === undefined) return '—'
@@ -91,7 +112,7 @@ function drillTag(s?: string) {
 }
 
 async function saveTags() {
-  if (!detail.value) return
+  if (!detail.value || savingTags.value) return
   savingTags.value = true
   try {
     await questionApi.tags(detail.value.id, selectedTagIds.value)
@@ -101,9 +122,7 @@ async function saveTags() {
   } finally { savingTags.value = false }
 }
 
-async function toggleStar() {
-  if (!detail.value) return
-  await questionApi.meta(detail.value.id, { starred: !detail.value.myMeta?.starred })
+async function onFavChanged() {
   await loadDetail()
   emit('changed')
 }
@@ -117,14 +136,6 @@ async function togglePool() {
   emit('changed')
 }
 
-async function saveNote() {
-  if (!detail.value) return
-  await questionApi.meta(detail.value.id, { personalNote: personalNote.value })
-  editingPersonalNote.value = false
-  message.success('个人备注已保存')
-  await loadDetail()
-}
-
 function deleteThis() {
   if (!detail.value) return
   dangerConfirm('QUESTION_DELETE', { questionIds: [detail.value.id] }, {
@@ -132,51 +143,6 @@ function deleteThis() {
     onDone: () => {
       emit('update:show', false)
       emit('changed')
-    },
-  })
-}
-
-async function activateAiVersion(vid: number) {
-  if (!detail.value) return
-  await aiApi.activateVersion(detail.value.id, vid)
-  message.success('已切换生效 AI 解析版本')
-  await loadDetail()
-}
-
-const appStore = useAppStore()
-
-async function applyAiVersion(vid: number, selectedOnly = false) {
-  if (!detail.value) return
-  let body: any = { setActive: true }
-  if (selectedOnly && selectedAiVersion.value) {
-    const indices = selectedBlockIndices.value
-    if (!indices.length) { message.warning('请先勾选要回填的模块'); return }
-    body = { indices, syncAnalysis: true, setActive: true }
-  }
-  const r: any = await aiApi.applyVersion(detail.value.id, vid, body)
-  message.success(`已将 ${r?.appliedModules || ''} 个 AI 模块回填到题目字段（不动题干，qrev 已更新）`)
-  await loadDetail()
-  emit('changed')
-}
-
-const selectedAiVersion = ref<any>(null)
-const selectedBlockIndices = ref<number[]>([])
-function blockText(b: any) {
-  return String(b?.content ?? b?.html ?? b?.markdown ?? b?.text ?? '').trim()
-}
-async function viewAiVersionDetail(v: any) {
-  const d = await aiApi.versionDetail(v.id)
-  selectedAiVersion.value = { ...d, _vid: v.id }
-  selectedBlockIndices.value = (d?.blocks || []).map((_: any, i: number) => i)
-}
-function deleteAiVersion(v: any) {
-  dangerConfirm('AI_VERSION_DELETE', { versionId: v.id }, {
-    title: `删除 AI 版本 #${v.id}（${v.label || v.version_code || ''}）？`,
-    onDone: async () => {
-      if (selectedAiVersion.value?._vid === v.id) selectedAiVersion.value = null
-      await loadDetail()
-      emit('changed')
-      await appStore.refreshUndo()
     },
   })
 }
@@ -213,35 +179,36 @@ function parseImgs(im: any): string[] {
             <NButton v-if="canWriteContent || (detail.scopeType === 'USER' && detail.uid === auth.user?.uid)" size="small" type="primary" @click="showEdit = true">
               <template #icon><span>✎</span></template>编辑题目
             </NButton>
-            <NButton size="small" secondary :type="detail.myMeta?.starred ? 'warning' : 'default'" @click="toggleStar">
-              {{ detail.myMeta?.starred ? '★ 已加星' : '☆ 加星收藏' }}
-            </NButton>
-            <NButton size="small" secondary :type="detail.myMeta?.inPool ? 'error' : 'success'" @click="togglePool">
-              {{ detail.myMeta?.inPool ? '移出错题池' : '加入错题池' }}
-            </NButton>
+            <FavoriteButton :question-id="Number(detail.id)" :starred="!!detail.myMeta?.starred" variant="button" @changed="onFavChanged" />
+            <NButton size="small" secondary type="success" @click="showMoveBank = true">移至题库</NButton>
             <NButton v-if="canWriteContent" size="small" type="error" ghost @click="deleteThis">删除题目</NButton>
           </NSpace>
 
           <div style="display:flex; align-items:center; gap:8px; margin-bottom:14px; flex-wrap:wrap">
-            <span class="muted-sm">标签：</span>
-            <NSelect v-if="canWriteContent" v-model:value="selectedTagIds" multiple size="small" :options="tagOptions" placeholder="给题目打标签（同类同色）" style="flex:1; min-width:220px" />
-            <NButton v-if="canWriteContent" size="small" tertiary :loading="savingTags" @click="saveTags">保存标签</NButton>
-            <span v-for="t in detail.tags" :key="t.id" class="tag-chip" :style="{ background: (t.color || '#224d48') + '20', color: t.color || 'var(--brand)' }">{{ t.name }}</span>
+            <span class="muted-sm">标签（我的标签）：</span>
+            <NSelect v-model:value="selectedTagIds" multiple filterable clearable size="small" :options="tagOptions" placeholder="选择我的标签（同类标签同色，不影响科目）" style="flex:1; min-width:220px" />
+            <NButton size="small" tertiary type="primary" :loading="savingTags" :disabled="savingTags" @click="saveTags">保存标签</NButton>
+            <NButton size="small" quaternary @click="showTagManage = true">管理标签</NButton>
           </div>
+
+          <NModal v-model:show="showTagManage" preset="card" title="标签管理（我的标签）" style="width:min(920px,94vw)" :bordered="false">
+            <TagManagePanel @changed="onTagManageChanged" />
+          </NModal>
 
           <NTabs v-model:value="activeTab" type="line" animated>
             <NTabPane name="body" tab="题目与答案">
               <div class="sec-block">
                 <div class="sec-h">题干</div>
                 <MarkdownView :text="detail.stemMd" />
+                <QuestionFigures :figures="detail.figures" />
               </div>
 
               <div v-if="normalizedOpts.length" class="sec-block">
                 <div class="sec-h">选项</div>
                 <div class="opt-list">
-                  <div v-for="o in normalizedOpts" :key="o.label" class="opt-item" :class="{ correct: o.label === correctLetter }">
+                  <div v-for="o in normalizedOpts" :key="o.label" class="opt-item" :class="{ correct: correctSet.has(o.label) }">
                     <span class="opt-badge">{{ o.label }}</span>
-                    <MarkdownView :text="o.text" compact style="flex:1" />
+                    <OptionContent :text="o.text" :html="o.html" :img="o.img" compact />
                   </div>
                 </div>
               </div>
@@ -257,79 +224,22 @@ function parseImgs(im: any): string[] {
               </div>
 
               <div class="sec-block">
-                <div class="sec-h">章节与个人备注</div>
+                <div class="sec-h">章节与本题笔记</div>
                 <div class="muted" style="font-size:13px">章节：{{ detail.chapterName || '—' }} · 板块：{{ detail.section || '—' }} · 满分：{{ detail.maxScore }}</div>
-                <div style="margin-top:8px">
-                  <template v-if="!editingPersonalNote">
-                    <div style="font-size:13px; background:var(--paper-bg-soft); padding:8px 10px; border-radius:8px">{{ personalNote || '（暂无个人备注，点击右侧编辑添加）' }}</div>
-                    <NButton size="tiny" quaternary style="margin-top:4px" @click="editingPersonalNote = true">编辑备注</NButton>
-                  </template>
-                  <template v-else>
-                    <NInput v-model:value="personalNote" type="textarea" rows="2" placeholder="写下这道题的易错点或个人心得" />
-                    <NSpace style="margin-top:6px">
-                      <NButton size="tiny" type="primary" @click="saveNote">保存</NButton>
-                      <NButton size="tiny" @click="editingPersonalNote = false">取消</NButton>
-                    </NSpace>
-                  </template>
-                </div>
-              </div>
-            </NTabPane>
-
-            <NTabPane name="ai" tab="AI 解析版本">
-              <div v-if="detail.activeAiVersion" class="sec-block">
-                <div class="sec-h">
-                  当前生效 AI 解析 · {{ detail.activeAiVersion.version_code || detail.activeAiVersion.label }}
-                  <span class="muted-sm" style="font-weight:400; margin-left:8px">{{ detail.activeAiVersion.model }}</span>
-                </div>
-                <div v-for="(b, idx) in (detail.activeAiVersion.blocks || [])" :key="idx" style="margin-bottom:12px">
-                  <div v-if="b.title" style="font-weight:600; font-size:13.5px; color:var(--brand); margin-bottom:4px">{{ b.title }}</div>
-                  <MarkdownView :text="b.content || b.markdown || b.text || ''" />
-                </div>
-              </div>
-              <NEmpty v-else description="该题暂无生效 AI 解析版本" size="small" style="margin:14px 0" />
-
-              <div class="sec-h">历史版本（{{ detail.aiVersions?.length || 0 }} 个）</div>
-              <div v-if="detail.aiVersions?.length" style="display:flex; flex-direction:column; gap:8px">
-                <div v-for="v in detail.aiVersions" :key="v.id" class="ver-row">
-                  <div style="flex:1">
-                    <div style="font-size:13px; font-weight:600">
-                      {{ v.label || v.version_code }}
-                      <NTag v-if="v.is_active === 1 || v.is_active === true" size="tiny" type="success" :bordered="false" style="margin-left:6px">生效中</NTag>
+                <div style="margin-top:10px">
+                  <div v-if="qNotes.length" style="display:flex; flex-direction:column; gap:8px">
+                    <div v-for="n in qNotes" :key="n.id" style="border:1px solid var(--border-soft); border-radius:8px; padding:8px 10px; background:var(--paper-bg-soft)">
+                      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px">
+                        <b style="font-size:13px; color:var(--brand)">{{ n.title }}</b>
+                        <span v-if="(n.questionCount || 1) > 1" class="muted-sm">关联 {{ n.questionCount }} 题</span>
+                        <NButton size="tiny" quaternary style="margin-left:auto" @click="emit('update:show', false); router.push({ path: '/notes', query: { open: String(n.id) } })">在笔记模块中编辑 →</NButton>
+                      </div>
+                      <MarkdownView :text="n.contentMd" compact />
                     </div>
-                    <div class="muted-sm">{{ v.model }} · {{ v.created_at }}</div>
                   </div>
-                  <NSpace size="small">
-                    <NButton size="tiny" quaternary @click="viewAiVersionDetail(v)">{{ canWriteContent ? '预览并勾选模块' : '预览模块' }}</NButton>
-                    <template v-if="canWriteContent">
-                      <NButton v-if="!(v.is_active === 1 || v.is_active === true)" size="tiny" secondary @click="activateAiVersion(v.id)">设为生效</NButton>
-                      <NButton size="tiny" tertiary type="primary" @click="applyAiVersion(v.id)">全量回填</NButton>
-                      <NButton size="tiny" quaternary type="error" @click="deleteAiVersion(v)">删除</NButton>
-                    </template>
-                  </NSpace>
+                  <div v-else class="muted" style="font-size:13px; background:var(--paper-bg-soft); padding:8px 10px; border-radius:8px">这道题还没有笔记（笔记与题目绑定，可不限篇数，一篇也可关联多题）</div>
+                  <NButton size="tiny" type="primary" secondary style="margin-top:8px" @click="emit('update:show', false); router.push({ path: '/notes', query: { newFor: String(detail.id), qid: detail.qid } })">+ 写一篇绑定本题的笔记</NButton>
                 </div>
-              </div>
-              <div v-if="selectedAiVersion" style="margin-top:12px; padding:12px; background:var(--paper-bg-soft); border-radius:8px">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px">
-                  <strong>版本 #{{ selectedAiVersion.id || selectedAiVersion._vid }} {{ canWriteContent ? '模块预览（勾选后部分回填）' : '模块预览（只读）' }}</strong>
-                  <NSpace size="small">
-                    <NButton v-if="canWriteContent" size="tiny" type="primary" :disabled="!selectedBlockIndices.length" @click="applyAiVersion(selectedAiVersion.id || selectedAiVersion._vid, true)">回填勾选模块（{{ selectedBlockIndices.length }}）</NButton>
-                    <NButton size="tiny" quaternary @click="selectedAiVersion = null">关闭</NButton>
-                  </NSpace>
-                </div>
-                <NCheckboxGroup v-if="canWriteContent" v-model:value="selectedBlockIndices">
-                  <div v-for="(b, idx) in (selectedAiVersion.blocks || [])" :key="idx" style="margin-bottom:12px; padding:8px 10px; background:var(--paper-card); border-radius:6px; border:1px solid var(--border-soft)">
-                    <NCheckbox :value="idx">
-                      <span style="font-weight:600; font-size:13px; color:var(--brand)">{{ b.title || ('模块 ' + (idx + 1)) }}</span>
-                    </NCheckbox>
-                    <MarkdownView :text="blockText(b)" compact />
-                  </div>
-                </NCheckboxGroup>
-                <template v-else>
-                  <div v-for="(b, idx) in (selectedAiVersion.blocks || [])" :key="idx" style="margin-bottom:12px; padding:8px 10px; background:var(--paper-card); border-radius:6px; border:1px solid var(--border-soft)">
-                    <div style="font-weight:600; font-size:13px; color:var(--brand); margin-bottom:4px">{{ b.title || ('模块 ' + (idx + 1)) }}</div>
-                    <MarkdownView :text="blockText(b)" compact />
-                  </div>
-                </template>
               </div>
             </NTabPane>
 
@@ -375,7 +285,12 @@ function parseImgs(im: any): string[] {
 
             <NTabPane name="mount" tab="所属题库与挂载视图">
               <div class="sec-block">
-                <div class="sec-h">所属题库（题目是独立对象，不固定归属单一题库）</div>
+                <div class="sec-h" style="display:flex; align-items:center; justify-content:space-between; gap:8px">
+                <span>所属题库（题目是独立对象，不固定归属单一题库）</span>
+                <NButton size="tiny" secondary :type="detail.myMeta?.inPool ? 'warning' : 'default'" @click="togglePool">
+                  {{ detail.myMeta?.inPool ? '移出错题池' : '加入错题池' }}
+                </NButton>
+              </div>
                 <div style="display:flex; flex-wrap:wrap; gap:8px">
                   <NTag v-for="b in detail.bankRefs" :key="b.id" type="info" :bordered="false" style="cursor:pointer" @click="emit('update:show', false); router.push({ path: '/bank-admin', query: { bankId: b.id } })">
                     {{ b.name }}
@@ -415,6 +330,12 @@ function parseImgs(im: any): string[] {
       </NSpin>
 
       <QuestionEditModal v-model:show="showEdit" :question="detail" @saved="loadDetail(); emit('changed')" />
+      <MoveQuestionToBankModal
+        v-model:show="showMoveBank"
+        :question-ids="detail?.id ? [Number(detail.id)] : []"
+        :question-banks="(detail?.bankRefs || []).map((b: any) => ({ id: b.id, name: b.name }))"
+        @saved="loadDetail(); emit('changed')"
+      />
     </NDrawerContent>
   </NDrawer>
 </template>
@@ -433,3 +354,4 @@ function parseImgs(im: any): string[] {
 .raw-key { padding: 8px 10px; background: var(--paper-bg-soft); font-weight: 600; font-size: 12px; color: var(--brand); word-break: break-all; }
 .raw-val { margin: 0; padding: 8px 10px; font-size: 12px; white-space: pre-wrap; word-break: break-all; max-height: 260px; overflow-y: auto; }
 </style>
+

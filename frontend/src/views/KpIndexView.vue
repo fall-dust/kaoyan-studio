@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { NRadioGroup, NRadioButton, NSpin, NModal, NTag, NEmpty, NInput, NButton } from 'naive-ui'
+import { NRadioGroup, NRadioButton, NSpin, NModal, NTag, NInput, NButton } from 'naive-ui'
+import AppEmpty from '@/components/AppEmpty.vue'
 import { studyApi } from '@/api'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
 import { useAppStore } from '@/stores/app'
+import { useSpaceParam } from '@/utils/spaceEnv'
+import { SUBJECT_CS408, SUBJECT_MATH, normalizeSubjectCode } from '@/utils/subjectScope'
 
 const route = useRoute()
 const app = useAppStore()
@@ -16,21 +19,24 @@ const BOOK_OPTIONS = [
   { value: 'math-gs', label: '高等数学' },
   { value: 'math-xd', label: '线性代数' },
 ]
-// 与错题池/学习数据一致：优先取 URL ?scope=，缺省回落当前所在空间；总览/公共入口展示全部科目
+// 优先取 URL ?scope=，其次空间显式环境变量 env.scope，再次回落当前所在原生空间；总览/公共入口展示全部科目
+const scopeParam = useSpaceParam('scope', '')
+const bookParam = useSpaceParam('book', '')
 const scope = computed(() => {
-  const s = String(route.query.scope || '')
-  if (s === '408' || s === 'math') return s
+  const s = normalizeSubjectCode(scopeParam.value)
+  if (s === SUBJECT_CS408 || s === SUBJECT_MATH) return s
+  // 未带 scope 参数时回落当前原生空间（空间 code=math 是空间标识，科目代码是 302）
   const cur = app.subsystems.find(x => x.id === app.activeSubsystemId) as any
   const c = String(cur?.code || '')
-  return c === '408' || c === 'math' ? c : 'all'
+  return c === '408' ? SUBJECT_CS408 : c === 'math' ? SUBJECT_MATH : 'all'
 })
 const bookOptions = computed(() => {
-  if (scope.value === 'math') return BOOK_OPTIONS.filter(b => b.value === 'math-gs' || b.value === 'math-xd')
-  if (scope.value === '408') return BOOK_OPTIONS.filter(b => !b.value.startsWith('math'))
+  if (scope.value === SUBJECT_MATH) return BOOK_OPTIONS.filter(b => b.value === 'math-gs' || b.value === 'math-xd')
+  if (scope.value === SUBJECT_CS408) return BOOK_OPTIONS.filter(b => !b.value.startsWith('math'))
   return BOOK_OPTIONS
 })
 function pickInitialBook() {
-  const q = String(route.query.book || '')
+  const q = bookParam.value
   if (q && bookOptions.value.some(b => b.value === q)) return q
   return bookOptions.value[0]?.value || 'ds'
 }
@@ -65,9 +71,11 @@ function nodeStats(node: any): Stats {
       if (q.isOk === 1) s.ok++
       else if (q.isOk === 0) s.bad++
       else s.unjudged++
-      const got = Number(q.score || 0)
-      const full = Number(q.maxScore || 0)
-      if (full > 0) { s.got += got; s.full += full }
+      if (q.isOk === 1 || q.isOk === 0) {
+        const got = Number(q.score || 0)
+        const full = Number(q.maxScore || 0)
+        if (full > 0) { s.got += got; s.full += full }
+      }
     }
   }
   return s
@@ -149,8 +157,8 @@ async function load() {
   try { data.value = await studyApi.kpIndex(book.value) } finally { loading.value = false }
 }
 watch(book, load)
-watch(() => [route.query.scope, route.query.book, app.activeSubsystemId], () => {
-  const q = String(route.query.book || '')
+watch(() => [scopeParam.value, bookParam.value, app.activeSubsystemId], () => {
+  const q = bookParam.value
   if (q && bookOptions.value.some(b => b.value === q) && book.value !== q) book.value = q
   else if (!bookOptions.value.some(b => b.value === book.value)) book.value = bookOptions.value[0]?.value || 'ds'
 })
@@ -171,7 +179,7 @@ function cellClass(list: any[]) {
   if (items.length && items.every(q => q.isOk === 1)) return 'c-ok'
   return 'c-part'
 }
-// 格内单题显示真题题号尾数（仅作展示缩写，列关联与身份一律走后端 paperId / question.id）
+// 格内单题显示题号尾数（仅作展示缩写，列关联与身份一律走稳定 key 与 question.id）
 function qnoText(q: any): string {
   const s = String(q?.qid || '')
   // 优先取「选择/填空/解答」后的题号，兼容 M-2021-解答20(2)、解答22情形一 等小问拆题 qid
@@ -182,7 +190,7 @@ function qnoText(q: any): string {
 }
 function cellTitle(list: any[]): string {
   if (!list || !list.length) return ''
-  return list.map(q => `${q.qid}｜${q.chapterName}｜${q.isOk === 1 ? '判对' : q.isOk === 0 ? '判错' : '未判'}（${q.score}/${q.maxScore}分）`).join('\n')
+  return list.map(q => `${q.qid}｜${q.chapterName}｜${q.isOk === 1 ? '判对' : q.isOk === 0 ? '判错' : '未判'}（${q.isOk === 1 || q.isOk === 0 ? `${q.score ?? 0}/${q.maxScore}分` : `满分${q.maxScore}分`}）`).join('\n')
 }
 function statusMeta(q: any) {
   if (q.isOk === 1) return { label: '判对', type: 'success' as const }
@@ -196,7 +204,7 @@ function statusMeta(q: any) {
     <div class="page-head">
       <div>
         <h1 class="page-title">考点章节双向索引</h1>
-        <div class="page-subtitle">纵轴为大纲主章、可展开细考点；横轴为真题试卷（按试卷主键关联，年份仅作表头标签）。单题格数字为真题题号，多题格显示「N题」，点击格子查看明细</div>
+        <div class="page-subtitle">纵轴为大纲主章、可展开细考点；横轴按题目来源文本聚合展示（不依赖试卷实体）。单题格数字为题号尾数，多题格显示「N题」，点击格子查看明细</div>
       </div>
       <NInput v-model:value="kw" size="small" clearable placeholder="搜索主章 / 细考点 / 题号…" style="width:230px" />
     </div>
@@ -206,7 +214,7 @@ function statusMeta(q: any) {
         <NRadioGroup v-model:value="book">
           <NRadioButton v-for="b in bookOptions" :key="b.value" :value="b.value">{{ b.label }}</NRadioButton>
         </NRadioGroup>
-        <span class="kp-auto-pill">实时聚合题库与判卷 · 自动更新 · 无需人工维护</span>
+        <span class="kp-auto-pill">题量来自可见题库 · 判对与得分率仅统计本人作答</span>
       </div>
 
       <div class="kp-overview">
@@ -214,7 +222,7 @@ function statusMeta(q: any) {
         <div class="ov-sep"></div>
         <div class="ov-item"><span class="ov-num">{{ overview.total }}</span><span class="ov-lbl">题目数</span></div>
         <div class="ov-sep"></div>
-        <div class="ov-item"><span class="ov-num">{{ overview.papers }}</span><span class="ov-lbl">覆盖试卷</span></div>
+        <div class="ov-item"><span class="ov-num">{{ overview.papers }}</span><span class="ov-lbl">覆盖来源</span></div>
         <div class="ov-sep"></div>
         <div class="ov-item"><span class="ov-num c-txt-ok">{{ overview.ok }}</span><span class="ov-lbl">判对</span></div>
         <div class="ov-sep"></div>
@@ -250,7 +258,7 @@ function statusMeta(q: any) {
             <thead>
               <tr>
                 <th class="col-chap">大纲主章 / 细考点</th>
-                <th v-for="col in data.cols" :key="col.key" class="col-yr" :title="col.paperTitle + (col.paperId ? '（试卷主键 #' + col.paperId + '）' : '')">{{ col.label }}</th>
+                <th v-for="col in data.cols" :key="col.key" class="col-yr" :title="col.paperTitle || col.label">{{ col.label }}</th>
                 <th class="col-sum">题量 · 得分率</th>
               </tr>
             </thead>
@@ -305,7 +313,7 @@ function statusMeta(q: any) {
           </table>
         </div>
         <div v-else style="padding:30px 0">
-          <NEmpty description="当前筛选下没有匹配的章节考点" />
+          <AppEmpty description="当前筛选下没有匹配的章节考点" />
         </div>
       </NSpin>
     </div>
@@ -316,7 +324,7 @@ function statusMeta(q: any) {
           <NTag size="small" :type="statusMeta(q).type" :bordered="false">{{ statusMeta(q).label }}</NTag>
           <span class="mi-qid">{{ q.qid }}</span>
           <span class="mi-chap">{{ q.chapterName }}</span>
-          <span class="mi-score">{{ q.score }} / {{ q.maxScore }} 分</span>
+          <span class="mi-score">{{ q.isOk === 1 || q.isOk === 0 ? (q.score ?? 0) + ' / ' + q.maxScore + ' 分' : '未判分（满分 ' + q.maxScore + ' 分）' }}</span>
           <span class="mi-link">查看题目 →</span>
         </div>
       </div>

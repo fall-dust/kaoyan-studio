@@ -61,6 +61,16 @@ function renderTex(tex: string, display: boolean) {
  *    用纯字母数字唯一占位符替换，避免 markdown-it 吞掉下划线/脱字符或跳过 HTML 块内解析；
  * 3. markdown-it 渲染完成后把占位符替换回 KaTeX HTML，最后统一 DOMPurify 消毒。
  */
+const SANITIZE_OPTS = {
+  ADD_TAGS: ['span', 'svg', 'path', 'g', 'rect', 'line', 'circle', 'polyline', 'polygon', 'text', 'ellipse', 'defs', 'marker', 'foreignObject', 'tspan', 'details', 'summary'],
+  ADD_ATTR: ['class', 'style', 'viewBox', 'width', 'height', 'fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'd', 'x', 'y', 'x1', 'x2', 'y1', 'y2', 'cx', 'cy', 'r', 'rx', 'ry', 'points', 'transform', 'font-size', 'font-family', 'font-weight', 'font-style', 'text-anchor', 'target', 'rel', 'xmlns', 'aria-hidden', 'preserveAspectRatio', 'marker-end', 'marker-start', 'open', 'colspan', 'rowspan'],
+}
+
+export function sanitizeHtmlFragment(html: string): string {
+  if (!html) return ''
+  return DOMPurify.sanitize(String(html), SANITIZE_OPTS)
+}
+
 export function renderMarkdown(text?: string | null): string {
   if (!text) return ''
   let src = String(text)
@@ -141,8 +151,5 @@ export function renderMarkdown(text?: string | null): string {
   html = html.replace(/MATHSLOTZXQV(\d+)QWERTZ/g, (_, i) => mathSlots[Number(i)] || '')
   html = html.replace(/CODEBLOCKZXQV(\d+)QWERTZ/g, (_, i) => codeSlots[Number(i)] || '')
 
-  return DOMPurify.sanitize(html, {
-    ADD_TAGS: ['span', 'svg', 'path', 'g', 'rect', 'line', 'circle', 'polyline', 'polygon', 'text', 'ellipse', 'defs', 'marker', 'foreignObject', 'tspan', 'details', 'summary'],
-    ADD_ATTR: ['class', 'style', 'viewBox', 'width', 'height', 'fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'd', 'x', 'y', 'x1', 'x2', 'y1', 'y2', 'cx', 'cy', 'r', 'rx', 'ry', 'points', 'transform', 'font-size', 'font-family', 'font-weight', 'font-style', 'text-anchor', 'target', 'rel', 'xmlns', 'aria-hidden', 'preserveAspectRatio', 'marker-end', 'marker-start', 'open', 'colspan', 'rowspan'],
-  })
+  return sanitizeHtmlFragment(html)
 }

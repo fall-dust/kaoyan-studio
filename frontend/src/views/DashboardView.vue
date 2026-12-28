@@ -6,9 +6,11 @@ import { opsApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import MarkdownView from '@/components/MarkdownView.vue'
 import AppIcon from '@/components/AppIcon.vue'
+import DailyLibraryPanel from '@/components/DailyLibraryPanel.vue'
 
 const router = useRouter()
 const auth = useAuthStore()
+const canWriteContent = computed(() => auth.hasPerm('content:write'))
 const loading = ref(true)
 const stats = ref<any>({})
 const today = ref<any>(null)
@@ -53,7 +55,7 @@ async function nextDaily() {
   today.value = { ...item, character_name: item.character_name ?? item.characterName, characterName: item.characterName ?? item.character_name }
 }
 
-function catName(cid?: number) { return dailyCats.value.find(c => c.id === cid)?.name || '默认分类' }
+function catName(cid?: number) { const c = dailyCats.value.find(x => Number(x.id) === Number(cid)); return c ? (c.label || c.name || '默认分类') : '默认分类' }
 
 async function openDailyTools() {
   showDailyModal.value = true
@@ -63,6 +65,11 @@ async function openDailyTools() {
     if (r?.value != null) dailyPrompt.value = typeof r.value === 'string' ? r.value : String(r.value?.text || '')
   } catch {}
   genCatId.value = genCatId.value || dailyCats.value[0]?.id
+}
+
+async function onDailyLibChanged() {
+  dailyLoadedAt = 0
+  await ensureDailyPool()
 }
 
 async function savePromptPref() {
@@ -127,12 +134,15 @@ async function adoptCandidate(item: any, idx: number, src: 'gen' | 'parse') {
 }
 
 import { useAppStore } from '@/stores/app'
+import { useSpaceParam } from '@/utils/spaceEnv'
+import { SUBJECT_SCOPE_VALUES, normalizeSubjectCode } from '@/utils/subjectScope'
 
 const app = useAppStore()
 const activeSub = computed(() => app.subsystems.find((s: any) => s.id === app.activeSubsystemId) || null)
+const spaceScopeParam = useSpaceParam('scope', '')
 const spaceScope = computed(() => {
-  const code = String(activeSub.value?.code || '')
-  return code === '408' ? '408' : code === 'math' ? 'math' : ''
+  const s = normalizeSubjectCode(spaceScopeParam.value)
+  return SUBJECT_SCOPE_VALUES.includes(s) ? s : ''
 })
 const spaceKpi = ref<any | null>(null)
 
@@ -157,21 +167,20 @@ const shortcuts = computed(() => {
   const sp = activeSub.value?.code && !spaceScope.value ? { space: activeSub.value.code } : {}
   const list = [
     { label: '题库管理工作台', desc: '公共题库浏览与我的私有题库、分组管理', icon: 'Database', to: { path: '/bank-admin', query: q } },
-    { label: '试卷库', desc: '试卷卡片浏览与自建私有试卷', icon: 'BookOpen', to: { path: '/papers', query: { ...q, ...sp } } },
-    { label: '视图与挂载', desc: '整库/单题挂载到我的私有视图', icon: 'Layers', to: { path: '/views', query: q } },
+    { label: '视图研习', desc: '打开题集视图，跨库组合题单与首刷/研习批次作答', icon: 'BookOpen', to: { path: '/views', query: { ...q, ...sp } } },
+    { label: '视图管理', desc: '管理视图题单、拖拽调序与挂载菜单', icon: 'Layers', to: { path: '/views', query: q } },
     { label: '错题复现', desc: '四态复现、图片作答与 AI 复核', icon: 'RotateCcw', to: { path: '/drill', query: q } },
+    { label: '收藏', desc: '题目星标与个人收藏夹，不归属任何空间', icon: 'Star', to: '/favorites' },
+    { label: '笔记', desc: '与题目绑定的笔记，一篇可关联多道题', icon: 'NotebookPen', to: '/notes' },
     { label: 'AI 工作台', desc: '流式对话、系统上下文感知', icon: 'MessageSquare', to: '/ai/chat' },
   ] as Array<{ label: string; desc: string; icon: string; to: any }>
-  if (auth.hasPerm('ai:admin') || auth.hasPerm('content:write')) {
-    list.push({ label: 'AI 工坊', desc: '多模型提供商、提示词版本与任务', icon: 'Wand2', to: '/ai/studio' })
-  }
+  list.push({ label: 'AI 工坊', desc: '配置我自己的模型与 API Key（仅本人可用）', icon: 'KeyRound', to: '/ai/studio' })
   return list
 })
 
 const statCards = [
   { label: '题目总数', key: 'questionTotal', unit: '道' },
   { label: '题库总数', key: 'bankTotal', unit: '个' },
-  { label: '试卷总数', key: 'paperTotal', unit: '份' },
   { label: '错题池规模', key: 'poolTotal', unit: '道' },
   { label: '首刷已判题', key: 'gradedTotal', unit: '道' },
   { label: '视图总数', key: 'viewTotal', unit: '个' },
@@ -197,11 +206,11 @@ const statCards = [
 
     <NSpin :show="loading">
       <div v-if="spaceKpi" class="stat-grid" style="margin-bottom: 16px">
-        <div class="paper-card stat-card"><div class="stat-num">{{ spaceKpi.q408 ?? spaceKpi.totalQ ?? 0 }}<span class="stat-unit">道</span></div><div class="stat-label">本空间题目数</div></div>
+        <div class="paper-card stat-card"><div class="stat-num">{{ spaceKpi.totalQ ?? 0 }}<span class="stat-unit">道</span></div><div class="stat-label">本空间题目数</div></div>
         <div class="paper-card stat-card"><div class="stat-num">{{ spaceKpi.gradedQ ?? 0 }}<span class="stat-unit">道</span></div><div class="stat-label">本空间首刷已判</div></div>
         <div class="paper-card stat-card"><div class="stat-num">{{ spaceKpi.okRate ?? 0 }}<span class="stat-unit">%</span></div><div class="stat-label">本空间判对率</div></div>
         <div class="paper-card stat-card"><div class="stat-num">{{ spaceKpi.inPool ?? 0 }}<span class="stat-unit">道</span></div><div class="stat-label">错题池在池</div></div>
-        <div class="paper-card stat-card"><div class="stat-num">{{ spaceKpi.myNotes ?? 0 }}<span class="stat-unit">篇</span></div><div class="stat-label">题内个人笔记</div></div>
+        <div class="paper-card stat-card"><div class="stat-num">{{ spaceKpi.myNotes ?? 0 }}<span class="stat-unit">篇</span></div><div class="stat-label">已写笔记题数</div></div>
         <div class="paper-card stat-card"><div class="stat-num">{{ spaceKpi.studyHours ?? 0 }}<span class="stat-unit">h</span></div><div class="stat-label">累计学习时长</div></div>
       </div>
       <div v-else class="stat-grid">
@@ -230,7 +239,7 @@ const statCards = [
             <h3 class="sec-title" style="margin:0">每日一句</h3>
             <NSpace :size="4">
               <NButton size="tiny" secondary @click="nextDaily">换一句</NButton>
-              <NButton size="tiny" type="primary" quaternary @click="openDailyTools">AI 工具与提示词</NButton>
+              <NButton size="tiny" type="primary" quaternary @click="openDailyTools">AI 工具与句子库</NButton>
             </NSpace>
           </div>
           <div v-if="today" class="daily-box">
@@ -253,7 +262,7 @@ const statCards = [
     <NModal v-model:show="showDailyModal" preset="card" title="每日一句 · AI 生成、拆条与提示词配置" style="width:min(860px,95vw)" :bordered="false">
       <div style="display:flex; gap:12px; align-items:center; margin-bottom:12px; flex-wrap:wrap">
         <span class="muted-sm">目标分类：</span>
-        <NSelect v-model:value="genCatId" style="width:200px" size="small" :options="dailyCats.map(c => ({ label: c.name, value: c.id }))" placeholder="选择台词分类" />
+        <NSelect v-model:value="genCatId" style="width:200px" size="small" :options="dailyCats.map(c => ({ label: c.label || c.name, value: c.id }))" placeholder="选择台词分类" />
         <span class="muted-sm">当前自定义提示词摘要：{{ dailyPrompt ? (dailyPrompt.slice(0, 30) + '…') : '未设置（用下方主题与提示词页配置）' }}</span>
       </div>
       <NTabs type="line">
@@ -294,9 +303,13 @@ const statCards = [
           <div class="muted-sm" style="margin-bottom:8px">此处配置的是你的<strong>个人专属生成提示词</strong>（持久化保存在后端当前账号下，点击「AI 生成」时自动附加到生成要求中）：</div>
           <NInput v-model:value="dailyPrompt" type="textarea" :autosize="{ minRows: 4, maxRows: 8 }" placeholder="例如：优先选取中国古代文学家（苏轼、辛弃疾、李白）的豁达名句；出处必须精确到篇名；背景解读控制在 60 字以内。" />
           <div style="display:flex; justify-content:space-between; margin-top:12px">
-            <NButton size="small" quaternary @click="router.push('/ai/studio')">去 AI 工坊管理系统级提示词槽 →</NButton>
+            <NButton v-if="(auth.user?.permissions || []).includes('system:admin')" size="small" quaternary @click="router.push('/ai/prompts')">去提示词治理管理系统级提示词 →</NButton>
             <NButton type="primary" size="small" :loading="savingPrompt" @click="savePromptPref">保存个人提示词</NButton>
           </div>
+        </NTabPane>
+
+        <NTabPane v-if="canWriteContent" name="lib" tab="句子库与分类管理">
+          <DailyLibraryPanel @changed="onDailyLibChanged" />
         </NTabPane>
       </NTabs>
     </NModal>

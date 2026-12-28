@@ -17,7 +17,7 @@ public class ViewDef {
     private String renderer;
     private String kind;
     private Long subsystemId;
-    private Long paperId;
+    private Long groupId;
     @TableField(typeHandler = JacksonTypeHandler.class)
     private Object configJson;
     private Boolean enabled;

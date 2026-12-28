@@ -53,6 +53,8 @@ function onDrop(e: DragEvent) {
   uploadFiles(Array.from(e.dataTransfer?.files || []))
 }
 
+defineExpose({ uploadFiles })
+
 function removeAt(i: number) {
   const next = props.modelValue.filter((_, idx) => idx !== i)
   emit('update:modelValue', next)

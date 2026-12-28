@@ -21,6 +21,11 @@ public class Subsystem {
     private String visibility;
     private String uid;
     private String status;
+    /** 是否允许物理删除：1/true=可删（默认），0/false=受保护只可隐藏或停用 */
+    private Boolean deletable;
+    /** 当前登录用户是否在个人空间轨中隐藏了该空间（不落列，查询时按 uid 填充） */
+    @TableField(exist = false)
+    private Boolean hiddenByMe;
     /** 逻辑启用开关：不落独立列，统一映射到 status（ACTIVE=启用，DISABLED=停用，ARCHIVED=归档视为不启用） */
     @TableField(exist = false)
     private Boolean enabled;
