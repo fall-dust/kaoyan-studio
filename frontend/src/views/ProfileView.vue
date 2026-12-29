@@ -336,6 +336,7 @@ const quickLinks = computed(() => {
   items.push(
     { title: '我的收藏', desc: '全局收藏夹与加星题目管理', icon: 'Bookmark', to: '/favorites' },
     { title: '我的笔记', desc: '跨科目题目笔记阅读与整理', icon: 'NotebookPen', to: '/notes' },
+    { title: '我的 AI 提示词', desc: '个人风格偏好与私有提示词副本定制', icon: 'Wand2', to: '/my/prompts' },
     { title: '学习中心', desc: '本空间学习进度、错题复现与近期足迹', icon: 'LayoutDashboard', to: myCenterRoute.value },
   )
   return items

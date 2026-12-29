@@ -186,6 +186,21 @@ export const aiApi = {
   sendMessage: (id: number, content: string) => apiPost<any>(`/api/ai/chat/sessions/${id}/messages`, { content }),
 }
 
+// 我的 AI 提示词（个人级，所有登录用户可访问，按当前 uid 隔离）
+export const promptPersonalApi = {
+  overview: () => apiGet<any>('/api/prompts/personal/overview'),
+  detail: (slotKey: string) => apiGet<any>(`/api/prompts/personal/slot/${encodeURIComponent(slotKey)}`),
+  savePreference: (slotKey: string, data: { extraInstruction: string }) => apiPut<any>(`/api/prompts/personal/slot/${encodeURIComponent(slotKey)}/preference`, data),
+  setOverrideEnabled: (slotKey: string, data: { enabled: boolean }) => apiPut<any>(`/api/prompts/personal/slot/${encodeURIComponent(slotKey)}/override-enabled`, data),
+  saveVersion: (slotKey: string, data: { content: string; userTemplate?: string; note?: string; activate?: boolean }) =>
+    apiPost<any>(`/api/prompts/personal/slot/${encodeURIComponent(slotKey)}/versions`, data),
+  version: (versionId: number) => apiGet<any>(`/api/prompts/personal/versions/${versionId}`),
+  activateVersion: (versionId: number) => apiPost<any>(`/api/prompts/personal/versions/${versionId}/activate`, {}),
+  deleteVersion: (versionId: number) => apiDelete<any>(`/api/prompts/personal/versions/${versionId}`),
+  resetAll: (slotKey: string) => apiDelete<any>(`/api/prompts/personal/slot/${encodeURIComponent(slotKey)}`),
+  testRun: (data: any) => apiPost<any>('/api/prompts/personal/test-run', data),
+}
+
 // 子系统与菜单
 export const sysApi = {
   subsystems: (all = false) => apiGet<Subsystem[]>(all ? '/api/subsystems/all' : '/api/subsystems'),

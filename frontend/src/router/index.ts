@@ -23,6 +23,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'judge-log', name: 'judge-log', component: () => import('@/views/JudgeLogView.vue'), meta: { title: '判分记录' } },
       { path: 'kpmap', name: 'kpmap', component: () => import('@/views/KpIndexView.vue'), meta: { title: '考点索引' } },
       { path: 'my', name: 'my', component: () => import('@/views/MyCenterView.vue'), meta: { title: '学习中心' } },
+      { path: 'my/prompts', name: 'my-prompts', component: () => import('@/views/MyPromptsView.vue'), meta: { title: '我的 AI 提示词' } },
       { path: 'favorites', name: 'favorites', component: () => import('@/views/FavoritesView.vue'), meta: { title: '收藏' } },
       { path: 'notes', name: 'notes', component: () => import('@/views/NotesView.vue'), meta: { title: '笔记' } },
       { path: 'profile', name: 'profile', component: () => import('@/views/ProfileView.vue'), meta: { title: '个人中心' } },

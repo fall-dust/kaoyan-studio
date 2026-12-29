@@ -19,13 +19,11 @@ import java.util.Map;
 @PreAuthorize("hasAuthority('system:admin')")
 public class PromptAdminController {
     private final PromptService promptService;
-    private final AiService aiService;
-    private final AiEngine aiEngine;
+    private final PromptSandboxRunner sandboxRunner;
 
-    public PromptAdminController(PromptService promptService, AiService aiService, AiEngine aiEngine) {
+    public PromptAdminController(PromptService promptService, PromptSandboxRunner sandboxRunner) {
         this.promptService = promptService;
-        this.aiService = aiService;
-        this.aiEngine = aiEngine;
+        this.sandboxRunner = sandboxRunner;
     }
 
     @GetMapping
@@ -124,66 +122,23 @@ public class PromptAdminController {
         String systemTemplate;
         String userTemplate;
         List<Map<String, Object>> variables;
-        String displayKey = "sandbox";
+        String realSlotKey = body.get("slotKey") == null ? "sandbox" : String.valueOf(body.get("slotKey")).replaceAll("（.*$", "").trim();
 
         if (useDraft) {
             systemTemplate = body.get("content") == null ? "" : String.valueOf(body.get("content"));
             userTemplate = body.get("userTemplate") == null ? "" : String.valueOf(body.get("userTemplate"));
-            variables = toVarList(body.get("variables"));
-            if (body.get("slotKey") != null) displayKey = String.valueOf(body.get("slotKey")) + "（草稿）";
+            variables = PromptSandboxRunner.toVarList(body.get("variables"));
         } else if (body.get("id") != null) {
             Map<String, Object> detail = promptService.getDetail(((Number) body.get("id")).longValue());
             systemTemplate = String.valueOf(detail.get("content"));
             userTemplate = String.valueOf(detail.get("userTemplate"));
-            variables = toVarList(detail.get("variables"));
-            displayKey = String.valueOf(detail.get("slotKey")) + "（生效版 v" + detail.get("currentVersionNo") + "）";
+            variables = PromptSandboxRunner.toVarList(detail.get("variables"));
+            realSlotKey = String.valueOf(detail.get("slotKey"));
         } else {
             throw new BizException("请指定要试运行的提示词对象或草稿内容");
         }
-
-        Map<String, Object> vars = new LinkedHashMap<>();
-        if (body.get("vars") instanceof Map<?, ?> vm) {
-            for (Map.Entry<?, ?> e : vm.entrySet()) if (e.getKey() != null) vars.put(String.valueOf(e.getKey()), e.getValue());
-        }
-        boolean jsonMode = Boolean.TRUE.equals(body.get("jsonMode"));
-        List<String> imageUrls = new ArrayList<>();
-        if (body.get("imageUrls") instanceof List<?> il) {
-            for (Object o : il) if (o != null && !String.valueOf(o).isBlank()) imageUrls.add(String.valueOf(o));
-        }
-
-        AiEngine.ProviderConfig cfg = aiService.activeProvider();
-        if (cfg == null) {
-            throw new BizException("尚未配置你自己的可用 AI 模型密钥，请先前往「AI 工坊」添加并激活你自己的 API Key 后再试运行");
-        }
-        PromptService.RenderedPrompt rp = promptService.renderDraftContent(displayKey, systemTemplate, userTemplate, variables, vars);
-        long t0 = System.currentTimeMillis();
-        AiEngine.RichChatResult res = aiEngine.callRich(cfg, rp.system(), rp.user(), imageUrls, jsonMode);
-        long elapsed = System.currentTimeMillis() - t0;
-
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("renderedSystem", rp.system());
-        out.put("renderedUser", rp.user());
-        out.put("output", res.content() == null ? "" : res.content());
-        out.put("reasoning", res.reasoning() == null ? "" : res.reasoning());
-        out.put("finishReason", res.finishReason());
-        out.put("visionUsed", res.visionUsed());
-        out.put("model", res.model() != null && !res.model().isBlank() ? res.model() : cfg.model());
-        out.put("providerName", cfg.name());
-        out.put("elapsedMs", elapsed);
-        return ApiResult.ok(out);
-    }
-
-    private static List<Map<String, Object>> toVarList(Object o) {
-        List<Map<String, Object>> out = new ArrayList<>();
-        if (o instanceof List<?> l) {
-            for (Object item : l) {
-                if (item instanceof Map<?, ?> m) {
-                    Map<String, Object> mm = new LinkedHashMap<>();
-                    for (Map.Entry<?, ?> e : m.entrySet()) if (e.getKey() != null) mm.put(String.valueOf(e.getKey()), e.getValue());
-                    out.add(mm);
-                }
-            }
-        }
-        return out;
+        Map<String, Object> vars = PromptSandboxRunner.toVarMap(body.get("vars"));
+        PromptService.RenderedPrompt rp = promptService.renderDraftContent(realSlotKey, systemTemplate, userTemplate, variables, vars);
+        return ApiResult.ok(sandboxRunner.run(rp, body));
     }
 }

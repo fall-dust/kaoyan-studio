@@ -611,6 +611,7 @@ const settingsMenuOptions = computed(() => [
   { type: 'divider', key: 'd0' },
   { label: '主题中心（切换书斋主题）', key: 'go:/theme', icon: renderNavIcon('Palette') },
   { label: 'AI 工坊', key: 'go:/ai/studio', icon: renderNavIcon('KeyRound') },
+  { label: '我的 AI 提示词', key: 'go:/my/prompts', icon: renderNavIcon('Wand2') },
   { label: 'AI 工作台', key: 'go:/ai/chat', icon: renderNavIcon('Sparkles') },
   { type: 'divider', key: 'd1' },
   { label: '空间显示与隐藏…', key: 'space-vis', icon: renderNavIcon('Layers') },

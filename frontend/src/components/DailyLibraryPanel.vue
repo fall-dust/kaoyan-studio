@@ -769,21 +769,30 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
 
           <div style="display:flex; justify-content:space-between; align-items:center; margin: 18px 0 10px">
             <div>
-              <strong>本功能生效中的 AI 提示词（只读）</strong>
-              <div class="muted-sm">以下 4 个对象均来自「提示词治理」当前生效版本，System 正文、User 模板与变量拼装规范统一由后端元数据实时供给</div>
+              <strong>本功能提示词（当前对我实际生效的模板）</strong>
+              <div class="muted-sm">展示全局模板叠加你个人偏好或私有副本后的实际来源；全局模板由管理员维护，个人定制只影响你自己的每日一句。</div>
             </div>
             <NButton v-if="(auth.user?.permissions || []).includes('system:admin')" size="small" type="primary" quaternary @click="visible = false; router.push({ path: '/ai/prompts', query: { slot: prompts[0]?.slotKey || 'daily_generate' } })">去提示词治理 →</NButton>
+            <NButton v-else size="small" type="primary" secondary @click="visible = false; router.push({ path: '/my/prompts', query: { slot: prompts[0]?.slotKey || 'daily_generate' } })">定制我的提示词 →</NButton>
           </div>
           <NCard v-for="p in prompts" :key="p.slotKey" size="small" :title="p.title + '（' + p.slotKey + '）'" style="margin-bottom: 10px">
-            <template v-if="(auth.user?.permissions || []).includes('system:admin')" #header-extra>
-              <NButton size="tiny" text type="primary" @click="visible = false; router.push({ path: '/ai/prompts', query: { slot: p.slotKey } })">编辑此提示词 →</NButton>
+            <template #header-extra>
+              <div style="display:flex; gap:10px">
+                <NButton v-if="(auth.user?.permissions || []).includes('system:admin')" size="tiny" text type="primary" @click="visible = false; router.push({ path: '/ai/prompts', query: { slot: p.slotKey } })">编辑全局模板 →</NButton>
+                <NButton size="tiny" text type="primary" @click="visible = false; router.push({ path: '/my/prompts', query: { slot: p.slotKey } })">我的个人定制 →</NButton>
+              </div>
             </template>
-            <div class="muted-sm" style="margin-bottom: 4px">System 提示词（当前生效正文）</div>
+            <div class="muted-sm" style="margin-bottom: 4px">System 提示词（来源：{{ p.sourceLabel || '全局当前生效版' }}）</div>
             <pre class="dl-prompt-pre">{{ p.content }}</pre>
             <template v-if="p.userTemplate">
               <div class="muted-sm" style="margin: 8px 0 4px">User 消息模板</div>
               <pre class="dl-prompt-pre">{{ p.userTemplate }}</pre>
             </template>
+            <template v-if="p.extraInstruction">
+              <div class="muted-sm" style="margin: 8px 0 4px">我的个人偏好追加</div>
+              <pre class="dl-prompt-pre">{{ p.extraInstruction }}</pre>
+            </template>
+            <div v-if="p.protocolFragmentTitle" class="muted-sm" style="margin-top: 8px">协议保护：运行时自动附带「{{ p.protocolFragmentTitle }}」，个人风格设置不会破坏判分/解析格式。</div>
             <div class="muted-sm" style="margin-top: 8px"><b>拼装说明：</b>{{ p.assemblyDesc || '按模板变量渲染' }}<template v-if="p.userSpec">；{{ p.userSpec }}</template></div>
           </NCard>
         </NTabPane>

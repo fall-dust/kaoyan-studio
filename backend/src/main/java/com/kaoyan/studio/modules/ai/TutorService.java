@@ -824,13 +824,16 @@ public class TutorService {
         List<String> imageUrls = extractImageUrls(q);
         String stemContext = buildQuestionContext(q, run, imageUrls, false);
         String contextHead = buildQuestionContext(q, run, imageUrls, true);
+        boolean tutorSystemScope = "SYSTEM".equals(String.valueOf(run.get("scope")));
+        String tutorLearnerUid = tutorSystemScope ? null : String.valueOf(run.get("uid"));
 
         switch (stepKey) {
             case "facts" -> {
                 Map<String, Object> vars = new LinkedHashMap<>();
+                vars.put("subjectCode", q.getSubjectCode());
                 vars.put("questionContext", stemContext);
                 vars.put("stem", nvl(q.getStemMd()));
-                PromptService.RenderedPrompt rp = promptService.render("tutor_facts", vars);
+                PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_facts", vars, tutorLearnerUid, !tutorSystemScope);
                 String sys = rp.system();
                 String p = rp.user();
                 saveInputPrompt(runId, stepKey, sys, p);
@@ -850,6 +853,7 @@ public class TutorService {
                         ? "（全站公共精讲：面向全体考生做通用讲解，不引用任何个人首刷得分、作答或私人评语）"
                         : personalAnswerContext(q.getId(), String.valueOf(run.get("uid")));
                 Map<String, Object> vars = new LinkedHashMap<>();
+                vars.put("subjectCode", q.getSubjectCode());
                 vars.put("questionContext", contextHead);
                 vars.put("stem", nvl(q.getStemMd()));
                 vars.put("officialAnswer", nvl(q.getAnswerMd()));
@@ -857,7 +861,7 @@ public class TutorService {
                 vars.put("personalCtx", personalCtx);
                 vars.put("feedback", feedback.isBlank() ? "无" : feedback);
                 vars.put("imageUrlsJson", writeJson(imageUrls));
-                PromptService.RenderedPrompt rp = promptService.render("tutor_plan", vars);
+                PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_plan", vars, tutorLearnerUid, !tutorSystemScope);
                 String sys = rp.system();
                 String p = rp.user();
                 saveInputPrompt(runId, stepKey, sys, p);
@@ -930,13 +934,14 @@ public class TutorService {
                 String factsJson = run.get("facts_json") != null ? String.valueOf(run.get("facts_json")) : "{}";
                 String derivedJsonStr = writeJson(readRunJsonMap(runId, "derived_json"));
                 Map<String, Object> vars = new LinkedHashMap<>();
+                vars.put("subjectCode", q.getSubjectCode());
                 vars.put("stem", nvl(q.getStemMd()));
                 vars.put("officialAnswer", nvl(q.getAnswerMd()));
                 vars.put("derivedJson", derivedJsonStr);
                 vars.put("factsJson", factsJson);
                 vars.put("feedback", feedback.isBlank() ? "无" : feedback);
                 vars.put("blocksBrief", brief.toString());
-                PromptService.RenderedPrompt rp = promptService.render("tutor_review", vars);
+                PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_review", vars, tutorLearnerUid, !tutorSystemScope);
                 String sys = rp.system();
                 String p = rp.user();
                 saveInputPrompt(runId, stepKey, sys, p);
@@ -987,6 +992,7 @@ public class TutorService {
                     String diagramSpec = spec != null ? String.valueOf(spec.getOrDefault("diagramSpec", "")) : "";
                     String diagramReason = spec != null ? String.valueOf(spec.getOrDefault("diagramReason", "")) : "";
                     Map<String, Object> vars = new LinkedHashMap<>();
+                vars.put("subjectCode", q.getSubjectCode());
                     vars.put("questionContext", contextHead);
                     vars.put("stem", nvl(q.getStemMd()));
                     vars.put("officialAnswer", nvl(q.getAnswerMd()));
@@ -1006,7 +1012,7 @@ public class TutorService {
                     vars.put("needDiagram", String.valueOf(needDia));
                     vars.put("diagramReason", diagramReason);
                     vars.put("diagramSpec", diagramSpec.isBlank() ? "本块核心几何/结构关系及事实锚点中的关键数值" : diagramSpec);
-                    PromptService.RenderedPrompt rp = promptService.render("tutor_write", vars);
+                    PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_write", vars, tutorLearnerUid, !tutorSystemScope);
                     String sys = rp.system();
                     String p = rp.user();
                     saveInputPrompt(runId, stepKey, sys, p);
@@ -1033,6 +1039,7 @@ public class TutorService {
                     String body = String.valueOf(target.get("body"));
                     String factsJson = run.get("facts_json") != null ? String.valueOf(run.get("facts_json")) : "{}";
                     Map<String, Object> vars = new LinkedHashMap<>();
+                vars.put("subjectCode", q.getSubjectCode());
                     vars.put("questionContext", contextHead);
                     vars.put("stem", nvl(q.getStemMd()));
                     vars.put("factsJson", factsJson);
@@ -1041,7 +1048,7 @@ public class TutorService {
                     vars.put("diagramReason", reason);
                     vars.put("diagramSpec", diagramSpec.isBlank() ? "本块核心几何/结构关系及关键标注" : diagramSpec);
                     vars.put("body", body);
-                    PromptService.RenderedPrompt rp = promptService.render("tutor_fixdia", vars);
+                    PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_fixdia", vars, tutorLearnerUid, !tutorSystemScope);
                     String sys = rp.system();
                     String p = rp.user();
                     saveInputPrompt(runId, stepKey, sys, p);
@@ -1086,6 +1093,7 @@ public class TutorService {
                     String derivedJsonStr = writeJson(readRunJsonMap(runId, "derived_json"));
                     String oldBodyPlain = oldBody.replaceAll("\\[\\[TUTOR_DIAG_\\d+\\]\\]", "").replaceAll("\n{3,}", "\n\n").trim();
                     Map<String, Object> vars = new LinkedHashMap<>();
+                vars.put("subjectCode", q.getSubjectCode());
                     vars.put("stem", nvl(q.getStemMd()));
                     vars.put("officialAnswer", nvl(q.getAnswerMd()));
                     vars.put("derivedJson", derivedJsonStr);
@@ -1097,7 +1105,7 @@ public class TutorService {
                     vars.put("instruction", instruction);
                     vars.put("oldDiagramCount", String.valueOf(oldDiagrams.size()));
                     vars.put("oldBody", oldBodyPlain);
-                    PromptService.RenderedPrompt rp = promptService.render("tutor_fix", vars);
+                    PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_fix", vars, tutorLearnerUid, !tutorSystemScope);
                     String sys = rp.system();
                     String p = rp.user();
                     saveInputPrompt(runId, stepKey, sys, p);

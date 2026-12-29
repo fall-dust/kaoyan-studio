@@ -3,9 +3,10 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   NButton, NSpace, NTag, NModal, NInput, NSpin, NResult, NRadioGroup, NRadioButton,
-  NSelect, NSwitch, NCheckbox, NForm, NFormItem, NCard, NDrawer, NDrawerContent, NAlert, NInputNumber, useMessage,
+  NSelect, NSwitch, NCheckbox, NForm, NFormItem, NCard, NAlert, NInputNumber, useMessage,
 } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
+import PromptSandboxDrawer from '@/components/PromptSandboxDrawer.vue'
 import { aiApi } from '@/api'
 import { useDanger } from '@/composables/useDanger'
 import { useAuthStore } from '@/stores/auth'
@@ -77,15 +78,8 @@ const dupModalShow = ref(false)
 const dupSaving = ref(false)
 const dupForm = ref({ slotKey: '', title: '' })
 
-// 沙盒试运行抽屉
+// 沙盒试运行弹窗（复用共享 PromptSandboxDrawer 组件）
 const sandboxShow = ref(false)
-const sandboxUseDraft = ref(false)
-const sandboxJsonMode = ref(false)
-const sandboxVars = ref<Record<string, string>>({})
-const sandboxImageUrls = ref('')
-const sandboxRunning = ref(false)
-const sandboxResult = ref<any>(null)
-const sandboxTab = ref<'output' | 'system' | 'user' | 'reasoning'>('output')
 
 const current = computed(() => prompts.value.find(p => p.slotKey === selectedSlot.value) || null)
 
@@ -542,6 +536,8 @@ function openMeta() {
     consumersText: (current.value.consumers || []).join('\n'),
     userSpec: current.value.userSpec || '',
     assemblyDesc: current.value.assemblyDesc || '',
+    allowPersonal: !!current.value.allowPersonal,
+    protocolFragmentKey: current.value.protocolFragmentKey || null,
   }
   metaModalShow.value = true
 }
@@ -559,6 +555,10 @@ async function submitMeta() {
       body.consumers = String(f.consumersText || '').split('\n').map((s: string) => s.trim()).filter(Boolean)
       body.userSpec = f.userSpec
       body.assemblyDesc = f.assemblyDesc
+    }
+    if (current.value?.objectType === 'RUNTIME') {
+      body.allowPersonal = !!f.allowPersonal
+      body.protocolFragmentKey = f.protocolFragmentKey || null
     }
     await aiApi.updatePromptMeta(current.value!.id, body)
     metaModalShow.value = false
@@ -629,70 +629,15 @@ function confirmDelete() {
   )
 }
 
-/* ---------------- 沙盒试运行 ---------------- */
-function fillSampleVars(varDefs: VarRow[]) {
-  const next: Record<string, string> = {}
-  for (const v of varDefs) {
-    next[v.name] = sandboxVars.value[v.name] !== undefined && sandboxVars.value[v.name] !== '' ? sandboxVars.value[v.name] : (v.sample || '')
-  }
-  sandboxVars.value = next
-}
-
-const activeSandboxVars = computed<VarRow[]>(() => {
-  if (sandboxUseDraft.value) return draftVars.value
-  return (current.value?.variables || []).map((v: any) => ({ name: v.name, label: v.label, required: v.required !== false, sample: v.sample || '' }))
-})
-
+/* ---------------- 沙盒试运行（共享组件 PromptSandboxDrawer） ---------------- */
 function openSandbox() {
   if (!current.value) return
-  if (mode.value !== 'edit') {
-    initDraftFrom(current.value)
-  }
-  sandboxUseDraft.value = mode.value === 'edit'
-  sandboxResult.value = null
-  sandboxTab.value = 'output'
-  fillSampleVars(activeSandboxVars.value)
   sandboxShow.value = true
 }
 
-function fillAllSamples() {
-  const next: Record<string, string> = {}
-  for (const v of activeSandboxVars.value) next[v.name] = v.sample || ''
-  sandboxVars.value = next
-  message.success('已按变量契约填入示例值')
-}
-
-async function runSandbox() {
-  if (!current.value || sandboxRunning.value) return
-  sandboxRunning.value = true
-  sandboxResult.value = null
-  try {
-    const vars: Record<string, any> = {}
-    for (const [k, v] of Object.entries(sandboxVars.value)) {
-      if (k) vars[k] = v
-    }
-    const payload: any = {
-      vars,
-      jsonMode: sandboxJsonMode.value,
-      imageUrls: sandboxImageUrls.value.split(/[\n,]/).map(s => s.trim()).filter(Boolean),
-    }
-    if (sandboxUseDraft.value) {
-      payload.useDraft = true
-      payload.slotKey = current.value.slotKey
-      payload.content = draftContent.value
-      payload.userTemplate = current.value.objectType === 'FRAGMENT' ? '' : draftUserTemplate.value
-      payload.variables = draftVars.value.filter(v => v.name.trim()).map(v => ({ name: v.name.trim(), required: v.required }))
-    } else {
-      payload.id = current.value.id
-    }
-    const res: any = await aiApi.testRunPrompt(payload)
-    sandboxResult.value = res
-    sandboxTab.value = 'output'
-    message.success(`试运行完成，耗时 ${res.elapsedMs} ms`)
-  } catch { /* 拦截器提示 */ } finally {
-    sandboxRunning.value = false
-  }
-}
+const protocolOptions = computed(() =>
+  prompts.value.filter((p: any) => p.objectType === 'FRAGMENT').map((p: any) => ({ label: `${p.title}（${p.slotKey}）`, value: p.slotKey }))
+)
 
 async function copyText(text: string, label = '内容') {
   if (!text) return
@@ -787,6 +732,7 @@ onMounted(() => { if (canManage.value) loadPrompts() })
                       <em v-else-if="p.objectType === 'FRAGMENT'" class="pg-badge">片段</em>
                       <em v-else-if="p.objectType === 'CUSTOM'" class="pg-badge">自定义</em>
                       <em v-if="p.modifiedFromDefault" class="pg-badge brand">已改</em>
+                      <em v-if="p.allowPersonal" class="pg-badge">个人</em>
                     </span>
                   </div>
                 </div>
@@ -805,6 +751,8 @@ onMounted(() => { if (canManage.value) loadPrompts() })
                   <NTag size="small" :bordered="false">{{ objectTypeLabel(current) }}</NTag>
                   <NTag v-if="current.enabled" size="small" type="success" :bordered="false">生效中 v{{ current.currentVersionNo }}</NTag>
                   <NTag v-else size="small" type="warning" :bordered="false">已停用</NTag>
+                  <NTag v-if="current.allowPersonal" size="small" type="primary" :bordered="false">开放个人定制</NTag>
+                  <NTag v-if="current.protocolFragmentKey" size="small" type="warning" :bordered="false">协议：{{ current.protocolFragmentTitle || current.protocolFragmentKey }}</NTag>
                   <NTag v-if="current.isBuiltin" size="small" :type="current.modifiedFromDefault ? 'info' : 'default'" :bordered="false">
                     {{ current.modifiedFromDefault ? '已偏离内置默认' : '同内置默认' }}
                   </NTag>
@@ -1102,6 +1050,17 @@ onMounted(() => { if (canManage.value) loadPrompts() })
             <NFormItem label="AI 调用拼装说明"><NInput v-model:value="metaForm.assemblyDesc" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" /></NFormItem>
             <NFormItem label="变量传入说明"><NInput v-model:value="metaForm.userSpec" type="textarea" :autosize="{ minRows: 1, maxRows: 3 }" /></NFormItem>
           </template>
+          <template v-if="current?.objectType === 'RUNTIME'">
+            <NFormItem label="开放个人定制（普通用户可在个人中心定制此场景）">
+              <div style="display:flex; align-items:center; gap:10px">
+                <NSwitch v-model:value="metaForm.allowPersonal" />
+                <span class="pg-muted">{{ metaForm.allowPersonal ? '已开放：普通用户可追加偏好或保存私有副本' : '关闭中：仅全局模板生效，普通用户不可改' }}</span>
+              </div>
+            </NFormItem>
+            <NFormItem label="绑定系统输出协议片段（运行时强制兜底保护）">
+              <NSelect v-model:value="metaForm.protocolFragmentKey" clearable filterable placeholder="不绑定协议片段（如纯文本短评、对话底座）" :options="protocolOptions" />
+            </NFormItem>
+          </template>
         </NForm>
         <template #footer>
           <div style="display:flex; justify-content:flex-end; gap:8px">
@@ -1155,68 +1114,22 @@ onMounted(() => { if (canManage.value) loadPrompts() })
         </template>
       </NModal>
 
-      <!-- 沙盒试运行抽屉 -->
-      <NDrawer v-model:show="sandboxShow" :width="'min(960px, 96vw)'" placement="right" :native-scrollbar="false">
-        <NDrawerContent :title="`沙盒试运行 · ${current?.title || ''}`" closable body-content-style="padding: 16px 20px;">
-          <div class="sb-box">
-            <div class="sb-toolbar">
-              <NRadioGroup v-model:value="sandboxUseDraft" size="small" type="button" @update:value="fillSampleVars(activeSandboxVars)">
-                <NRadioButton :value="false">当前生效版 v{{ current?.currentVersionNo }}</NRadioButton>
-                <NRadioButton :value="true">使用草稿模板</NRadioButton>
-              </NRadioGroup>
-              <NSpace size="small" align="center">
-                <NCheckbox v-model:checked="sandboxJsonMode">JSON 输出模式</NCheckbox>
-                <NButton size="tiny" secondary @click="fillAllSamples">一键填示例值</NButton>
-                <NButton size="tiny" type="primary" :loading="sandboxRunning" @click="runSandbox">运行模型测试</NButton>
-              </NSpace>
-            </div>
-            <div class="pg-muted" style="margin-bottom:10px">试运行使用你在「AI 工坊」自己的私有激活密钥；左侧修改的是纯数据变量值，点击运行后先由后端统一渲染双模板与共享片段，再把真实结果展示在下方。</div>
-
-            <div v-if="sandboxUseDraft" class="sb-draft-edit">
-              <NForm label-placement="top" size="small">
-                <div class="pg-grid-2">
-                  <NFormItem label="草稿 System 模板（此处临时调整仅用于本次试运行，不落库）">
-                    <NInput v-model:value="draftContent" type="textarea" :autosize="{ minRows: 4, maxRows: 10 }" class="pg-editor" />
-                  </NFormItem>
-                  <NFormItem v-if="current?.objectType !== 'FRAGMENT'" label="草稿 User 模板（临时调整，不落库）">
-                    <NInput v-model:value="draftUserTemplate" type="textarea" :autosize="{ minRows: 4, maxRows: 10 }" class="pg-editor" />
-                  </NFormItem>
-                </div>
-              </NForm>
-            </div>
-
-            <div class="pg-sub-text" style="font-weight:600; margin: 10px 0 8px">传入变量值（{{ activeSandboxVars.length }} 项）</div>
-            <div class="sb-vars-grid">
-              <NFormItem v-for="v in activeSandboxVars" :key="v.name" size="small" label-placement="left" :label="`${v.name} ${v.required ? '*' : ''}`" label-style="width: 140px; flex-shrink:0">
-                <NInput v-model:value="sandboxVars[v.name]" type="textarea" :autosize="{ minRows: 1, maxRows: 4 }" :placeholder="v.label || '填入变量值'" />
-              </NFormItem>
-              <div v-if="!activeSandboxVars.length" class="pg-muted">本对象无占位变量，可直接运行。</div>
-            </div>
-            <NFormItem size="small" label-placement="left" label="可选图片 URL（逗号分隔）" label-style="width: 140px">
-              <NInput v-model:value="sandboxImageUrls" size="tiny" placeholder="可选：需要视觉识别时填图片 URL，多个用逗号分隔" />
-            </NFormItem>
-
-            <template v-if="sandboxResult">
-              <div class="pg-meta-grid" style="margin-top: 14px">
-                <div class="pg-meta-k">调用结果</div>
-                <div class="pg-meta-v">
-                  模型 <code>{{ sandboxResult.model }}</code>（{{ sandboxResult.providerName }}） · 耗时 {{ sandboxResult.elapsedMs }} ms · finishReason={{ sandboxResult.finishReason }}
-                </div>
-              </div>
-              <div class="pg-mode-bar" style="margin-top: 10px">
-                <NRadioGroup v-model:value="sandboxTab" size="small" type="button">
-                  <NRadioButton value="output">模型逐字产出</NRadioButton>
-                  <NRadioButton value="system">实际发送 System 原文</NRadioButton>
-                  <NRadioButton value="user">实际发送 User 原文</NRadioButton>
-                  <NRadioButton value="reasoning">思考过程 reasoning</NRadioButton>
-                </NRadioGroup>
-                <NButton size="tiny" secondary @click="copyText(sandboxTab === 'output' ? sandboxResult.output : sandboxTab === 'system' ? sandboxResult.renderedSystem : sandboxTab === 'user' ? sandboxResult.renderedUser : sandboxResult.reasoning, '文本')">复制当前展示</NButton>
-              </div>
-              <pre class="pg-pre sb-result-pre">{{ sandboxTab === 'output' ? sandboxResult.output : sandboxTab === 'system' ? sandboxResult.renderedSystem : sandboxTab === 'user' ? sandboxResult.renderedUser : (sandboxResult.reasoning || '（模型未返回思考过程）') }}</pre>
-            </template>
-          </div>
-        </NDrawerContent>
-      </NDrawer>
+      <!-- 沙盒试运行（共享组件，与管理端/个人端同一套） -->
+      <PromptSandboxDrawer
+        v-if="current"
+        v-model:show="sandboxShow"
+        :title="current.title"
+        :slot-key="current.slotKey"
+        :object-type="current.objectType"
+        :variables="current.variables || []"
+        :base-content="mode === 'edit' ? draftContent : (current.content || '')"
+        :base-user-template="mode === 'edit' ? draftUserTemplate : (current.userTemplate || '')"
+        :base-variables="mode === 'edit' ? draftVars : (current.variables || [])"
+        :initial-use-draft="mode === 'edit'"
+        :effective-label="`当前生效版 v${current.currentVersionNo}`"
+        draft-label="使用草稿模板"
+        :run-request="aiApi.testRunPrompt"
+      />
     </template>
   </div>
 </template>

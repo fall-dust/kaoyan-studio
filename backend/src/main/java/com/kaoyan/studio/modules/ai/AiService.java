@@ -327,6 +327,7 @@ public class AiService {
         vars.put("analysis", q.getAnalysisMd() == null ? "" : q.getAnalysisMd());
         vars.put("answerText", userAnswer == null || userAnswer.isBlank() ? "（见考生上传的作答图片）" : userAnswer);
         vars.put("imageNote", imageNote);
+        vars.put("subjectCode", q.getSubjectCode());
         PromptService.RenderedPrompt rp = promptService.render(slot, vars);
         String sys = rp.system();
         String prompt = rp.user();
@@ -357,6 +358,7 @@ public class AiService {
         vars.put("stem", q.getStemMd());
         vars.put("answer", q.getAnswerMd());
         vars.put("answerText", textAnswer == null ? "" : textAnswer);
+        vars.put("subjectCode", q.getSubjectCode());
         PromptService.RenderedPrompt rp = promptService.render("drill_vision", vars);
         String out = engine.callVision(rp.system(), rp.user(), images, 8192);
         try {
