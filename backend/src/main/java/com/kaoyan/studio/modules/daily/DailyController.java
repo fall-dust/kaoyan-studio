@@ -195,6 +195,18 @@ public class DailyController {
         return ApiResult.ok(dailyService.submitPublicFeedback(id, body));
     }
 
+    @DeleteMapping("/lines/{id}/feedback")
+    @PreAuthorize("hasAuthority('study:self')")
+    public ApiResult<Map<String, Object>> withdrawMyFeedback(@PathVariable Long id) {
+        return ApiResult.ok(dailyService.withdrawMyFeedback(id));
+    }
+
+    @PostMapping("/lines/{id}/feedback/resolve")
+    @PreAuthorize("hasAuthority('content:write') or hasAuthority('system:admin')")
+    public ApiResult<Map<String, Object>> resolveFeedback(@PathVariable Long id, @RequestBody(required = false) Map<String, Object> body) {
+        return ApiResult.ok(dailyService.resolvePublicFeedback(id, body == null ? Map.of() : body));
+    }
+
     @PostMapping("/lines/{id}/check-advice")
     @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
     public ApiResult<Map<String, Object>> checkAdvice(@PathVariable Long id) {

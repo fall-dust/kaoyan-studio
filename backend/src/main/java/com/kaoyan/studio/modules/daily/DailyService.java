@@ -651,6 +651,7 @@ public class DailyService {
         if (!codeFilter.isEmpty()) { where.append(" AND l.category_code=? "); args.add(codeFilter); }
         if ("pending".equals(status)) where.append(" AND l.verified=0 ");
         else if ("verified".equals(status)) where.append(" AND l.verified=1 ");
+        else if ("feedback".equals(status)) where.append(" AND EXISTS (SELECT 1 FROM studio_daily_line_feedback f WHERE f.line_id=l.id AND f.status='open') ");
         if (origin != null && !origin.isBlank() && !"all".equals(origin)) { where.append(" AND l.origin=? "); args.add(origin); }
         if (keyword != null && !keyword.isBlank()) {
             where.append(" AND (l.text LIKE ? OR l.character_name LIKE ? OR l.source LIKE ? OR l.note LIKE ? OR l.tags LIKE ? OR l.category_label LIKE ?) ");
@@ -1116,8 +1117,12 @@ public class DailyService {
         return m;
     }
 
+    /** 独立存疑人数达到该阈值时，公共句自动由已核降级为待核（保护抽句池，裁决与恢复仍归管理员）。 */
+    private static final int SUSPECT_AUTO_UNVERIFY_THRESHOLD = 2;
+
+    @Transactional
     public Map<String, Object> submitPublicFeedback(long lineId, Map<String, Object> body) {
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT uid FROM studio_daily_line WHERE id=?", lineId);
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT uid, verified FROM studio_daily_line WHERE id=?", lineId);
         if (rows.isEmpty()) throw new BizException(404, "句子不存在或已被删除");
         if (!str(rows.get(0).get("uid")).isEmpty()) {
             throw new BizException("公开核对意见仅针对全站公共句；你自己的私有句请直接点「AI 核对」或标记已核");
@@ -1127,12 +1132,72 @@ public class DailyService {
             throw new BizException("核对结论只能是「确认无误」或「存疑有误」");
         }
         String note = cut(body != null ? str(body.get("note")).trim() : "", 500);
-        if (verdict.equals("suspect") && note.isEmpty()) {
-            throw new BizException("选择「存疑有误」时请简要填写具体疑点或正确出处，方便管理员核实处理");
+        if (verdict.equals("suspect")) {
+            String alnum = note.replaceAll("[^\\p{L}\\p{N}]", "");
+            boolean onlyDigits = !alnum.isEmpty() && alnum.chars().allMatch(Character::isDigit);
+            if (alnum.length() < 3 || note.length() < 4 || onlyDigits) {
+                throw new BizException("选择「存疑有误」时请写明具体疑点或正确出处（至少 4 个字，不能只是数字或符号），方便管理员核实处理");
+            }
         }
-        jdbc.update("INSERT INTO studio_daily_line_feedback(line_id, uid, verdict, note) VALUES(?,?,?,?) " +
-                        "ON DUPLICATE KEY UPDATE verdict=VALUES(verdict), note=VALUES(note)",
+        // 重新提交视为重新发起核对意见：即使曾被驳回或结案，也重置回待处理状态进入管理员队列
+        jdbc.update("INSERT INTO studio_daily_line_feedback(line_id, uid, verdict, note, status) VALUES(?,?,?,?,'open') " +
+                        "ON DUPLICATE KEY UPDATE verdict=VALUES(verdict), note=VALUES(note), status='open', handled_at=NULL, handle_note=''",
                 lineId, CurrentUser.uid(), verdict, note);
+        if (verdict.equals("suspect")) protectPublicLineOnSuspect(lineId);
+        return getLineDto(lineId);
+    }
+
+    private void protectPublicLineOnSuspect(long lineId) {
+        Integer openSuspects = jdbc.queryForObject(
+                "SELECT COUNT(DISTINCT uid) FROM studio_daily_line_feedback WHERE line_id=? AND verdict='suspect' AND status='open'",
+                Integer.class, lineId);
+        int n = openSuspects == null ? 0 : openSuspects;
+        if (n >= SUSPECT_AUTO_UNVERIFY_THRESHOLD) {
+            jdbc.update("UPDATE studio_daily_line SET verified=0, check_note=? WHERE id=? AND verified=1",
+                    cut("收到 " + n + " 位用户反馈存疑，已自动转为待核，待管理员复核", 255), lineId);
+        }
+    }
+
+    /** 撤回本人对某公共句的核对意见（只删本人行，不影响其他用户反馈与公共句状态）。 */
+    public Map<String, Object> withdrawMyFeedback(long lineId) {
+        jdbc.update("DELETE FROM studio_daily_line_feedback WHERE line_id=? AND uid=?", lineId, CurrentUser.uid());
+        return getLineDto(lineId);
+    }
+
+    /**
+     * 管理员处置某公共句的全部待处理核对意见：
+     * - adopt：采纳疑点，公共句标回待核并汇总疑点写入 check_note，本句待处理意见全部结案（resolved）；
+     * - reject：驳回误报，本句待处理意见标为已驳回（rejected），不改公共句 verified（也不自动升回已核）；
+     * - close：管理员已通过编辑/复核处理完毕，仅将待处理意见结案，保持当前 verified 不变。
+     */
+    @Transactional
+    public Map<String, Object> resolvePublicFeedback(long lineId, Map<String, Object> body) {
+        targetOwnerUid("public");
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT uid, verified FROM studio_daily_line WHERE id=?", lineId);
+        if (rows.isEmpty()) throw new BizException(404, "句子不存在或已被删除");
+        if (!str(rows.get(0).get("uid")).isEmpty()) throw new BizException("核对意见处理仅针对全站公共句");
+        String action = body != null ? str(body.get("action")).trim().toLowerCase() : "";
+        List<String> openNotes = jdbc.queryForList(
+                "SELECT note FROM studio_daily_line_feedback WHERE line_id=? AND status='open' AND verdict='suspect' AND note<>'' ORDER BY updated_at DESC LIMIT 5",
+                String.class, lineId);
+        if ("adopt".equals(action)) {
+            String custom = body != null ? str(body.get("checkNote")).trim() : "";
+            String joined = String.join("；", openNotes.stream().filter(s -> s != null && !s.isBlank()).limit(4).toList());
+            String checkNote = !custom.isEmpty() ? custom : (!joined.isEmpty() ? "用户存疑反馈：" + joined : "管理员采纳用户反馈，标回待核");
+            jdbc.update("UPDATE studio_daily_line SET verified=0, check_note=? WHERE id=?", cut(checkNote, 255), lineId);
+            jdbc.update("UPDATE studio_daily_line_feedback SET status='resolved', handled_at=NOW(3), handle_note=? WHERE line_id=? AND status='open'",
+                    cut("已采纳并转为待核处理", 255), lineId);
+        } else if ("reject".equals(action)) {
+            String reason = body != null && !str(body.get("reason")).isBlank() ? str(body.get("reason")).trim() : "经管理员核实为误报，已驳回";
+            jdbc.update("UPDATE studio_daily_line_feedback SET status='rejected', handled_at=NOW(3), handle_note=? WHERE line_id=? AND status='open'",
+                    cut(reason, 255), lineId);
+        } else if ("close".equals(action)) {
+            String note = body != null && !str(body.get("note")).isBlank() ? str(body.get("note")).trim() : "管理员已核实处理";
+            jdbc.update("UPDATE studio_daily_line_feedback SET status='resolved', handled_at=NOW(3), handle_note=? WHERE line_id=? AND status='open'",
+                    cut(note, 255), lineId);
+        } else {
+            throw new BizException("未知的反馈处置方式：" + action);
+        }
         return getLineDto(lineId);
     }
 
@@ -1174,20 +1239,24 @@ public class DailyService {
 
     private void attachFeedback(List<Map<String, Object>> dtos) {
         if (dtos == null || dtos.isEmpty()) return;
+        boolean viewerIsAdmin = hasAuthority("content:write") || hasAuthority("system:admin");
         List<Long> ids = new ArrayList<>();
         for (Map<String, Object> d : dtos) {
             d.put("feedbackOk", 0);
             d.put("feedbackSuspect", 0);
             d.put("myFeedbackVerdict", "");
             d.put("myFeedbackNote", "");
+            d.put("myFeedbackStatus", "");
+            d.put("myFeedbackTime", "");
             d.put("feedbacks", List.of());
             if (str(d.get("uid")).isEmpty()) ids.add(lnum(d.get("id")));
         }
         if (ids.isEmpty()) return;
         String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
         List<Map<String, Object>> fbs = jdbc.queryForList(
-                "SELECT f.line_id, f.uid, f.verdict, f.note, f.updated_at, u.display_name FROM studio_daily_line_feedback f " +
-                        "LEFT JOIN studio_sys_user u ON u.id=f.uid WHERE f.line_id IN (" + placeholders + ") ORDER BY f.updated_at DESC",
+                "SELECT f.id, f.line_id, f.uid, f.verdict, f.note, f.status, f.handle_note, f.updated_at, u.display_name FROM studio_daily_line_feedback f " +
+                        "LEFT JOIN studio_sys_user u ON u.id=f.uid WHERE f.line_id IN (" + placeholders + ") " +
+                        "ORDER BY (f.status='open') DESC, f.updated_at DESC",
                 ids.toArray());
         String viewer = CurrentUser.uidOrNull();
         Map<Long, List<Map<String, Object>>> byLine = new HashMap<>();
@@ -1198,30 +1267,48 @@ public class DailyService {
             List<Map<String, Object>> list = byLine.get(lnum(d.get("id")));
             if (list == null || list.isEmpty()) continue;
             int ok = 0, sus = 0;
-            List<Map<String, Object>> recent = new ArrayList<>();
+            List<Map<String, Object>> visible = new ArrayList<>();
             for (Map<String, Object> fb : list) {
                 String v = str(fb.get("verdict"));
-                if ("ok".equals(v)) ok++; else if ("suspect".equals(v)) sus++;
+                String st = str(fb.get("status"));
+                if ("open".equals(st)) {
+                    if ("ok".equals(v)) ok++; else if ("suspect".equals(v)) sus++;
+                }
                 String fu = str(fb.get("uid"));
-                if (viewer != null && viewer.equals(fu)) {
+                boolean mine = viewer != null && viewer.equals(fu);
+                String ts = str(fb.get("updated_at")).replace('T', ' ');
+                String timeShort = ts.length() >= 19 ? ts.substring(5, 16) : ts;
+                if (mine) {
                     d.put("myFeedbackVerdict", v);
                     d.put("myFeedbackNote", str(fb.get("note")));
+                    d.put("myFeedbackStatus", st);
+                    d.put("myFeedbackTime", timeShort);
                 }
-                if (recent.size() < 20) {
-                    Map<String, Object> item = new LinkedHashMap<>();
-                    String dn = str(fb.get("display_name")).trim();
-                    item.put("userName", dn.isEmpty() ? "学习者" : cut(dn, 20));
-                    item.put("verdict", v);
-                    item.put("note", str(fb.get("note")));
-                    String ts = str(fb.get("updated_at")).replace('T', ' ');
-                    item.put("time", ts.length() >= 19 ? ts.substring(5, 16) : ts);
-                    recent.add(item);
+                // 隐私边界：核对意见是纠错工单而非公开评论——普通用户只下发本人意见（用于撤回与查看处理状态），完整名单仅管理员可见
+                if (viewerIsAdmin || mine) {
+                    if (visible.size() < 50) {
+                        Map<String, Object> item = new LinkedHashMap<>();
+                        item.put("id", lnum(fb.get("id")));
+                        item.put("userName", viewerIsAdmin ? displayNameOf(fb) : "我");
+                        item.put("verdict", v);
+                        item.put("note", str(fb.get("note")));
+                        item.put("status", st);
+                        item.put("handleNote", str(fb.get("handle_note")));
+                        item.put("mine", mine);
+                        item.put("time", timeShort);
+                        visible.add(item);
+                    }
                 }
             }
             d.put("feedbackOk", ok);
             d.put("feedbackSuspect", sus);
-            d.put("feedbacks", recent);
+            d.put("feedbacks", visible);
         }
+    }
+
+    private static String displayNameOf(Map<String, Object> fb) {
+        String dn = str(fb.get("display_name")).trim();
+        return dn.isEmpty() ? "学习者" : cut(dn, 20);
     }
 
     public Map<String, Object> verifyManual(Map<String, Object> body, String targetScope) {

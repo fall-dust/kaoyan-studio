@@ -9,6 +9,7 @@ import { dailyApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { useRouter } from 'vue-router'
 import { useDanger, refreshTick } from '@/composables/useDanger'
+import DailyFeedbackModal from '@/components/DailyFeedbackModal.vue'
 
 const props = defineProps<{ show: boolean }>()
 const emit = defineEmits<{ (e: 'update:show', v: boolean): void; (e: 'saved'): void }>()
@@ -237,6 +238,16 @@ async function runCheckMyBatchLoop() {
 /* ==================== 公共句库列表 ==================== */
 const filterCat = ref<string | null>(null)
 const filterStatus = ref('all')
+const editFromFeedback = ref(false)
+const pubStatusOptions = computed(() => {
+  const base = [
+    { label: '全部状态', value: 'all' },
+    { label: '已核', value: 'verified' },
+    { label: '待核', value: 'pending' },
+  ]
+  if (canWrite.value) base.push({ label: '有未处理意见', value: 'feedback' })
+  return base
+})
 const filterOrigin = ref('all')
 const keyword = ref('')
 const page = ref(1)
@@ -323,6 +334,7 @@ async function runLinePrecheck() {
 }
 
 function openLineModal(l?: any, targetScope?: 'mine' | 'public') {
+  editFromFeedback.value = false
   resetLinePrecheck()
   const scope: 'mine' | 'public' = l ? (l.isPrivate ? 'mine' : 'public') : (targetScope || 'mine')
   lineScope.value = scope
@@ -351,9 +363,16 @@ async function saveLine() {
   savingLine.value = true
   try {
     const lbl = categories.value.find(c => c.code === lineForm.categoryCode)?.label || lineForm.categoryLabel
-    await dailyApi.saveLine({ ...lineForm, categoryLabel: lbl, targetScope: lineScope.value })
-    message.success(lineForm.id ? '句子已更新' : (lineScope.value === 'mine' ? '已添加到你的私有句库' : '已添加到公共句库'))
+    const saved: any = await dailyApi.saveLine({ ...lineForm, categoryLabel: lbl, targetScope: lineScope.value })
+    let extraMsg = ''
+    if (editFromFeedback.value && lineForm.id && lineScope.value === 'public') {
+      await dailyApi.resolveFeedback(lineForm.id, { action: 'close', note: '管理员已编辑修正句子' })
+      extraMsg = '，相关待处理核对意见已一并结案'
+    }
+    editFromFeedback.value = false
+    message.success((lineForm.id ? '句子已更新' : (lineScope.value === 'mine' ? '已添加到你的私有句库' : '已添加到公共句库')) + extraMsg)
     lineModalShow.value = false
+    if (extraMsg && saved?.id) fbTarget.value = saved
     await refreshLists(true)
   } catch {} finally { savingLine.value = false }
 }
@@ -504,41 +523,24 @@ const genLoading = ref(false)
 const genAutoCheck = ref(true)
 const fbModalShow = ref(false)
 const fbTarget = ref<any>(null)
-const fbAdviceLoading = ref(false)
-const fbSubmitting = ref(false)
-const fbForm = reactive({ verdict: 'ok' as 'ok' | 'suspect', note: '' })
 
 function openPublicFeedback(l: any) {
   fbTarget.value = l
-  fbForm.verdict = (l.myFeedbackVerdict || (l.verified ? 'ok' : 'suspect')) as 'ok' | 'suspect'
-  fbForm.note = l.myFeedbackNote || ''
   fbModalShow.value = true
 }
 
-async function runPanelAdvice() {
-  if (!fbTarget.value || fbAdviceLoading.value) return
-  fbAdviceLoading.value = true
-  try {
-    const r: any = await dailyApi.checkAdvice(fbTarget.value.id)
-    fbForm.verdict = r.verdict === 'ok' ? 'ok' : 'suspect'
-    if (r.reason) fbForm.note = r.reason
-    message.info('AI 参考核对已生成（未改动公共句状态），可修改后提交为核对意见')
-  } catch {} finally { fbAdviceLoading.value = false }
+function onFeedbackUpdated(updated: any) {
+  fbTarget.value = updated
+  linesState.value.items = (linesState.value.items || []).map((x: any) => (x.id === updated.id ? updated : x))
+  if (pubCompareLine.value?.id === updated.id) pubCompareLine.value = updated
+  if (filterStatus.value === 'feedback') loadLines()
+  emit('saved')
 }
 
-async function submitPanelFeedback() {
-  if (!fbTarget.value || fbSubmitting.value) return
-  if (fbForm.verdict === 'suspect' && !fbForm.note.trim()) {
-    message.warning('选择「存疑有误」时请简要填写具体疑点或正确出处')
-    return
-  }
-  fbSubmitting.value = true
-  try {
-    const updated: any = await dailyApi.submitFeedback(fbTarget.value.id, { verdict: fbForm.verdict, note: fbForm.note.trim() })
-    fbTarget.value = updated
-    await refreshLists(false)
-    message.success('已提交你的核对意见')
-  } catch {} finally { fbSubmitting.value = false }
+function onFeedbackEdit(line: any) {
+  fbModalShow.value = false
+  openLineModal(line)
+  editFromFeedback.value = true
 }
 
 async function checkInboxBatch() {
@@ -1001,7 +1003,7 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
           <NCard size="small" :bordered="false" style="background: var(--paper-bg-soft); margin-top: 8px">
             <div class="dl-filter-bar">
               <NSelect v-model:value="filterCat" clearable placeholder="全部公共分类" :options="pubFilterCatOptions" style="width: 200px" size="small" />
-              <NSelect v-model:value="filterStatus" size="small" style="width: 118px" :options="[{ label: '全部状态', value: 'all' }, { label: '已核', value: 'verified' }, { label: '待核', value: 'pending' }]" />
+              <NSelect v-model:value="filterStatus" size="small" style="width: 138px" :options="pubStatusOptions" />
               <NSelect v-model:value="filterOrigin" size="small" style="width: 132px" :options="[{ label: '全部来源', value: 'all' }, ...Object.entries(ORIGIN_LABELS).map(([value, label]) => ({ label, value }))]" />
               <NInput v-model:value="keyword" size="small" clearable placeholder="搜索句子/角色/出处/标签" style="width: 210px" @keyup.enter="searchLines" @clear="searchLines" />
               <NButton size="small" secondary @click="searchLines">查询</NButton>
@@ -1028,7 +1030,9 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
                     <NButton size="tiny" secondary @click="openLineModal(l)">编辑</NButton>
                     <NButton size="tiny" type="error" quaternary @click="removeLine(l)">删除</NButton>
                   </template>
-                  <NButton size="tiny" text type="primary" @click="openPublicFeedback(l)">{{ l.myFeedbackVerdict ? '我的核对意见' : (canWrite && (l.feedbackOk || l.feedbackSuspect) ? '看反馈' : '核对 / 反馈') }}</NButton>
+                  <NButton size="tiny" text :type="canWrite && l.feedbackSuspect ? 'warning' : 'primary'" @click="openPublicFeedback(l)">
+                    {{ canWrite && (l.feedbackOk || l.feedbackSuspect) ? `处理反馈 (${l.feedbackOk + l.feedbackSuspect})` : (l.myFeedbackVerdict ? '我的核对意见' : '核对 / 反馈') }}
+                  </NButton>
                 </NSpace>
               </div>
               <div class="dl-line-text">{{ l.text }}</div>
@@ -1296,41 +1300,7 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
         </template>
       </NModal>
 
-    <NModal v-model:show="fbModalShow" preset="card" title="公共句核对与意见反馈" style="width: min(520px, 94vw)" :bordered="false">
-      <template v-if="fbTarget">
-        <blockquote style="margin:0 0 6px; font-size:15px; line-height:1.7">{{ fbTarget.text }}</blockquote>
-        <div class="muted-sm" style="margin-bottom:10px">{{ [fbTarget.characterName, fbTarget.source].filter(Boolean).join(' · ') || '未注明角色/出处' }}</div>
-        <NAlert type="info" :bordered="false" size="small" style="margin-bottom:12px">
-          你提交的是核对意见（同一账号对同一句只保留最新一条），不会直接改动公共「已核」状态；管理员会根据大家反馈与 AI 核对结果统一处理。
-        </NAlert>
-        <div v-if="canAi" style="margin-bottom:12px">
-          <NButton size="small" secondary :loading="fbAdviceLoading" @click="runPanelAdvice">AI 帮我核对（参考结论自动填入）</NButton>
-        </div>
-        <NRadioGroup v-model:value="fbForm.verdict" size="small" style="margin-bottom:10px">
-          <NRadioButton value="ok">确认无误</NRadioButton>
-          <NRadioButton value="suspect">存疑 / 有误</NRadioButton>
-        </NRadioGroup>
-        <NInput
-          v-model:value="fbForm.note" type="textarea" :autosize="{ minRows: 3, maxRows: 5 }"
-          :placeholder="fbForm.verdict === 'suspect' ? '请写明疑点或正确出处（必填）' : '核对依据（可选）'"
-        />
-        <div v-if="fbTarget.feedbacks?.length" style="margin-top:12px; border-top:1px solid var(--border-soft); padding-top:8px; max-height:200px; overflow:auto">
-          <div class="muted-sm" style="margin-bottom:6px">最近的公开核对意见</div>
-          <div v-for="(fb, idx) in fbTarget.feedbacks" :key="idx" style="font-size:12px; margin-bottom:6px; line-height:1.5">
-            <NTag size="tiny" :type="fb.verdict === 'ok' ? 'success' : 'warning'" :bordered="false">{{ fb.verdict === 'ok' ? '无误' : '存疑' }}</NTag>
-            <span style="margin: 0 6px">{{ fb.userName }}</span>
-            <span>{{ fb.note || '（未附说明）' }}</span>
-            <span class="muted-sm" style="margin-left:6px">{{ fb.time }}</span>
-          </div>
-        </div>
-      </template>
-      <template #footer>
-        <div style="display:flex; justify-content:flex-end; gap:8px">
-          <NButton size="small" @click="fbModalShow = false">关闭</NButton>
-          <NButton size="small" type="primary" :loading="fbSubmitting" @click="submitPanelFeedback">提交核对意见</NButton>
-        </div>
-      </template>
-    </NModal>
+    <DailyFeedbackModal v-model:show="fbModalShow" :line="fbTarget" @updated="onFeedbackUpdated" @edit="onFeedbackEdit" />
   </NDrawer>
 </template>
 

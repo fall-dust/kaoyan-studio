@@ -281,6 +281,8 @@ export const dailyApi = {
   check: (data?: any) => apiPost<any>('/api/daily/check', data || {}),
   verify: (data: { id: number; verified: boolean; checkNote?: string; targetScope?: 'mine' | 'public' }) => apiPost<any>('/api/daily/verify', data),
   submitFeedback: (id: number, data: { verdict: 'ok' | 'suspect'; note?: string }) => apiPost<any>(`/api/daily/lines/${id}/feedback`, data),
+  withdrawFeedback: (id: number) => apiDelete<any>(`/api/daily/lines/${id}/feedback`),
+  resolveFeedback: (id: number, data: { action: 'adopt' | 'reject' | 'close'; checkNote?: string; reason?: string; note?: string }) => apiPost<any>(`/api/daily/lines/${id}/feedback/resolve`, data),
   checkAdvice: (id: number) => apiPost<any>(`/api/daily/lines/${id}/check-advice`, {}),
 }
 
