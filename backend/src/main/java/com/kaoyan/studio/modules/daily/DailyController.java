@@ -110,6 +110,19 @@ public class DailyController {
         return ApiResult.ok(dailyService.saveLine(body, strTargetScope(body)));
     }
 
+    @GetMapping("/lines/{id}")
+    @PreAuthorize("hasAuthority('study:self')")
+    public ApiResult<Map<String, Object>> lineDetail(@PathVariable Long id) {
+        return ApiResult.ok(dailyService.getVisibleLine(id));
+    }
+
+    @PostMapping("/dedup/precheck")
+    @PreAuthorize("hasAuthority('study:self')")
+    public ApiResult<Map<String, Object>> dedupPrecheck(@RequestBody Map<String, Object> body) {
+        String text = body.get("text") == null ? "" : String.valueOf(body.get("text"));
+        return ApiResult.ok(dailyService.precheckText(text));
+    }
+
     @PostMapping("/lines/batch")
     @PreAuthorize("hasAuthority('study:self')")
     public ApiResult<Map<String, Object>> batchAddLines(@RequestBody Map<String, Object> body) {
@@ -133,7 +146,8 @@ public class DailyController {
     @PreAuthorize("hasAuthority('content:write')")
     public ApiResult<Map<String, Object>> adoptLine(@PathVariable Long id, @RequestBody(required = false) Map<String, Object> body) {
         String catCode = body != null && body.get("categoryCode") != null ? String.valueOf(body.get("categoryCode")) : null;
-        return ApiResult.ok(dailyService.adoptLine(id, catCode));
+        boolean forceNew = body != null && "true".equals(String.valueOf(body.get("forceNew")));
+        return ApiResult.ok(dailyService.publishToPublic(id, catCode, false, forceNew));
     }
 
     /** 内容管理员将私有句直接发布进全站公共句库（不必先投稿再收编），自动同步分类并可选入公共库后立即 AI 核对。 */
@@ -142,7 +156,8 @@ public class DailyController {
     public ApiResult<Map<String, Object>> publishLine(@PathVariable Long id, @RequestBody(required = false) Map<String, Object> body) {
         String catCode = body != null && body.get("categoryCode") != null ? String.valueOf(body.get("categoryCode")) : null;
         boolean autoCheck = body == null || body.get("autoCheck") == null || !"false".equals(String.valueOf(body.get("autoCheck")));
-        return ApiResult.ok(dailyService.publishToPublic(id, catCode, autoCheck));
+        boolean forceNew = body != null && "true".equals(String.valueOf(body.get("forceNew")));
+        return ApiResult.ok(dailyService.publishToPublic(id, catCode, autoCheck, forceNew));
     }
 
     /** 普通用户把公共句收进自己的专属句库：复制私有副本并把源分类同步进本人分类字典（不带原分类行 id）。 */

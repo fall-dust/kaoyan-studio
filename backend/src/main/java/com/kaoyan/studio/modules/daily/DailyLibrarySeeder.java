@@ -50,6 +50,15 @@ public class DailyLibrarySeeder implements ApplicationRunner {
         for (Map<String, Object> r : jdbc.queryForList("SELECT id, text FROM studio_daily_line WHERE text_hash IS NULL")) {
             jdbc.update("UPDATE studio_daily_line SET text_hash=? WHERE id=?", hashText(String.valueOf(r.get("text"))), r.get("id"));
         }
+        // 兜底回填强规范化指纹 norm_hash（去标点/空白、全半角统一、小写后只留文字与数字）
+        List<Object[]> normBatch = new ArrayList<>();
+        for (Map<String, Object> r : jdbc.queryForList("SELECT id, text FROM studio_daily_line WHERE norm_hash IS NULL OR norm_hash=''")) {
+            normBatch.add(new Object[]{normHash(String.valueOf(r.get("text"))), r.get("id")});
+        }
+        if (!normBatch.isEmpty()) {
+            jdbc.batchUpdate("UPDATE studio_daily_line SET norm_hash=? WHERE id=?", normBatch);
+            log.info("DailyLibrarySeeder: backfilled norm_hash for {} lines", normBatch.size());
+        }
 
         Map<String, Map<String, Object>> byHash = new HashMap<>();
         for (Map<String, Object> r : jdbc.queryForList("SELECT id, text, text_hash, original_text, tags FROM studio_daily_line WHERE uid=''")) {
@@ -84,9 +93,9 @@ public class DailyLibrarySeeder implements ApplicationRunner {
             String source = !work.isEmpty() && !era.isEmpty() ? era + " · " + work : (work.isEmpty() ? era : work);
             String note = q.path("note").asText("");
             String orig = q.path("orig").asText("");
-            jdbc.update("INSERT INTO studio_daily_line(uid, category_code, category_label, text, character_name, source, note, original_text, tags, origin, verified, check_note, text_hash) " +
-                            "VALUES('', 'real', '真实语录', ?, ?, ?, ?, ?, ?, 'seed', 1, '', ?)",
-                    text, author, source, note, orig, joinTags(q.path("tags")), hash);
+            jdbc.update("INSERT INTO studio_daily_line(uid, category_code, category_label, text, character_name, source, note, original_text, tags, origin, verified, check_note, text_hash, norm_hash) " +
+                            "VALUES('', 'real', '真实语录', ?, ?, ?, ?, ?, ?, 'seed', 1, '', ?, ?)",
+                    text, author, source, note, orig, joinTags(q.path("tags")), hash, normHash(text));
             inserted++;
         }
         if (inserted > 0 || enriched > 0) {
@@ -128,8 +137,32 @@ public class DailyLibrarySeeder implements ApplicationRunner {
     /** 与 V46 SQL REGEXP_REPLACE 完全一致的归一化：只去空白与外层引号字符，不改正文 */
     public static String hashText(String text) {
         String norm = text == null ? "" : text.replaceAll("[\\s\\u3000「」『』“”\"‘’']", "");
+        return sha256Hex(norm);
+    }
+
+    /**
+     * 强规范化正文：NFKC 全半角统一 → 英文小写 → 去掉所有标点、空白、书名号、引号与符号，只保留文字和数字（汉字/假名/字母/数字）。
+     * 用于跨库硬判重，避免换几个标点或全半角符号就被当成两句。
+     */
+    public static String normText(String text) {
+        if (text == null || text.isEmpty()) return "";
+        String nfkc = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC).toLowerCase(java.util.Locale.ROOT);
+        StringBuilder sb = new StringBuilder(nfkc.length());
+        nfkc.codePoints().forEach(cp -> {
+            if (Character.isLetterOrDigit(cp)) sb.appendCodePoint(cp);
+        });
+        return sb.toString();
+    }
+
+    /** 强规范化指纹：normText 的 SHA-256；若正文去掉标点后为空（纯符号），回退到 hashText 防止退化。 */
+    public static String normHash(String text) {
+        String n = normText(text);
+        return n.isEmpty() ? hashText(text) : sha256Hex(n);
+    }
+
+    private static String sha256Hex(String s) {
         try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(norm.getBytes(StandardCharsets.UTF_8));
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8));
             StringBuilder sb = new StringBuilder(64);
             for (byte b : digest) sb.append(String.format("%02x", b));
             return sb.toString();

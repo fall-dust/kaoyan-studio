@@ -180,53 +180,83 @@ public class DailyService {
         Collections.shuffle(cats, new Random(epochDay * 131L + uid.hashCode()));
         int start = Math.floorMod(tick, cats.size());
 
-        List<Long> recentList = jdbc.queryForList(
-                "SELECT line_id FROM (SELECT line_id, MAX(id) AS mid FROM studio_daily_draw WHERE uid=? GROUP BY line_id ORDER BY mid DESC LIMIT 500) t",
-                Long.class, uid);
-        Set<Long> recent = new HashSet<>(recentList);
-        Set<Long> usedToday = new HashSet<>(jdbc.queryForList("SELECT DISTINCT line_id FROM studio_daily_draw WHERE uid=? AND draw_date=?",
-                Long.class, uid, LocalDate.now()));
+        // 近期/今日已抽按文本指纹排重：同一句的公共版与私有原句不会被当成两句反复抽到
+        Set<String> recentNorm = new HashSet<>(jdbc.queryForList(
+                "SELECT DISTINCT COALESCE(NULLIF(l.norm_hash,''), l.text_hash) FROM studio_daily_draw d " +
+                "INNER JOIN studio_daily_line l ON l.id=d.line_id WHERE d.uid=? AND d.id IN (" +
+                "SELECT id FROM (SELECT d2.id FROM studio_daily_draw d2 WHERE d2.uid=? ORDER BY d2.id DESC LIMIT 500) t)",
+                String.class, uid, uid));
+        Set<String> usedTodayNorm = new HashSet<>(jdbc.queryForList(
+                "SELECT DISTINCT COALESCE(NULLIF(l.norm_hash,''), l.text_hash) FROM studio_daily_draw d " +
+                "INNER JOIN studio_daily_line l ON l.id=d.line_id WHERE d.uid=? AND d.draw_date=?",
+                String.class, uid, LocalDate.now()));
         Map<String, Object> last = latestTodayRow(uid);
         Long currentLineId = last == null ? null : lnum(last.get("id"));
+        String currentNorm = currentLineId == null ? "" : str(jdbc.queryForObject(
+                "SELECT COALESCE(NULLIF(norm_hash,''), text_hash) FROM studio_daily_line WHERE id=?", String.class, currentLineId));
 
+        Map<Long, String> normById = new HashMap<>();
         Map<String, List<Long>> poolByCat = new LinkedHashMap<>();
         Map<String, List<Long>> fallbackByCat = new LinkedHashMap<>();
+        Set<String> seenPrimaryNorm = new HashSet<>();
+        Set<String> seenFallbackNorm = new HashSet<>();
         List<Long> allFallback = new ArrayList<>();
         for (int i = 0; i < cats.size(); i++) {
             String code = str(cats.get((start + i) % cats.size()).get("code"));
-            List<Long> ids;
-            List<Long> fbIds;
+            // 先放公共已核版，再放私有句：相同文本指纹只进池一次，优先抽已核公共版
             if ("mine".equals(drawScope)) {
-                ids = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE category_code=? AND uid=?", Long.class, code, uid);
-                fbIds = ids;
+                addRowsToPool("SELECT id, COALESCE(NULLIF(norm_hash,''), text_hash) AS nh FROM studio_daily_line WHERE category_code=? AND uid=?",
+                        new Object[]{code, uid}, poolByCat, code, seenPrimaryNorm, normById);
             } else if ("public".equals(drawScope)) {
-                ids = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE category_code=? AND uid='' AND verified=1", Long.class, code);
-                fbIds = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE category_code=? AND uid=''", Long.class, code);
+                addRowsToPool("SELECT id, COALESCE(NULLIF(norm_hash,''), text_hash) AS nh FROM studio_daily_line WHERE category_code=? AND uid='' AND verified=1",
+                        new Object[]{code}, poolByCat, code, seenPrimaryNorm, normById);
             } else {
-                ids = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE category_code=? AND (uid=? OR (uid='' AND verified=1))", Long.class, code, uid);
-                fbIds = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE category_code=? AND (uid='' OR uid=?)", Long.class, code, uid);
+                addRowsToPool("SELECT id, COALESCE(NULLIF(norm_hash,''), text_hash) AS nh FROM studio_daily_line WHERE category_code=? AND uid='' AND verified=1",
+                        new Object[]{code}, poolByCat, code, seenPrimaryNorm, normById);
+                addRowsToPool("SELECT id, COALESCE(NULLIF(norm_hash,''), text_hash) AS nh FROM studio_daily_line WHERE category_code=? AND uid=?",
+                        new Object[]{code, uid}, poolByCat, code, seenPrimaryNorm, normById);
             }
-            poolByCat.put(code, ids);
-            fallbackByCat.put(code, fbIds);
-            allFallback.addAll(fbIds);
+            seenFallbackNorm.addAll(seenPrimaryNorm);
+            addRowsToPool("SELECT id, COALESCE(NULLIF(norm_hash,''), text_hash) AS nh FROM studio_daily_line WHERE category_code=? AND uid=''",
+                    new Object[]{code}, fallbackByCat, code, seenFallbackNorm, normById);
+            if ("mix".equals(drawScope) || "mine".equals(drawScope)) {
+                addRowsToPool("SELECT id, COALESCE(NULLIF(norm_hash,''), text_hash) AS nh FROM studio_daily_line WHERE category_code=? AND uid=?",
+                        new Object[]{code, uid}, fallbackByCat, code, seenFallbackNorm, normById);
+            }
+            allFallback.addAll(fallbackByCat.getOrDefault(code, List.of()));
         }
 
-        Long picked = pickFromPools(poolByCat, 0, 3, recent, usedToday, currentLineId, epochDay, tick);
+        Long picked = pickFromPools(poolByCat, 0, 3, recentNorm, usedTodayNorm, currentLineId, currentNorm, normById, epochDay, tick);
         if (picked != null) return picked;
-        Long fb = pickFromPools(fallbackByCat, 0, 3, recent, usedToday, currentLineId, epochDay, tick);
+        Long fb = pickFromPools(fallbackByCat, 0, 3, recentNorm, usedTodayNorm, currentLineId, currentNorm, normById, epochDay, tick);
         if (fb != null) return fb;
         return allFallback.isEmpty() ? null : allFallback.get(0);
     }
 
-    private Long pickFromPools(Map<String, List<Long>> pools, int minLevel, int maxLevel, Set<Long> recent,
-                               Set<Long> usedToday, Long currentLineId, long epochDay, long tick) {
+    private void addRowsToPool(String sql, Object[] args, Map<String, List<Long>> poolByCat, String code,
+                               Set<String> seenNorm, Map<Long, String> normById) {
+        List<Long> bucket = poolByCat.computeIfAbsent(code, k -> new ArrayList<>());
+        for (Map<String, Object> r : jdbc.queryForList(sql, args)) {
+            Long id = lnum(r.get("id"));
+            String nh = str(r.get("nh"));
+            if (nh.isEmpty()) nh = "id:" + id;
+            if (!seenNorm.add(nh)) continue;
+            normById.put(id, nh);
+            bucket.add(id);
+        }
+    }
+
+    private Long pickFromPools(Map<String, List<Long>> pools, int minLevel, int maxLevel, Set<String> recentNorm,
+                               Set<String> usedTodayNorm, Long currentLineId, String currentNorm,
+                               Map<Long, String> normById, long epochDay, long tick) {
         for (int level = minLevel; level <= maxLevel; level++) {
             for (Map.Entry<String, List<Long>> entry : pools.entrySet()) {
                 List<Long> candidates = new ArrayList<>();
                 for (Long id : entry.getValue()) {
-                    if (level <= 0 && recent.contains(id)) continue;
-                    if (level <= 1 && usedToday.contains(id)) continue;
-                    if (level <= 2 && currentLineId != null && id.equals(currentLineId)) continue;
+                    String nh = normById.getOrDefault(id, "id:" + id);
+                    if (level <= 0 && recentNorm.contains(nh)) continue;
+                    if (level <= 1 && usedTodayNorm.contains(nh)) continue;
+                    if (level <= 2 && (id.equals(currentLineId) || (!currentNorm.isEmpty() && currentNorm.equals(nh)))) continue;
                     candidates.add(id);
                 }
                 if (!candidates.isEmpty()) {
@@ -638,6 +668,7 @@ public class DailyService {
         for (Map<String, Object> r : rows) items.add(lineDto(r));
         attachCategoryLabels(items);
         attachFeedback(items);
+        if ("mine".equals(scope) || "inbox".equals(scope)) attachPublicMatches(items);
 
         List<Object> statArgs = new ArrayList<>();
         String statScope = scopeWhere(scope, statArgs);
@@ -670,8 +701,9 @@ public class DailyService {
         if (text.isEmpty()) throw new BizException("句子正文不能为空");
         if (text.length() > 1000) throw new BizException("单句请控制在 1000 字以内");
         String hash = DailyLibrarySeeder.hashText(text);
-        List<Long> dup = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE uid=? AND text_hash=? AND id<>?", Long.class, ownerUid, hash, id);
-        if (!dup.isEmpty()) throw new BizException("这句已在当前句库中（条目 #" + dup.get(0) + "），请勿重复录入");
+        String normHash = DailyLibrarySeeder.normHash(text);
+        List<Long> dup = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE uid=? AND (norm_hash=? OR (norm_hash IS NULL AND text_hash=?)) AND id<>?", Long.class, ownerUid, normHash, hash, id);
+        if (!dup.isEmpty()) throw new BizException("这句已在当前句库中（条目 #" + dup.get(0) + "，忽略标点/空白后正文相同），请勿重复录入");
 
         String characterName = cut(str(body.get("characterName")), 80);
         String source = cut(str(body.get("source")), 120);
@@ -684,11 +716,11 @@ public class DailyService {
         String checkNote = verified ? "" : cut(str(body.get("checkNote")), 255);
 
         if (id > 0) {
-            jdbc.update("UPDATE studio_daily_line SET category_code=?, category_label=?, text=?, character_name=?, source=?, note=?, original_text=?, tags=?, origin=?, verified=?, check_note=?, text_hash=? WHERE id=?",
-                    cat.get("code"), cat.get("label"), text, characterName, source, note, originalText, tags, origin, verified ? 1 : 0, checkNote, hash, id);
+            jdbc.update("UPDATE studio_daily_line SET category_code=?, category_label=?, text=?, character_name=?, source=?, note=?, original_text=?, tags=?, origin=?, verified=?, check_note=?, text_hash=?, norm_hash=? WHERE id=?",
+                    cat.get("code"), cat.get("label"), text, characterName, source, note, originalText, tags, origin, verified ? 1 : 0, checkNote, hash, normHash, id);
         } else {
-            jdbc.update("INSERT INTO studio_daily_line(uid, category_code, category_label, text, character_name, source, note, original_text, tags, origin, verified, check_note, text_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    ownerUid, cat.get("code"), cat.get("label"), text, characterName, source, note, originalText, tags, origin, verified ? 1 : 0, checkNote, hash);
+            jdbc.update("INSERT INTO studio_daily_line(uid, category_code, category_label, text, character_name, source, note, original_text, tags, origin, verified, check_note, text_hash, norm_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    ownerUid, cat.get("code"), cat.get("label"), text, characterName, source, note, originalText, tags, origin, verified ? 1 : 0, checkNote, hash, normHash);
             id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
         }
         return getLineDto(id);
@@ -719,9 +751,9 @@ public class DailyService {
             item.put("categoryCode", itemCode);
             String text = str(item.get("text")).trim();
             if (text.isEmpty()) continue;
-            String hash = DailyLibrarySeeder.hashText(text);
+            String hash = DailyLibrarySeeder.normHash(text);
             if (!batchSeen.add(hash)) { duplicates++; continue; }
-            List<Long> exist = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE uid=? AND text_hash=?", Long.class, ownerUid, hash);
+            List<Long> exist = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE uid=? AND norm_hash=?", Long.class, ownerUid, hash);
             if (!exist.isEmpty()) { duplicates++; continue; }
             item.put("origin", origin);
             item.put("verified", item.get("verified") != null ? toBool(item.get("verified")) : defaultVerified);
@@ -744,7 +776,31 @@ public class DailyService {
         Map<String, Object> dto = lineDto(rows.get(0));
         attachCategoryLabels(List.of(dto));
         attachFeedback(List.of(dto));
+        if (Boolean.TRUE.equals(dto.get("isPrivate"))) attachPublicMatches(List.of(dto));
         return dto;
+    }
+
+    /** 带查看权限的详情查询：公共句所有人可读，私有句仅本人可读。 */
+    public Map<String, Object> getVisibleLine(long id) {
+        List<String> owners = jdbc.queryForList("SELECT uid FROM studio_daily_line WHERE id=?", String.class, id);
+        if (owners.isEmpty()) throw new BizException(404, "句子不存在或已被删除");
+        String owner = str(owners.get(0));
+        if (!owner.isEmpty() && !owner.equals(CurrentUser.uid())) throw new BizException(403, "无权查看他人的私有句");
+        return getLineDto(id);
+    }
+
+    /** 文本预检：返回公共库完全命中句、疑似近似公共句列表，以及本人库是否已收。 */
+    public Map<String, Object> precheckText(String text) {
+        String t = text == null ? "" : text.trim();
+        if (t.isEmpty()) throw new BizException("请先输入句子正文再查重");
+        String nh = DailyLibrarySeeder.normHash(t);
+        PublicDedupIndex pubIdx = new PublicDedupIndex();
+        List<Long> mine = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE uid=? AND norm_hash=? ORDER BY id DESC LIMIT 1", Long.class, CurrentUser.uid(), nh);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("pubExact", pubIdx.exactOf(nh));
+        out.put("similars", pubIdx.similarsOf(DailyLibrarySeeder.normText(t), 3));
+        out.put("mineExactId", mine.isEmpty() ? null : mine.get(0));
+        return out;
     }
 
     /** 显示分类名称/颜色：本人本地有该 category_code 的分类则用本人定义的名称与颜色（同 SubjectDictService.labelOf），否则回退句子快照。 */
@@ -797,7 +853,7 @@ public class DailyService {
         int count = clamp(body.get("count") != null ? inum(body.get("count")) : 2, 1, 3);
         String theme = str(body.get("theme")).trim();
         AiEngine.ProviderConfig cfg = requireProvider();
-        List<Map<String, Object>> items = generateCandidates(cat.get("code"), count, theme, cfg, ownerUid);
+        List<Map<String, Object>> items = generateCandidates(cat.get("code"), count, theme, cfg, ownerUid, new PublicDedupIndex());
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("items", items);
         out.put("count", items.size());
@@ -808,16 +864,18 @@ public class DailyService {
 
     private List<Long> generateAndStore(String catCode, String catLabel, int count, String theme, AiEngine.ProviderConfig cfg, String ownerUid) {
         List<Long> createdIds = new ArrayList<>();
+        PublicDedupIndex pubIdx = new PublicDedupIndex();
         for (int attempt = 0; attempt < 2 && createdIds.size() < count; attempt++) {
-            List<Map<String, Object>> candidates = generateCandidates(catCode, count, theme, cfg, ownerUid);
+            List<Map<String, Object>> candidates = generateCandidates(catCode, count, theme, cfg, ownerUid, pubIdx);
             for (Map<String, Object> c : candidates) {
                 if (createdIds.size() >= count) break;
-                if (Boolean.TRUE.equals(c.get("exists"))) continue;
+                if (Boolean.TRUE.equals(c.get("exists")) || Boolean.TRUE.equals(c.get("inPublic"))) continue;
                 try {
-                    String hash = DailyLibrarySeeder.hashText(str(c.get("text")));
-                    jdbc.update("INSERT INTO studio_daily_line(uid, category_code, category_label, text, character_name, source, note, original_text, tags, origin, verified, check_note, text_hash) VALUES(?,?,?,?,?,?,?,?,?,'ai',0,'',?)",
-                            ownerUid, catCode, catLabel, str(c.get("text")), cut(str(c.get("characterName")), 80), cut(str(c.get("source")), 120),
-                            str(c.get("note")), str(c.get("originalText")), cut(str(c.get("tags")), 255), hash);
+                    String text = str(c.get("text"));
+                    String hash = DailyLibrarySeeder.hashText(text);
+                    jdbc.update("INSERT INTO studio_daily_line(uid, category_code, category_label, text, character_name, source, note, original_text, tags, origin, verified, check_note, text_hash, norm_hash) VALUES(?,?,?,?,?,?,?,?,?,'ai',0,'',?,?)",
+                            ownerUid, catCode, catLabel, text, cut(str(c.get("characterName")), 80), cut(str(c.get("source")), 120),
+                            str(c.get("note")), str(c.get("originalText")), cut(str(c.get("tags")), 255), hash, DailyLibrarySeeder.normHash(text));
                     Long newId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
                     createdIds.add(newId);
                 } catch (DuplicateKeyException ignored) {
@@ -832,7 +890,7 @@ public class DailyService {
         return createdIds;
     }
 
-    private List<Map<String, Object>> generateCandidates(String catCode, int count, String theme, AiEngine.ProviderConfig cfg, String ownerUid) {
+    private List<Map<String, Object>> generateCandidates(String catCode, int count, String theme, AiEngine.ProviderConfig cfg, String ownerUid, PublicDedupIndex pubIdx) {
         Map<String, Object> vars = buildGenVariables(catCode, count, theme, ownerUid);
         PromptService.RenderedPrompt rp = promptService.render("daily_generate", vars);
         String content = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false).content();
@@ -842,17 +900,28 @@ public class DailyService {
         for (Map<String, Object> m : raw) {
             String text = str(m.get("text")).trim();
             if (text.isEmpty()) continue;
-            String hash = DailyLibrarySeeder.hashText(text);
-            if (!seen.add(hash)) continue;
+            String normHash = DailyLibrarySeeder.normHash(text);
+            if (!seen.add(normHash)) continue;
             Map<String, Object> item = normalizeCandidate(m, catCode);
-            List<Long> ex = (ownerUid == null || ownerUid.isEmpty())
-                    ? jdbc.queryForList("SELECT id FROM studio_daily_line WHERE text_hash=? AND uid=''", Long.class, hash)
-                    : jdbc.queryForList("SELECT id FROM studio_daily_line WHERE text_hash=? AND (uid='' OR uid=?)", Long.class, hash, ownerUid);
-            item.put("exists", !ex.isEmpty());
+            annotateCandidateDup(item, text, normHash, ownerUid, pubIdx);
             out.add(item);
         }
         if (out.isEmpty()) throw new BizException("AI 未返回可解析的原句条目（请检查提示词是否要求输出 JSON 数组）");
         return out;
+    }
+
+    /** 候选句重复标注：本库是否已收（exists）、公共库是否已有（inPublic / pubExact）、与公共库疑似近似（similars）。 */
+    private void annotateCandidateDup(Map<String, Object> item, String text, String normHash, String ownerUid, PublicDedupIndex pubIdx) {
+        Map<String, Object> pubExact = pubIdx.exactOf(normHash);
+        item.put("inPublic", pubExact != null);
+        item.put("pubExact", pubExact);
+        if (ownerUid == null || ownerUid.isEmpty()) {
+            item.put("exists", pubExact != null);
+        } else {
+            List<Long> mine = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE uid=? AND norm_hash=? LIMIT 1", Long.class, ownerUid, normHash);
+            item.put("exists", !mine.isEmpty());
+        }
+        item.put("similars", pubIdx.similarsOf(DailyLibrarySeeder.normText(text), 3));
     }
 
     private Map<String, Object> buildGenVariables(String catCode, int count, String theme, String ownerUid) {
@@ -901,17 +970,15 @@ public class DailyService {
         List<Map<String, Object>> rawItems = extractItems(out);
         List<Map<String, Object>> items = new ArrayList<>();
         Set<String> seen = new HashSet<>();
+        PublicDedupIndex pubIdx = new PublicDedupIndex();
         for (Map<String, Object> m : rawItems) {
             String text = str(m.get("text")).trim();
             if (text.isEmpty()) continue;
-            String hash = DailyLibrarySeeder.hashText(text);
-            if (!seen.add(hash)) continue;
+            String normHash = DailyLibrarySeeder.normHash(text);
+            if (!seen.add(normHash)) continue;
             Map<String, Object> item = normalizeCandidate(m, cat.get("code"));
             item.put("categoryLabel", cat.get("label"));
-            boolean exists = ownerUid.isEmpty()
-                    ? !jdbc.queryForList("SELECT id FROM studio_daily_line WHERE text_hash=? AND uid=''", Long.class, hash).isEmpty()
-                    : !jdbc.queryForList("SELECT id FROM studio_daily_line WHERE text_hash=? AND (uid='' OR uid=?)", Long.class, hash, ownerUid).isEmpty();
-            item.put("exists", exists);
+            annotateCandidateDup(item, text, normHash, ownerUid, pubIdx);
             items.add(item);
         }
         if (items.isEmpty()) throw new BizException("AI 未从文本中解析出原句条目，请检查原文或提示词");
@@ -1182,6 +1249,13 @@ public class DailyService {
             return getLineDto(lineId);
         }
         if (!"request".equals(action)) throw new BizException("不支持的推荐操作");
+        Map<String, Object> full = jdbc.queryForMap("SELECT text, norm_hash FROM studio_daily_line WHERE id=?", lineId);
+        String nh = str(full.get("norm_hash")).isEmpty() ? DailyLibrarySeeder.normHash(str(full.get("text"))) : str(full.get("norm_hash"));
+        PublicDedupIndex pubIdx = new PublicDedupIndex();
+        Map<String, Object> pubExact = pubIdx.exactOf(nh);
+        if (pubExact != null) {
+            throw new BizException(409, "全站公共句库已有这句原句（条目 #" + pubExact.get("id") + "，忽略标点/空格后正文相同），无需重复投稿。若公共版出处或原文有误，可在公共句库该句点「核对 / 反馈」提交修正意见");
+        }
         jdbc.update("UPDATE studio_daily_line SET recommend_status='requested', recommended_at=NOW(3) WHERE id=?", lineId);
         return getLineDto(lineId);
     }
@@ -1198,6 +1272,17 @@ public class DailyService {
      * 公共副本默认落待核（verified=0），可选立即 AI 核对；源私有原句保留不变。
      */
     public Map<String, Object> publishToPublic(long lineId, String publicCategoryCode, boolean autoCheck) {
+        return publishToPublic(lineId, publicCategoryCode, autoCheck, false);
+    }
+
+    /**
+     * 入公共库（管理员直发 / 收编投稿共用）：
+     * - 强指纹 norm_hash 完全命中已有公共句：不新建公共行，把源私有句更完整的空字段（作者/出处/原文/背景/标签并集）补入现有公共句并关联 adopted_public_id；
+     * - 仅疑似近似（相似度≥85% 或局部包含）且未确认：返回 needConfirm=true 让管理员对照确认，传 forceNew=true 才强制作为新句入库；
+     * - 私有原句一律保留，不删除。
+     */
+    @Transactional
+    public Map<String, Object> publishToPublic(long lineId, String publicCategoryCode, boolean autoCheck, boolean forceNew) {
         if (!hasAuthority("content:write") && !hasAuthority("system:admin")) {
             throw new BizException(403, "直接写入全站公共句库需要内容写入权限（content:write）；你可以使用「推荐到公共库」投稿给管理员收编");
         }
@@ -1215,26 +1300,81 @@ public class DailyService {
             pubCat = mapOfStrings(mapOrCreateMyCategory(CurrentUser.uid(), str(src.get("category_code")), str(src.get("category_label")), DEFAULT_COLOR, ""));
         }
 
-        String hash = str(src.get("text_hash"));
-        if (hash.isEmpty()) hash = DailyLibrarySeeder.hashText(str(src.get("text")));
-        List<Long> pubExist = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE uid='' AND text_hash=?", Long.class, hash);
-        jdbc.update("UPDATE studio_daily_line SET recommend_status='adopted' WHERE id=?", lineId);
+        String srcText = str(src.get("text"));
+        String nh = DailyLibrarySeeder.normHash(srcText);
+        String nt = DailyLibrarySeeder.normText(srcText);
+        PublicDedupIndex pubIdx = new PublicDedupIndex();
+        Map<String, Object> pubExact = pubIdx.exactOf(nh);
 
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("existed", !pubExist.isEmpty());
-        out.put("adopted", pubExist.isEmpty());
+        out.put("needConfirm", false);
         out.put("categoryCode", pubCat.get("code"));
-        if (!pubExist.isEmpty()) {
-            out.put("publicId", pubExist.get(0));
-            out.put("message", "全站公共句库已存在相同原句（条目 #" + pubExist.get(0) + "），未重复入库");
+
+        if (pubExact != null) {
+            long publicId = lnum(pubExact.get("id"));
+            List<Map<String, Object>> pubRows = jdbc.queryForList("SELECT character_name, source, note, original_text, tags, verified, norm_hash FROM studio_daily_line WHERE id=?", publicId);
+            Map<String, Object> pub = pubRows.get(0);
+            String newChar = str(pub.get("character_name")).isBlank() ? str(src.get("character_name")) : str(pub.get("character_name"));
+            String newSrc = str(pub.get("source")).isBlank() ? str(src.get("source")) : str(pub.get("source"));
+            String newNote = str(pub.get("note")).isBlank() ? str(src.get("note")) : str(pub.get("note"));
+            String newOrig = str(pub.get("original_text")).isBlank() ? str(src.get("original_text")) : str(pub.get("original_text"));
+            String mergedTags = mergeTagsUnion(str(pub.get("tags")), str(src.get("tags")));
+            List<String> enrichedFields = new ArrayList<>();
+            if (!newChar.equals(str(pub.get("character_name")))) enrichedFields.add("角色/作者");
+            if (!newSrc.equals(str(pub.get("source")))) enrichedFields.add("出处");
+            if (!newNote.equals(str(pub.get("note")))) enrichedFields.add("背景解读");
+            if (!newOrig.equals(str(pub.get("original_text")))) enrichedFields.add("原文");
+            if (!mergedTags.equals(str(pub.get("tags")))) enrichedFields.add("标签");
+            jdbc.update("UPDATE studio_daily_line SET character_name=?, source=?, note=?, original_text=?, tags=?, norm_hash=? WHERE id=?",
+                    newChar, newSrc, newNote, newOrig, mergedTags, nh, publicId);
+            jdbc.update("UPDATE studio_daily_line SET recommend_status='adopted', adopted_public_id=? WHERE id=?", publicId, lineId);
+
+            boolean checkedPass = false;
+            String autoCheckError = "";
+            if (autoCheck && hasAuthority("ai:use") && !toBool(pub.get("verified"))) {
+                try {
+                    Map<String, Object> q = new LinkedHashMap<>();
+                    q.put("ids", List.of(publicId));
+                    q.put("scope", "public");
+                    Map<String, Object> cr = checkLines(q, null);
+                    checkedPass = inum(cr.get("ok")) > 0;
+                } catch (Exception e) {
+                    autoCheckError = briefError(e);
+                }
+            }
+            out.put("existed", true);
+            out.put("adopted", false);
+            out.put("merged", !enrichedFields.isEmpty());
+            out.put("enrichedFields", enrichedFields);
+            out.put("publicId", publicId);
+            out.put("autoChecked", checkedPass);
+            out.put("autoCheckError", autoCheckError);
+            out.put("publicLine", getLineDto(publicId));
+            String msg = "全站公共句库已有相同原句（条目 #" + publicId + "，忽略标点/空格后正文一致），未重复新建；已关联你的私有原句";
+            if (!enrichedFields.isEmpty()) msg += "，并把更完整的" + String.join("、", enrichedFields) + "补进了公共句";
+            msg += checkedPass ? "，公共句已通过 AI 核对转为「已核」" : "（你的私有原句保持不变）";
+            out.put("message", msg);
             return out;
         }
-        jdbc.update("INSERT INTO studio_daily_line(uid, category_code, category_label, text, character_name, source, note, original_text, tags, origin, verified, check_note, text_hash) " +
-                        "VALUES('', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?)",
-                pubCat.get("code"), pubCat.get("label"), str(src.get("text")), str(src.get("character_name")), str(src.get("source")),
-                str(src.get("note")), str(src.get("original_text")), str(src.get("tags")), str(src.get("origin")), hash);
+
+        List<Map<String, Object>> similars = pubIdx.similarsOf(nt, 3);
+        if (!similars.isEmpty() && !forceNew) {
+            out.put("needConfirm", true);
+            out.put("existed", false);
+            out.put("adopted", false);
+            out.put("similars", similars);
+            out.put("message", "发现 " + similars.size() + " 条疑似相似的公共句，请先对照确认是否属于同一句的不同版本");
+            return out;
+        }
+
+        String hash = str(src.get("text_hash"));
+        if (hash.isEmpty()) hash = DailyLibrarySeeder.hashText(srcText);
+        jdbc.update("INSERT INTO studio_daily_line(uid, category_code, category_label, text, character_name, source, note, original_text, tags, origin, verified, check_note, text_hash, norm_hash) " +
+                        "VALUES('', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?)",
+                pubCat.get("code"), pubCat.get("label"), srcText, str(src.get("character_name")), str(src.get("source")),
+                str(src.get("note")), str(src.get("original_text")), str(src.get("tags")), str(src.get("origin")), hash, nh);
         Long publicId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-        out.put("publicId", publicId);
+        jdbc.update("UPDATE studio_daily_line SET recommend_status='adopted', adopted_public_id=? WHERE id=?", publicId, lineId);
 
         boolean checkedPass = false;
         String autoCheckError = "";
@@ -1249,22 +1389,29 @@ public class DailyService {
                 autoCheckError = briefError(e);
             }
         }
+        out.put("existed", false);
+        out.put("adopted", true);
+        out.put("merged", false);
+        out.put("publicId", publicId);
         out.put("autoChecked", checkedPass);
         out.put("autoCheckError", autoCheckError);
         out.put("publicLine", getLineDto(publicId));
         out.put("message", checkedPass
-                ? "已直接入公共句库并通过 AI 核对转为「已核」（你的私有原句保持不变）"
+                ? "已直接入公共句库并通过 AI 核对转为「已核」（你的私有原句保持不变，已关联公共句 #" + publicId + "）"
                 : ("已直接入公共句库（当前为「待核」" + (autoCheckError.isEmpty() ? "，可在公共句库点「AI 核对」或「标为已核」" : "，自动 AI 核对未成功：" + autoCheckError) + "）"));
         return out;
     }
 
-    /** 把公共句「收进我的句库」：复制为本人私有句，分类按 code/名称快照同步进本人分类字典（复用本地同名分类或自动新建）。 */
+    /** 把公共句「收进我的句库」：复制为本人私有句并关联源公共句 id，分类按 code/名称快照同步进本人分类字典。 */
     @Transactional
     public Map<String, Object> forkToMine(long lineId) {
         String uid = CurrentUser.uid();
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM studio_daily_line WHERE id=?", lineId);
         if (rows.isEmpty()) throw new BizException(404, "句子不存在或已被删除");
         Map<String, Object> src = rows.get(0);
+        if (!str(src.get("uid")).isEmpty() && !uid.equals(str(src.get("uid")))) {
+            throw new BizException(403, "只能把全站公共句库的句子收进我的句库");
+        }
         if (uid.equals(str(src.get("uid")))) {
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("forked", false);
@@ -1278,21 +1425,24 @@ public class DailyService {
         String text = str(src.get("text")).trim();
         String hash = str(src.get("text_hash"));
         if (hash.isEmpty()) hash = DailyLibrarySeeder.hashText(text);
-        List<Long> mineExist = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE uid=? AND text_hash=?", Long.class, uid, hash);
+        String nh = DailyLibrarySeeder.normHash(text);
+        List<Long> mineExist = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE uid=? AND norm_hash=?", Long.class, uid, nh);
         Map<String, Object> out = new LinkedHashMap<>();
         if (!mineExist.isEmpty()) {
+            Long mineId = mineExist.get(0);
+            jdbc.update("UPDATE studio_daily_line SET adopted_public_id=COALESCE(adopted_public_id, ?), norm_hash=? WHERE id=?", lineId, nh, mineId);
             out.put("forked", false);
             out.put("existed", true);
-            out.put("line", getLineDto(mineExist.get(0)));
-            out.put("message", "你的专属句库已有这句（已复用原私有句），未重复复制");
+            out.put("line", getLineDto(mineId));
+            out.put("message", "你的专属句库已有这句（已复用原私有句并关联公共句），未重复复制");
             return out;
         }
         String origin = str(src.get("origin"));
         if (origin.isEmpty()) origin = "library";
         boolean inheritVerified = toBool(src.get("verified"));
-        jdbc.update("INSERT INTO studio_daily_line(uid, category_code, category_label, text, character_name, source, note, original_text, tags, origin, verified, check_note, text_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,'',?)",
+        jdbc.update("INSERT INTO studio_daily_line(uid, category_code, category_label, text, character_name, source, note, original_text, tags, origin, verified, check_note, text_hash, norm_hash, adopted_public_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,'',?,?,?)",
                 uid, str(cat.get("code")), str(cat.get("label")), text, str(src.get("character_name")), str(src.get("source")),
-                str(src.get("note")), str(src.get("original_text")), str(src.get("tags")), origin, inheritVerified ? 1 : 0, hash);
+                str(src.get("note")), str(src.get("original_text")), str(src.get("tags")), origin, inheritVerified ? 1 : 0, hash, nh, lineId);
         Long newId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
         out.put("forked", true);
         out.put("existed", false);
@@ -1438,8 +1588,149 @@ public class DailyService {
         m.put("isMine", !rowUid.isEmpty() && rowUid.equals(viewerUid));
         m.put("ownerName", str(r.get("owner_name")));
         m.put("recommendStatus", str(r.get("recommend_status")).isEmpty() ? "none" : str(r.get("recommend_status")));
+        m.put("adoptedPublicId", r.get("adopted_public_id") == null ? null : lnum(r.get("adopted_public_id")));
+        m.put("pubExact", null);
+        m.put("similars", List.of());
         m.put("recommendedAt", r.get("recommended_at") == null ? "" : String.valueOf(r.get("recommended_at")).replace('T', ' ').substring(0, 19));
         return m;
+    }
+
+    /* ==================== 跨库重复识别：强指纹精确判重 + 本地相似度疑似判重 ==================== */
+
+    /** 为「我的专属句库」「投稿收编箱」的私有行批量挂上公共库完全命中句（pubExact）与疑似相似句（similars，最多 3 条）。 */
+    private void attachPublicMatches(List<Map<String, Object>> dtos) {
+        List<Map<String, Object>> privates = new ArrayList<>();
+        for (Map<String, Object> d : dtos) {
+            if (Boolean.TRUE.equals(d.get("isPrivate")) || !str(d.get("uid")).isEmpty()) privates.add(d);
+        }
+        if (privates.isEmpty()) return;
+        PublicDedupIndex pubIdx = new PublicDedupIndex();
+        for (Map<String, Object> d : privates) {
+            String text = str(d.get("text"));
+            d.put("pubExact", pubIdx.exactOf(DailyLibrarySeeder.normHash(text)));
+            d.put("similars", pubIdx.similarsOf(DailyLibrarySeeder.normText(text), 3));
+        }
+    }
+
+    private static String mergeTagsUnion(String a, String b) {
+        LinkedHashSet<String> set = new LinkedHashSet<>();
+        for (String s : (a + "、" + b).split("[、,，;；\\s]+")) {
+            String t = s.trim();
+            if (!t.isEmpty()) set.add(t);
+        }
+        return cut(String.join("、", set), 255);
+    }
+
+    /** 公共句库查重索引：每次批量操作加载一次，先按规范化指纹秒查精确项，再用二元字组预筛 + 编辑距离找疑似近似句。 */
+    private class PublicDedupIndex {
+        private final List<Map<String, Object>> rows = new ArrayList<>();
+        private final Map<String, Map<String, Object>> byHash = new HashMap<>();
+        private final Map<Long, Set<String>> bigrams = new HashMap<>();
+
+        PublicDedupIndex() {
+            for (Map<String, Object> r : jdbc.queryForList("SELECT id, text, character_name, source, verified, norm_hash FROM studio_daily_line WHERE uid=''")) {
+                String text = str(r.get("text"));
+                String nt = DailyLibrarySeeder.normText(text);
+                String nh = str(r.get("norm_hash"));
+                if (nh.isEmpty()) nh = DailyLibrarySeeder.normHash(text);
+                Map<String, Object> row = new HashMap<>();
+                row.put("id", lnum(r.get("id")));
+                row.put("text", text);
+                row.put("characterName", str(r.get("character_name")));
+                row.put("source", str(r.get("source")));
+                row.put("verified", toBool(r.get("verified")));
+                row.put("norm", nt);
+                rows.add(row);
+                bigrams.put(lnum(r.get("id")), bigramsOf(nt));
+                Map<String, Object> prev = byHash.get(nh);
+                if (prev == null || (!Boolean.TRUE.equals(prev.get("verified")) && Boolean.TRUE.equals(row.get("verified")))) {
+                    byHash.put(nh, row);
+                }
+            }
+        }
+
+        private Map<String, Object> brief(Map<String, Object> r) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", r.get("id"));
+            m.put("text", r.get("text"));
+            m.put("characterName", r.get("characterName"));
+            m.put("source", r.get("source"));
+            m.put("verified", r.get("verified"));
+            return m;
+        }
+
+        Map<String, Object> exactOf(String normHash) {
+            Map<String, Object> hit = byHash.get(normHash);
+            return hit == null ? null : brief(hit);
+        }
+
+        List<Map<String, Object>> similarsOf(String normText, int limit) {
+            List<Map<String, Object>> hits = new ArrayList<>();
+            if (normText == null || normText.length() < 5) return hits;
+            Set<String> tb = bigramsOf(normText);
+            for (Map<String, Object> r : rows) {
+                String rn = str(r.get("norm"));
+                if (rn.isEmpty() || rn.equals(normText)) continue;
+                int minLen = Math.min(rn.length(), normText.length());
+                int maxLen = Math.max(rn.length(), normText.length());
+                int sim = -1;
+                String relation = null;
+                if (minLen >= 6 && (normText.contains(rn) || rn.contains(normText))) {
+                    int ratio = (int) Math.round(100.0 * minLen / maxLen);
+                    if (ratio >= 45 || minLen >= 12) {
+                        sim = Math.max(ratio, 50);
+                        relation = "contain";
+                    }
+                }
+                if (sim < 0) {
+                    if (minLen < 5 || maxLen > 300 || (double) minLen / maxLen < 0.78) continue;
+                    Set<String> rb = bigrams.get(r.get("id"));
+                    int overlap = 0;
+                    for (String g : tb) if (rb.contains(g)) overlap++;
+                    if (overlap < 3 || (2.0 * overlap / (tb.size() + rb.size())) < 0.30) continue;
+                    int dist = levenshtein(rn, normText);
+                    double s = 1.0 - dist / (double) maxLen;
+                    if (s >= 0.85) {
+                        sim = (int) Math.round(s * 100);
+                        relation = "similar";
+                    }
+                }
+                if (sim >= 0) {
+                    Map<String, Object> m = brief(r);
+                    m.put("similarity", sim);
+                    m.put("relation", relation);
+                    hits.add(m);
+                }
+            }
+            hits.sort((a, b) -> {
+                int c = Integer.compare(inum(b.get("similarity")), inum(a.get("similarity")));
+                return c != 0 ? c : Long.compare(lnum(a.get("id")), lnum(b.get("id")));
+            });
+            return hits.size() > limit ? new ArrayList<>(hits.subList(0, limit)) : hits;
+        }
+
+        private static Set<String> bigramsOf(String s) {
+            Set<String> set = new HashSet<>();
+            for (int i = 0; i + 2 <= s.length(); i++) set.add(s.substring(i, i + 2));
+            if (s.length() == 1) set.add(s);
+            return set;
+        }
+
+        private static int levenshtein(String a, String b) {
+            int[] prev = new int[b.length() + 1];
+            int[] cur = new int[b.length() + 1];
+            for (int j = 0; j <= b.length(); j++) prev[j] = j;
+            for (int i = 1; i <= a.length(); i++) {
+                cur[0] = i;
+                char ca = a.charAt(i - 1);
+                for (int j = 1; j <= b.length(); j++) {
+                    int cost = ca == b.charAt(j - 1) ? 0 : 1;
+                    cur[j] = Math.min(Math.min(cur[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
+                }
+                int[] tmp = prev; prev = cur; cur = tmp;
+            }
+            return prev[b.length()];
+        }
     }
 
     private String briefError(Exception e) {

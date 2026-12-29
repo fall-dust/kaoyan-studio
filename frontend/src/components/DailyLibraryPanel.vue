@@ -3,7 +3,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import {
   NDrawer, NDrawerContent, NTabs, NTabPane, NCard, NButton, NInput, NInputNumber, NSelect, NSwitch,
   NSpace, NTag, NTooltip, NModal, NForm, NFormItem, NGrid, NGridItem, NCheckbox, NCheckboxGroup, NPagination, NEmpty,
-  NRadioGroup, NRadioButton, NAlert, NColorPicker, NProgress, useMessage,
+  NRadioGroup, NRadioButton, NAlert, NColorPicker, NProgress, NSpin, useMessage,
 } from 'naive-ui'
 import { dailyApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
@@ -306,7 +306,24 @@ const lineModalTitle = computed(() => {
   return lineScope.value === 'mine' ? '新建我的私有句' : '新建公共句'
 })
 
+const linePrecheck = ref<any>({ pubExact: null, similars: [], mineExactId: null })
+const linePrechecking = ref(false)
+
+function resetLinePrecheck() {
+  linePrecheck.value = { pubExact: null, similars: [], mineExactId: null }
+}
+
+async function runLinePrecheck() {
+  const text = lineForm.text.trim()
+  if (!text) { resetLinePrecheck(); return }
+  linePrechecking.value = true
+  try {
+    linePrecheck.value = await dailyApi.dedupPrecheck(text)
+  } catch {} finally { linePrechecking.value = false }
+}
+
 function openLineModal(l?: any, targetScope?: 'mine' | 'public') {
+  resetLinePrecheck()
   const scope: 'mine' | 'public' = l ? (l.isPrivate ? 'mine' : 'public') : (targetScope || 'mine')
   lineScope.value = scope
   lineForm.id = l?.id ?? null
@@ -389,40 +406,90 @@ function recommendLine(l: any) {
     }, '确认撤回')
     return
   }
+  if (l.pubExact) {
+    openPublicDetailModal(l.pubExact.id, l)
+    return
+  }
   plainConfirm(
     '推荐这句到全站公共库？',
-    '推荐后会进入管理员的「投稿收编」列表，由管理员审核收编。普通用户不能直接写入公共库；收编只会新增一条独立公共句，你的私有原句保持不变。',
+    '推荐后会进入管理员的「投稿收编」列表，由管理员审核收编。若提交时公共库已存在相同原句（忽略标点/空格后正文一致），系统会直接拦截重复投稿，并为你打开已有公共句供核对反馈；你的私有原句保持不变。',
     async () => {
-      await dailyApi.recommendLine(l.id, 'request')
-      message.success('已推荐到公共库投稿箱')
-      await refreshLists(false)
+      try {
+        await dailyApi.recommendLine(l.id, 'request')
+        message.success('已推荐到公共库投稿箱')
+      } catch (e: any) {
+        message.warning(e?.message || '推荐未成功，请稍后重试')
+      }
+      await refreshLists(true)
     },
     '确认推荐',
   )
+}
+
+/* ---------------- 已有公共句查看 / 对照弹窗（投稿撞重、私有句已入公共库共用） ---------------- */
+const pubCompareShow = ref(false)
+const pubCompareLoading = ref(false)
+const pubCompareLine = ref<any>(null)
+const pubCompareSource = ref<any>(null)
+
+async function openPublicDetailModal(pubId: number, sourceLine?: any) {
+  pubCompareShow.value = true
+  pubCompareLoading.value = true
+  pubCompareSource.value = sourceLine || null
+  pubCompareLine.value = null
+  try {
+    pubCompareLine.value = await dailyApi.lineDetail(pubId)
+  } catch {} finally { pubCompareLoading.value = false }
+}
+
+function locatePublicLineInLibrary(pubLine: any) {
+  pubCompareShow.value = false
+  activeTab.value = 'public'
+  filterCat.value = null
+  keyword.value = String(pubLine?.text || '').slice(0, 12)
+  page.value = 1
+  loadLines()
+}
+
+function feedbackOnPublicLine(pubLine: any) {
+  pubCompareShow.value = false
+  openPublicFeedback(pubLine)
 }
 
 /* ---------------- 直接入公共库弹窗（管理员直发私有句 + 收编投稿共用） ---------------- */
 const publishModalShow = ref(false)
 const publishingLine = ref<any>(null)
 const publishing = ref(false)
+const publishSimilars = ref<any[]>([])
 const publishForm = reactive({ categoryCode: null as string | null, autoCheck: true })
 
 function openPublishModal(l: any, defaultAutoCheck = true) {
   publishingLine.value = l
+  publishSimilars.value = []
   publishForm.categoryCode = null
   publishForm.autoCheck = defaultAutoCheck && canAi.value
   publishModalShow.value = true
 }
 
-async function submitPublish() {
+async function submitPublish(forceNew = false) {
   if (!publishingLine.value || publishing.value) return
   publishing.value = true
   try {
     const r: any = await dailyApi.publishLine(publishingLine.value.id, {
       categoryCode: publishForm.categoryCode || undefined,
       autoCheck: publishForm.autoCheck && canAi.value,
+      forceNew,
     })
-    if (r.existed) message.info(r.message)
+    if (r.needConfirm) {
+      publishSimilars.value = r.similars || []
+      message.warning('发现疑似相似的公共句，请先对照确认是否属于同一句')
+      return
+    }
+    publishSimilars.value = []
+    if (r.existed) {
+      if (r.merged) message.success(r.message)
+      else message.info(r.message)
+    }
     else if (r.autoCheckError) message.warning(r.message)
     else message.success(r.message || '已直接入公共句库')
     publishModalShow.value = false
@@ -488,7 +555,12 @@ const genCandidates = ref<any[]>([])
 const adoptingGen = ref(false)
 
 const genSelectedCount = computed(() => genCandidates.value.filter(c => c.checked && !c.exists && !c.adopted).length)
-const existPoolLabel = computed(() => genTargetScope.value === 'mine' ? '你的可见句库（公共+你的私有）已存在' : '公共句库已存在')
+const existPoolLabel = computed(() => genTargetScope.value === 'mine' ? '你的专属句库' : '公共句库')
+function similarBrief(s: any) {
+  const kind = s.relation === 'contain' ? '局部重合' : '文本相似'
+  const snippet = String(s.text || '').slice(0, 26)
+  return `#${s.id} · ${kind} ${s.similarity}% · ${snippet}${String(s.text || '').length > 26 ? '…' : ''}`
+}
 
 watch(genTargetScope, () => {
   genCandidates.value = []
@@ -752,16 +824,23 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
                   <span class="dl-cat-inline"><span class="dl-cat-dot" :style="{ backgroundColor: l.categoryColor || '#224D48' }" />{{ l.categoryLabel }}</span>
                   <NTag size="small" :type="ORIGIN_TYPES[l.origin] || 'default'" :bordered="false">{{ ORIGIN_LABELS[l.origin] || l.origin }}</NTag>
                   <NTag size="small" :type="l.verified ? 'success' : 'warning'" :bordered="false">{{ l.verified ? '已核' : '待核' }}</NTag>
+                  <NTag v-if="l.pubExact" size="tiny" type="info" :bordered="false">公共库已有</NTag>
+                  <NTooltip v-else-if="l.similars && l.similars.length">
+                    <template #trigger><NTag size="tiny" type="warning" :bordered="false">近似公共句 {{ l.similars[0].similarity }}%</NTag></template>
+                    <div v-for="s in l.similars" :key="s.id" style="max-width: 360px; margin-bottom: 4px">{{ similarBrief(s) }}</div>
+                  </NTooltip>
                   <span v-if="l.tags" class="muted-sm">{{ l.tags }}</span>
                 </NSpace>
                 <NSpace :size="6" align="center" :wrap="true">
                   <NTag v-if="l.recommendStatus === 'requested'" size="tiny" type="warning" :bordered="false">已投稿待收编</NTag>
                   <NTag v-else-if="l.recommendStatus === 'adopted'" size="tiny" type="success" :bordered="false">已入公共库 / 收编</NTag>
+                  <NButton v-if="l.adoptedPublicId" size="tiny" text type="primary" @click="openPublicDetailModal(l.adoptedPublicId, l)">查看公共版</NButton>
                   <NButton v-if="canAi" size="tiny" text type="info" :loading="checkingLineId === l.id" @click="checkOne(l)">{{ l.verified ? '复核' : 'AI 核对' }}</NButton>
                   <NButton v-if="!l.verified" size="tiny" text type="success" @click="markVerified(l, true)">标为已核</NButton>
                   <NButton v-else size="tiny" text @click="markVerified(l, false)">标待核</NButton>
-                  <NButton v-if="canWrite" size="tiny" text type="success" @click="openPublishModal(l, true)">直接入公共库</NButton>
-                  <NButton v-if="l.recommendStatus !== 'adopted'" size="tiny" text type="primary" @click="recommendLine(l)">
+                  <NButton v-if="canWrite" size="tiny" text type="success" @click="openPublishModal(l, true)">{{ l.pubExact ? '归并到公共库' : '直接入公共库' }}</NButton>
+                  <NButton v-if="l.pubExact && l.recommendStatus !== 'adopted'" size="tiny" text type="info" @click="openPublicDetailModal(l.pubExact.id, l)">对公共版反馈</NButton>
+                  <NButton v-else-if="!l.pubExact && l.recommendStatus !== 'adopted'" size="tiny" text type="primary" @click="recommendLine(l)">
                     {{ l.recommendStatus === 'requested' ? '撤回推荐' : '推荐到公共库' }}
                   </NButton>
                   <NButton size="tiny" secondary @click="openLineModal(l)">编辑</NButton>
@@ -830,7 +909,15 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
                         <span class="muted-sm">{{ c.adopted ? '已采纳入库' : (c.exists ? existPoolLabel + '，已跳过' : '待采纳（可编辑下方文本）') }}</span>
                       </NCheckbox>
                     </div>
-                    <NInput v-model:value="c.text" type="textarea" size="small" :autosize="{ minRows: 2, maxRows: 4 }" style="margin-top: 6px" :disabled="c.adopted" />
+                    <div style="margin-top: 6px">
+                  <span class="muted-sm">{{ c.adopted ? '已采纳入库' : (c.exists ? existPoolLabel + '，已跳过' : '待采纳（可编辑下方文本）') }}</span>
+                  <NTag v-if="!c.exists && c.inPublic" size="tiny" type="info" :bordered="false" style="margin-left: 6px">公共库已有，采纳即收为私有副本</NTag>
+                  <NTooltip v-if="!c.exists && c.similars && c.similars.length">
+                    <template #trigger><NTag size="tiny" type="warning" :bordered="false" style="margin-left: 6px">疑似近似公共句（{{ c.similars[0].similarity }}%）</NTag></template>
+                    <div v-for="s in c.similars" :key="s.id" style="max-width: 360px; margin-bottom: 4px">{{ similarBrief(s) }}</div>
+                  </NTooltip>
+                </div>
+                <NInput v-model:value="c.text" type="textarea" size="small" :autosize="{ minRows: 2, maxRows: 4 }" style="margin-top: 6px" :disabled="c.adopted" />
                     <NSpace style="margin-top: 6px" :size="6">
                       <NInput v-model:value="c.characterName" size="tiny" placeholder="角色/作者" style="width: 110px" :disabled="c.adopted" />
                       <NInput v-model:value="c.source" size="tiny" placeholder="作品/出处" style="width: 200px" :disabled="c.adopted" />
@@ -865,6 +952,11 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
                     <NCheckbox v-model:checked="c.checked" :disabled="c.exists || c.adopted">
                       <span class="muted-sm">{{ c.adopted ? '已导入' : (c.exists ? existPoolLabel + '，跳过' : '待导入') }}</span>
                     </NCheckbox>
+                    <NTag v-if="!c.exists && c.inPublic" size="tiny" type="info" :bordered="false" style="margin-left: 6px">公共库已有，采纳即收为私有副本</NTag>
+                    <NTooltip v-if="!c.exists && c.similars && c.similars.length">
+                      <template #trigger><NTag size="tiny" type="warning" :bordered="false" style="margin-left: 6px">疑似近似公共句（{{ c.similars[0].similarity }}%）</NTag></template>
+                      <div v-for="s in c.similars" :key="s.id" style="max-width: 360px; margin-bottom: 4px">{{ similarBrief(s) }}</div>
+                    </NTooltip>
                     <NInput v-model:value="c.text" type="textarea" size="small" :autosize="{ minRows: 2, maxRows: 3 }" style="margin-top: 6px" :disabled="c.adopted" />
                     <NSpace style="margin-top: 6px" :size="6">
                       <NInput v-model:value="c.characterName" size="tiny" placeholder="人物/作者" style="width: 110px" :disabled="c.adopted" />
@@ -976,6 +1068,14 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
               <div class="dl-line-text">{{ l.text }}</div>
               <div v-if="l.characterName || l.source" class="muted-sm" style="margin-top: 4px">—— {{ [l.characterName, l.source].filter(Boolean).join(' · ') }}</div>
               <div v-if="l.note" class="muted-sm" style="margin-top: 4px">背景：{{ l.note }}</div>
+              <NAlert v-if="l.pubExact" type="warning" :bordered="false" size="small" style="margin-top: 8px">
+                <div>公共句库已存在相同原句（条目 #{{ l.pubExact.id }}，忽略标点/空格后正文一致），收编不会重复新建，会把本句里更完整的空字段补进该公共句。</div>
+                <div style="margin-top: 4px; color: var(--ink-primary)">公共原句：{{ l.pubExact.text }}</div>
+                <NButton size="tiny" secondary style="margin-top: 6px" @click="openPublicDetailModal(l.pubExact.id, l)">对照公共原句</NButton>
+              </NAlert>
+              <NAlert v-else-if="l.similars && l.similars.length" type="info" :bordered="false" size="small" style="margin-top: 8px" title="疑似与以下公共句相似（请对照后再收编）">
+                <div v-for="s in l.similars" :key="s.id" style="margin-top: 3px">{{ similarBrief(s) }}</div>
+              </NAlert>
             </div>
           </div>
           <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 12px">
@@ -1079,8 +1179,18 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
           <div class="muted-sm" style="margin-bottom: 12px">
             <template v-if="publishingLine.ownerName">作者：{{ publishingLine.ownerName }} · </template>原分类：{{ publishingLine.categoryLabel }}<template v-if="publishingLine.source"> · {{ publishingLine.source }}</template>
           </div>
-          <NAlert type="info" :bordered="false" size="small" style="margin-bottom: 12px">
-            将在全站公共句库新建一条独立公共句（与已有公共句按正文哈希自动去重），原私有句保持不变并标记「已入公共库 / 收编」。分类不会写入对方的分类行 ID。
+          <NAlert v-if="publishingLine?.pubExact" type="warning" :bordered="false" size="small" style="margin-bottom: 12px">
+            公共句库已存在相同原句（#{{ publishingLine.pubExact.id }}，忽略标点/空格后正文一致）。本次不会重复新建公共句：只会把你这句里公共句缺失的角色/作者、出处、原文、背景或标签补入该公共句，并关联到你的私有原句。
+          </NAlert>
+          <NAlert v-else type="info" :bordered="false" size="small" style="margin-bottom: 12px">
+            将在全站公共句库新建一条独立公共句（按强规范化正文指纹去重），原私有句保持不变并关联公共句 ID。若发现疑似近似的公共句会先请你确认。
+          </NAlert>
+          <NAlert v-if="publishSimilars.length" type="warning" :bordered="false" size="small" title="发现疑似相似的公共句，请对照确认" style="margin-bottom: 12px">
+            <div v-for="s in publishSimilars" :key="s.id" style="margin-top: 6px">
+              <div style="font-weight: 600">{{ similarBrief(s) }}</div>
+              <div style="color: var(--ink-primary)">{{ s.text }}</div>
+            </div>
+            <div class="muted-sm" style="margin-top: 6px">如果它们其实应当合并，请点「取消」不要入库；如果确认是不同的句子（如不同译本或完整版），可点右下角「仍作为新句入库」。</div>
           </NAlert>
           <NForm label-placement="top" size="small">
             <NFormItem label="公共句归属分类代码（从你自己的分类字典选，公共库抽取与筛选按该代码关联）">
@@ -1101,7 +1211,9 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
         <template #footer>
           <div style="display:flex; justify-content:flex-end; gap:8px">
             <NButton @click="publishModalShow = false">取消</NButton>
-            <NButton type="primary" :loading="publishing" :disabled="publishing" @click="submitPublish">确认入公共库</NButton>
+            <NButton type="primary" :loading="publishing" :disabled="publishing" @click="submitPublish(publishSimilars.length > 0)">
+              {{ publishingLine?.pubExact ? '确认归并到公共原句' : (publishSimilars.length ? '仍作为新句入库' : '确认入公共库') }}
+            </NButton>
           </div>
         </template>
       </NModal>
@@ -1113,7 +1225,24 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
         </NAlert>
         <NForm label-placement="top" size="small">
           <NFormItem label="所属分类（从你的分类字典选择）"><NSelect v-model:value="lineForm.categoryCode" :options="lineCatOptions" /></NFormItem>
-          <NFormItem label="句子正文"><NInput v-model:value="lineForm.text" type="textarea" :autosize="{ minRows: 3, maxRows: 6 }" /></NFormItem>
+          <NFormItem label="句子正文">
+            <div style="width: 100%">
+              <NInput v-model:value="lineForm.text" type="textarea" :autosize="{ minRows: 3, maxRows: 6 }" @blur="runLinePrecheck" />
+              <div v-if="linePrechecking" class="muted-sm" style="margin-top: 4px">正在比对公共句库重复情况…</div>
+              <NAlert v-if="linePrecheck.mineExactId && linePrecheck.mineExactId !== lineForm.id && lineScope === 'mine'" type="warning" :bordered="false" size="small" style="margin-top: 8px">
+                你的专属句库已经收过这句（条目 #{{ linePrecheck.mineExactId }}，忽略标点/空格后正文相同），保存时会被拦截去重。
+              </NAlert>
+              <NAlert v-else-if="linePrecheck.pubExact" type="info" :bordered="false" size="small" style="margin-top: 8px">
+                <div>公共句库已有这句原句（条目 #{{ linePrecheck.pubExact.id }}）：
+                  <NButton size="tiny" text type="primary" @click="openPublicDetailModal(linePrecheck.pubExact.id)">查看公共版</NButton>
+                </div>
+                <div class="muted-sm" style="margin-top: 2px">仍可保存到你的私有句库并归入自己的分类；混合抽句会按文本指纹合并去重，不会和公共版重复抽到。</div>
+              </NAlert>
+              <NAlert v-else-if="linePrecheck.similars && linePrecheck.similars.length" type="warning" :bordered="false" size="small" style="margin-top: 8px" title="与公共库下列句子疑似相似（不会拦截保存，仅供参考）">
+                <div v-for="s in linePrecheck.similars" :key="s.id" style="margin-top: 3px">{{ similarBrief(s) }}</div>
+              </NAlert>
+            </div>
+          </NFormItem>
           <NGrid cols="2" x-gap="12">
             <NGridItem><NFormItem label="角色 / 作者"><NInput v-model:value="lineForm.characterName" /></NFormItem></NGridItem>
             <NGridItem><NFormItem label="出处"><NInput v-model:value="lineForm.source" /></NFormItem></NGridItem>
@@ -1130,7 +1259,42 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
           </div>
         </template>
       </NModal>
+
     </NDrawerContent>
+
+      <!-- 已有公共句查看 / 投稿撞重对照弹窗 -->
+      <NModal v-model:show="pubCompareShow" preset="card" :title="pubCompareSource ? '公共句库已有相同原句' : '公共句详情'" style="width: min(600px, 94vw)">
+        <NSpin :show="pubCompareLoading">
+          <div v-if="pubCompareSource" style="margin-bottom: 12px">
+            <div class="muted-sm" style="margin-bottom: 4px">你私有的原句（保持不变，不会被删除）：</div>
+            <blockquote style="margin: 0; font-size: 14px; line-height: 1.7; padding: 8px 12px; background: var(--paper-bg-soft); border-left: 3px solid var(--border-soft)">{{ pubCompareSource.text }}</blockquote>
+          </div>
+          <template v-if="pubCompareLine">
+            <NAlert type="info" :bordered="false" size="small" style="margin-bottom: 12px">
+              {{ pubCompareSource ? '这句原句在全站公共句库中已经存在（忽略标点、空格、引号后正文一致），无需重复投稿。' : '以下为全站公共句库中的原句。' }}
+            </NAlert>
+            <div style="font-size: 16px; line-height: 1.8; font-weight: 600">{{ pubCompareLine.text }}</div>
+            <div class="muted-sm" style="margin-top: 6px">
+              条目 #{{ pubCompareLine.id }} · {{ pubCompareLine.categoryLabel }} ·
+              <NTag size="tiny" :type="pubCompareLine.verified ? 'success' : 'warning'" :bordered="false">{{ pubCompareLine.verified ? '已核' : '待核' }}</NTag>
+            </div>
+            <div v-if="pubCompareLine.characterName || pubCompareLine.source" class="muted-sm" style="margin-top: 6px">—— {{ [pubCompareLine.characterName, pubCompareLine.source].filter(Boolean).join(' · ') }}</div>
+            <div v-if="pubCompareLine.originalText" class="muted-sm" style="margin-top: 6px; font-style: italic">原文：{{ pubCompareLine.originalText }}</div>
+            <div v-if="pubCompareLine.note" class="muted-sm" style="margin-top: 6px">背景：{{ pubCompareLine.note }}</div>
+            <div class="muted-sm" style="margin-top: 12px">若公共版的出处、原文或文字有误，请直接提交核对/修正反馈，管理员核实后会统一修订公共句。</div>
+          </template>
+          <NEmpty v-else-if="!pubCompareLoading" description="公共句加载失败或已被移除" size="small" />
+        </NSpin>
+        <template #footer>
+          <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap">
+            <NButton v-if="pubCompareLine" secondary @click="locatePublicLineInLibrary(pubCompareLine)">去公共句库定位</NButton>
+            <NSpace size="small">
+              <NButton @click="pubCompareShow = false">关闭</NButton>
+              <NButton v-if="pubCompareLine" type="primary" @click="feedbackOnPublicLine(pubCompareLine)">对公共版核对 / 反馈</NButton>
+            </NSpace>
+          </div>
+        </template>
+      </NModal>
 
     <NModal v-model:show="fbModalShow" preset="card" title="公共句核对与意见反馈" style="width: min(520px, 94vw)" :bordered="false">
       <template v-if="fbTarget">
