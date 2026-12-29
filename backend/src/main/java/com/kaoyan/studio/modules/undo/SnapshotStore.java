@@ -26,6 +26,7 @@ public class SnapshotStore {
         PK_MAP.put("studio_bank_group", List.of("id"));
         PK_MAP.put("studio_view_group", List.of("id"));
         PK_MAP.put("studio_bank", List.of("id"));
+        PK_MAP.put("studio_share_pack_import", List.of("id"));
         PK_MAP.put("studio_question", List.of("id"));
         // AI 精讲：题目 -> 运行 -> 文档/步骤（撤回插回顺序必须满足外键）
         PK_MAP.put("studio_tutor_run", List.of("id"));

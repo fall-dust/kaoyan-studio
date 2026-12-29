@@ -299,6 +299,8 @@ public class UndoService {
                 deleted.put("studio_view_source", jdbc.queryForList("SELECT * FROM studio_view_source WHERE bank_id IN " + in, ids.toArray()));
                 deleted.put("studio_bank_item", jdbc.queryForList("SELECT * FROM studio_bank_item WHERE bank_id IN " + in, ids.toArray()));
                 deleted.put("studio_bank", jdbc.queryForList("SELECT * FROM studio_bank WHERE id IN " + in, ids.toArray()));
+                // 外键会在删题库时把引入主表的 local_bank_id 置 NULL，必须先存修改前旧值供撤回恢复。
+                snapshots.merge(updatedBefore, jdbc.queryForList("SELECT * FROM studio_share_pack_import WHERE local_bank_id IN " + in, ids.toArray()), "studio_share_pack_import");
                 jdbc.update("DELETE FROM studio_view_source WHERE bank_id IN " + in, ids.toArray());
                 jdbc.update("DELETE FROM studio_bank_item WHERE bank_id IN " + in, ids.toArray());
                 jdbc.update("DELETE FROM studio_bank WHERE id IN " + in, ids.toArray());

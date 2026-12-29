@@ -43,7 +43,7 @@ class ReferenceIntegrityMySqlTest {
     @BeforeEach
     void login() {
         StudioPrincipal principal = new StudioPrincipal(uid, uid, uid, "", true,
-                List.of("study:self", "content:read", "content:write", "system:admin"));
+                List.of("study:self", "content:read", "content:write", "library:own", "system:admin"));
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()));
     }
@@ -179,6 +179,49 @@ class ReferenceIntegrityMySqlTest {
 
         jdbc.update("DELETE FROM studio_bank WHERE id=?", bankId);
         assertEquals(1, count("SELECT COUNT(*) FROM studio_share_pack_import WHERE pack_id=? AND local_bank_id IS NULL", packId));
+    }
+
+    @Test
+    void bankDeleteUndoRestoresImportLocalBankLinkAfterSetNullCascade() {
+        long q = insertQuestion("bank-link", uid);
+        long bankId = insertBank("link-bank", uid);
+        jdbc.update("INSERT INTO studio_bank_item(bank_id, question_id) VALUES(?,?)", bankId, q);
+        long[] ids = insertPackMapping("pk" + suffix + "b", bankId, q);
+        packIds.add(ids[0]);
+
+        Map<String, Object> preview = undoService.preview("BANK_DELETE", Map.of("ids", List.of(bankId)));
+        String batchCode = String.valueOf(preview.get("batchCode"));
+        batchCodes.add(batchCode);
+        undoService.execute(batchCode);
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_bank WHERE id=?", bankId));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_share_pack_import WHERE local_bank_id IS NULL AND pack_id=?", ids[0]));
+
+        undoService.undo(batchCode);
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_bank WHERE id=?", bankId), "撤回应恢复题库");
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_share_pack_import WHERE pack_id=? AND local_bank_id=?", ids[0], bankId),
+                "SET NULL 外键引起的引入目标题库变更也必须随撤回恢复");
+    }
+
+    @Test
+    void viewDeleteUndoRestoresSessionsAndTheirOriginalViewId() {
+        long q = insertQuestion("view-delete", uid);
+        long viewId = insertView("vd");
+        jdbc.update("INSERT INTO studio_view_item(view_id, question_id) VALUES(?,?)", viewId, q);
+        long sessionId = insertSession("vs", 1, "GRADED", 1);
+        jdbc.update("UPDATE studio_study_session SET view_id=? WHERE id=?", viewId, sessionId);
+        insertSessionItem(sessionId, q, 1, "A", 2);
+
+        Map<String, Object> preview = undoService.preview("VIEW_DELETE", Map.of("ids", List.of(viewId)));
+        String batchCode = String.valueOf(preview.get("batchCode"));
+        batchCodes.add(batchCode);
+        undoService.execute(batchCode);
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_view_def WHERE id=?", viewId));
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_study_session WHERE id=?", sessionId));
+
+        undoService.undo(batchCode);
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_view_def WHERE id=?", viewId));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_study_session WHERE id=? AND view_id=?", sessionId, viewId));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_study_session_item WHERE session_id=?", sessionId));
     }
 
     private long insertQuestion(String tag, String owner) {
