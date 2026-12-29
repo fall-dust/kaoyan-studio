@@ -156,9 +156,9 @@ onBeforeUnmount(stopAuto)
 <style scoped>
 .tpd-wrap {
   margin: 14px 0;
-  border: 1px solid var(--n-border-color, rgba(34, 77, 72, 0.16));
+  border: 1px solid var(--border-soft);
   border-radius: 10px;
-  background: rgba(250, 248, 242, 0.45);
+  background: var(--paper-bg-soft);
   overflow: hidden;
 }
 .tpd-cap {
@@ -167,8 +167,8 @@ onBeforeUnmount(stopAuto)
   align-items: center;
   gap: 8px;
   padding: 7px 12px;
-  border-bottom: 1px solid rgba(34, 77, 72, 0.1);
-  background: rgba(34, 77, 72, 0.04);
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--brand-soft);
   font-size: 12px;
 }
 .tpd-tag {
@@ -177,12 +177,12 @@ onBeforeUnmount(stopAuto)
   padding: 1px 8px;
   border-radius: 999px;
   font-weight: 600;
-  color: #224d48;
-  background: rgba(34, 77, 72, 0.1);
+  color: var(--brand);
+  background: var(--brand-soft);
 }
-.tpd-tag.anim { color: #8f3324; background: rgba(181, 71, 54, 0.12); }
-.tpd-tag.steps { color: #224d48; background: rgba(34, 77, 72, 0.14); }
-.tpd-note { color: var(--n-text-color-3, #7a7a72); flex: 1 1 auto; }
+.tpd-tag.anim { color: var(--accent); background: var(--accent-soft); }
+.tpd-tag.steps { color: var(--brand); background: var(--brand-soft); }
+.tpd-note { color: var(--ink-muted); flex: 1 1 auto; }
 .tpd-ctrls { display: inline-flex; gap: 4px; }
 
 .tpd-svg {
@@ -190,7 +190,7 @@ onBeforeUnmount(stopAuto)
   overflow-x: auto;
   outline: none;
 }
-.tpd-svg:focus-visible { box-shadow: inset 0 0 0 2px rgba(34, 77, 72, 0.28); border-radius: 8px; }
+.tpd-svg:focus-visible { box-shadow: inset 0 0 0 2px var(--brand-border); border-radius: 8px; }
 .tpd-svg :deep(svg) {
   display: block;
   width: 100%;
@@ -201,8 +201,8 @@ onBeforeUnmount(stopAuto)
 
 .tpd-bar {
   padding: 8px 12px 10px;
-  border-top: 1px dashed rgba(34, 77, 72, 0.16);
-  background: rgba(255, 255, 255, 0.5);
+  border-top: 1px dashed var(--border-soft);
+  background: var(--paper-card);
 }
 .tpd-controls {
   display: flex;
@@ -216,7 +216,7 @@ onBeforeUnmount(stopAuto)
   margin-top: 8px;
   padding: 7px 11px;
   border-radius: 7px;
-  background: rgba(34, 77, 72, 0.06);
+  background: var(--brand-soft);
   font-size: 13px;
   line-height: 1.55;
   min-height: 38px;
@@ -224,7 +224,7 @@ onBeforeUnmount(stopAuto)
   display: flex;
   align-items: baseline;
   gap: 8px;
-  color: var(--n-text-color-1, #1f2d3d);
+  color: var(--ink-primary);
 }
-.tpd-note-no { flex: none; font-weight: 600; color: #224d48; font-size: 12px; }
+.tpd-note-no { flex: none; font-weight: 600; color: var(--nav-accent); font-size: 12px; }
 </style>

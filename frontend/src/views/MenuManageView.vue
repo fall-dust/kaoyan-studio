@@ -868,7 +868,7 @@ function openMountModal(v?: any | null, parentId?: number | null) {
 .mm-count-pill { font-size: 12px; color: var(--ink-muted); background: var(--paper-card); border: 1px solid var(--border-soft); border-radius: 20px; padding: 2px 10px; }
 .mm-hidden-pill { font-size: 12px; color: var(--ink-muted); background: var(--paper-bg-soft); border-radius: 20px; padding: 2px 10px; }
 .mm-sub-line { display: flex; align-items: center; gap: 8px; font-size: 12.5px; margin-top: 8px; }
-.live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--rail-active); box-shadow: 0 0 0 3px var(--brand-soft); flex-shrink: 0; }
+.live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--nav-accent); box-shadow: 0 0 0 3px var(--brand-soft); flex-shrink: 0; }
 .mm-label { font-size: 12.5px; color: var(--ink-secondary); }
 .mm-muted-sm { font-size: 11.5px; color: var(--ink-muted); }
 

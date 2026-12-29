@@ -425,7 +425,7 @@ function insertFormula() {
 
 <style scoped>
 .md-wrap { position: relative; width: 100%; }
-.md-wrap :deep(.md-editor-dark) { --md-bk-color: #1c2129; --md-color: #eceae3; }
+.md-wrap :deep(.md-editor-dark) { --md-bk-color: var(--paper-card); --md-color: var(--ink-primary); }
 .md-wrap :deep(.default-theme) { --md-color: var(--ink-primary); --md-bk-color: var(--paper-card); }
 .img-size-tb-trigger { display: inline-flex; align-items: center; justify-content: center; }
 .imgs-field { margin-bottom: 12px; }

@@ -3,7 +3,7 @@ import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NForm, NFormItem, NInput, NButton, NAlert, NTabs, NTab, NPopover, NSpin, useMessage } from 'naive-ui'
 import { useAuthStore } from '@/stores/auth'
-import { useThemeStore, PRESETS } from '@/stores/theme'
+import { useThemeStore, LIGHT_PRESETS, DARK_PRESETS } from '@/stores/theme'
 import { authApi } from '@/api'
 import AppIcon from '@/components/AppIcon.vue'
 
@@ -23,6 +23,10 @@ const submitAttempted = ref(false)
 const capsLock = ref(false)
 const passwordFocused = ref(false)
 const skinPopoverOpen = ref(false)
+const skinGroups = [
+  { key: 'light', title: '明色主题', items: LIGHT_PRESETS },
+  { key: 'dark', title: '暗夜主题', items: DARK_PRESETS },
+]
 
 const loginForm = reactive({ username: '', password: '' })
 const regForm = reactive({ username: '', displayName: '', password: '', confirmPassword: '' })
@@ -351,7 +355,7 @@ function onPasswordKey(e: KeyboardEvent) {
         <div class="right-toolbar">
           <span class="toolbar-caption">{{ mode === 'login' ? '登录你的学习档案' : '新账号默认开通考生权限' }}</span>
           <div class="toolbar-actions">
-            <NPopover v-model:show="skinPopoverOpen" trigger="click" placement="bottom-end" :width="236">
+            <NPopover v-model:show="skinPopoverOpen" trigger="click" placement="bottom-end" :width="248">
               <template #trigger>
                 <NButton quaternary size="small" class="theme-entry" title="选择书斋主题（明暗与配色随主题统一切换）" aria-label="选择书斋主题">
                   <template #icon><AppIcon name="Palette" :size="16" /></template>
@@ -360,19 +364,25 @@ function onPasswordKey(e: KeyboardEvent) {
               </template>
               <div class="skin-popover">
                 <div class="skin-popover-title">书斋主题</div>
-                <div class="skin-popover-sub">配色与明暗随主题统一设定</div>
-                <button
-                  v-for="p in PRESETS"
-                  :key="p.key"
-                  type="button"
-                  class="skin-option"
-                  :class="{ active: theme.presetKey === p.key }"
-                  @click="chooseTheme(p.key)"
-                >
-                  <span class="skin-dot" :style="{ background: p.railBg, boxShadow: `inset 0 0 0 4px ${p.card}` }"></span>
-                  <span class="skin-name">{{ p.name }}</span>
-                  <AppIcon v-if="theme.presetKey === p.key" name="Check" :size="14" />
-                </button>
+                <div class="skin-popover-sub">配色与明暗随主题统一设定 · 共 {{ LIGHT_PRESETS.length + DARK_PRESETS.length }} 套</div>
+                <div class="skin-scroll">
+                  <template v-for="g in skinGroups" :key="g.key">
+                    <div class="skin-group-title">{{ g.title }} · {{ g.items.length }} 套</div>
+                    <button
+                      v-for="p in g.items"
+                      :key="p.key"
+                      type="button"
+                      class="skin-option"
+                      :class="{ active: theme.presetKey === p.key }"
+                      @click="chooseTheme(p.key)"
+                    >
+                      <span class="skin-dot" :style="{ background: p.railBg, boxShadow: `inset 0 0 0 4px ${p.card}` }"></span>
+                      <span class="skin-name">{{ p.name }}</span>
+                      <span class="skin-desc">{{ p.dark ? '暗夜' : '明色' }}</span>
+                      <AppIcon v-if="theme.presetKey === p.key" name="Check" :size="14" />
+                    </button>
+                  </template>
+                </div>
               </div>
             </NPopover>
           </div>
@@ -600,7 +610,7 @@ function onPasswordKey(e: KeyboardEvent) {
 .brand-row { position: relative; z-index: 1; display: flex; align-items: center; gap: 14px; }
 .brand-seal {
   width: 50px; height: 50px; display: inline-flex; align-items: center; justify-content: center;
-  background: var(--accent); color: #fff; font-family: var(--font-serif); font-size: 27px; font-weight: 800;
+  background: var(--accent); color: var(--accent-ink); font-family: var(--font-serif); font-size: 27px; font-weight: 800;
   border-radius: 12px; box-shadow: 0 0 0 4px rgba(255,255,255,.06); flex-shrink: 0;
 }
 .brand-name { font-family: var(--font-serif); font-size: 25px; font-weight: 700; letter-spacing: 3px; }
@@ -684,7 +694,11 @@ function onPasswordKey(e: KeyboardEvent) {
 
 .skin-popover { padding: 2px 0; }
 .skin-popover-title { font-size: 12.5px; font-weight: 600; color: var(--ink-primary); padding: 2px 8px 3px; }
-.skin-popover-sub { font-size: 11px; color: var(--ink-muted); padding: 0 8px 8px; border-bottom: 1px solid var(--border-soft); margin-bottom: 5px; }
+.skin-popover-sub { font-size: 11px; color: var(--ink-muted); padding: 0 8px 8px; border-bottom: 1px solid var(--border-soft); margin-bottom: 2px; }
+.skin-scroll { max-height: 424px; overflow-y: auto; padding-right: 2px; }
+.skin-group-title { font-size: 11px; font-weight: 600; color: var(--ink-muted); letter-spacing: .4px; padding: 7px 8px 4px; }
+.skin-scroll .skin-group-title:not(:first-child) { margin-top: 4px; border-top: 1px dashed var(--border-soft); padding-top: 9px; }
+.skin-desc { font-size: 10.5px; color: var(--ink-muted); flex-shrink: 0; }
 .theme-entry { font-size: 12px; color: var(--ink-secondary); }
 .skin-option {
   width: 100%; display: flex; align-items: center; gap: 9px; padding: 8px; border: 0; border-radius: 8px;

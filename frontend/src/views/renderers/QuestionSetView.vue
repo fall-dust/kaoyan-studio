@@ -1498,7 +1498,7 @@ onBeforeUnmount(() => {
 .qs-filter { padding: 8px 12px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
 .qs-pills { display: flex; gap: 6px; flex-wrap: wrap; }
 .qs-pill { border: 1px solid transparent; background: var(--paper-bg-soft); color: var(--ink-secondary); padding: 3px 10px; border-radius: 99px; font-size: 12px; cursor: pointer; }
-.qs-pill.on { background: var(--brand); color: #fff; }
+.qs-pill.on { background: var(--brand); color: var(--on-brand); }
 .qs-grid { display: grid; grid-template-columns: 196px minmax(0, 1fr); gap: 14px; align-items: start; }
 .qs-grid.qs-sheet-collapsed { grid-template-columns: 38px minmax(0, 1fr); gap: 12px; }
 @media (max-width: 1080px) { .qs-grid, .qs-grid.qs-sheet-collapsed { grid-template-columns: minmax(0, 1fr); } .qs-sheet-slot { display: none; } .mobile-sheet-btn { display: inline-flex !important; } }

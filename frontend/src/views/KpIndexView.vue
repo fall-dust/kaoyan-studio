@@ -343,8 +343,8 @@ function statusMeta(q: any) {
 .ov-num { font-size: 20px; font-weight: 700; color: var(--ink-primary); font-variant-numeric: tabular-nums; }
 .ov-lbl { font-size: 12px; color: var(--ink-muted); }
 .ov-sep { width: 1px; height: 20px; background: var(--border-soft, rgba(128,128,128,.25)); }
-.c-txt-ok { color: #16a34a !important; }
-.c-txt-bad { color: #dc2626 !important; }
+.c-txt-ok { color: var(--st-right-text) !important; }
+.c-txt-bad { color: var(--st-wrong-text) !important; }
 
 .kp-ctrl-bottom { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
 .kp-ctrl-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -353,7 +353,7 @@ function statusMeta(q: any) {
 .lg { display: inline-flex; align-items: center; gap: 5px; }
 .lg.muted { color: var(--ink-muted); }
 .dot { width: 9px; height: 9px; border-radius: 3px; display: inline-block; }
-.bg-ok { background: #22c55e; } .bg-bad { background: #ef4444; } .bg-part { background: #9ca3af; }
+.bg-ok { background: var(--st-right-text); } .bg-bad { background: var(--st-wrong-text); } .bg-part { background: var(--st-part-text); }
 
 .kp-scroll { overflow: auto; max-height: calc(100vh - 310px); border-radius: 10px; }
 .kp-table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 12px; color: var(--ink-primary); }
@@ -395,18 +395,18 @@ function statusMeta(q: any) {
   font-variant-numeric: tabular-nums; transition: transform .12s ease, box-shadow .12s ease;
 }
 .cell-chip:hover { transform: translateY(-1px); box-shadow: 0 2px 6px rgba(0,0,0,.16); }
-.cell-chip.c-ok { background: rgba(34,197,94,.16); color: #15803d; border-color: rgba(34,197,94,.38); }
-.cell-chip.c-bad { background: rgba(239,68,68,.14); color: #dc2626; border-color: rgba(239,68,68,.36); }
-.cell-chip.c-part { background: rgba(148,163,184,.18); color: var(--ink-muted); border-color: rgba(148,163,184,.35); }
+.cell-chip.c-ok { background: var(--st-right-bg); color: var(--st-right-text); border-color: var(--st-right-border); }
+.cell-chip.c-bad { background: var(--st-wrong-bg); color: var(--st-wrong-text); border-color: var(--st-wrong-border); }
+.cell-chip.c-part { background: var(--st-part-bg); color: var(--st-part-text); border-color: var(--st-part-border); }
 .cell-dot { color: var(--ink-muted); opacity: .3; }
 
 .sum-top { display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; color: var(--ink-muted); gap: 8px; }
 .sum-top b { font-weight: 600; }
 .sum-bar { height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--ink-muted) 14%, transparent); margin-top: 4px; overflow: hidden; }
 .sum-bar i { display: block; height: 100%; border-radius: 2px; }
-.b-ok { color: #16a34a !important; } .sum-bar i.b-ok { background: #22c55e !important; }
-.b-mid { color: #d97706 !important; } .sum-bar i.b-mid { background: #f59e0b !important; }
-.b-low { color: #dc2626 !important; } .sum-bar i.b-low { background: #ef4444 !important; }
+.b-ok { color: var(--st-right-text) !important; } .sum-bar i.b-ok { background: var(--st-right-text) !important; }
+.b-mid { color: var(--st-part-text) !important; } .sum-bar i.b-mid { background: var(--st-part-text) !important; }
+.b-low { color: var(--st-wrong-text) !important; } .sum-bar i.b-low { background: var(--st-wrong-text) !important; }
 .b-none { color: var(--ink-muted) !important; }
 
 .kp-modal-list { display: flex; flex-direction: column; gap: 8px; max-height: 62vh; overflow: auto; }
@@ -416,10 +416,4 @@ function statusMeta(q: any) {
 .mi-chap { color: var(--ink-muted); font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mi-score { font-size: 12px; color: var(--ink-primary); font-variant-numeric: tabular-nums; }
 .mi-link { font-size: 12px; color: var(--brand); }
-
-@media (prefers-color-scheme: dark) {
-  .cell-chip.c-ok { color: #4ade80; }
-  .cell-chip.c-bad { color: #f87171; }
-  .b-ok { color: #4ade80 !important; } .b-mid { color: #fbbf24 !important; } .b-low { color: #f87171 !important; }
-}
 </style>

@@ -809,7 +809,7 @@ function doSearch() {
     <!-- 左 2：232px 多级菜单面板（1:1 按菜单树 sortOrder 与层级原样呈现，可收起） -->
     <aside class="menu-panel" :class="{ closed: !panelOpen }" data-testid="menu-panel">
       <div class="mp-head">
-        <span class="mp-dot" :style="{ background: app.activeSubsystemId ? 'var(--rail-active)' : 'var(--ink-muted)' }"></span>
+        <span class="mp-dot" :style="{ background: app.activeSubsystemId ? 'var(--nav-accent)' : 'var(--ink-muted)' }"></span>
         <div class="mp-title" :title="activeSubObj ? activeSubObj.name : '全部空间（总览）'">
           {{ activeSubObj ? activeSubObj.name : '全部空间（总览）' }}
         </div>
@@ -1095,7 +1095,7 @@ function doSearch() {
 .sr-logo.active .seal { box-shadow: 0 0 0 2px var(--rail-active); }
 .seal {
   display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px;
-  background: #b54534; color: #f8f1e4; border: 1.5px solid rgba(248,241,228,.8);
+  background: var(--accent); color: var(--accent-ink); border: 1.5px solid rgba(248,241,228,.5);
   font-family: var(--font-serif); font-weight: 900; font-size: 20px; border-radius: 10px;
 }
 .sr-div { width: 28px; height: 1px; background: rgba(255,255,255,0.14); margin: 0 0 12px; flex-shrink: 0; }
@@ -1116,14 +1116,14 @@ function doSearch() {
 }
 /* 空间轨在任何主题预设下都是深色底（--rail-bg），统一使用深轨对比色，不按日间浅色误配 */
 .sr-item:hover { background: rgba(255,255,255,0.14); color: #fff; }
-.sr-item.active { background: #3fa796; color: #0b211d; }
-.sr-item.active:hover { background: #4ab5a4; color: #0b211d; }
-.sr-item.active .sr-name { color: #0b211d; font-weight: 600; }
+.sr-item.active { background: var(--rail-active-bg); color: var(--rail-active-ink); }
+.sr-item.active:hover { background: color-mix(in srgb, var(--rail-active-bg) 88%, #fff); color: var(--rail-active-ink); }
+.sr-item.active .sr-name { color: var(--rail-active-ink); font-weight: 600; }
 .sr-item.disabled { opacity: 0.42; }
 .sr-item.disabled:hover { opacity: 0.75; }
 .sr-bottom { padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.12); width: 100%; display: flex; flex-direction: column; align-items: center; gap: 6px; flex-shrink: 0; }
-.sr-add-space { color: rgba(76,196,173,0.95) !important; }
-.sr-add-space:hover { background: rgba(63,167,150,0.22) !important; color: #fff !important; }
+.sr-add-space { color: var(--rail-active) !important; }
+.sr-add-space:hover { background: color-mix(in srgb, var(--rail-active-bg) 22%, transparent) !important; color: #fff !important; }
 .sr-bottom :deep(.n-button) { color: rgba(255,255,255,0.78); }
 .sr-bottom :deep(.n-button:hover) { color: #fff; background: rgba(255,255,255,0.12); }
 
@@ -1161,7 +1161,7 @@ function doSearch() {
 }
 .topbar-left, .topbar-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .topbar-right { flex-shrink: 0; }
-.top-panel-btn.is-collapsed { color: var(--rail-active); background: var(--brand-soft); }
+.top-panel-btn.is-collapsed { color: var(--nav-accent); background: var(--brand-soft); }
 .nav-hist-btns { display: inline-flex; align-items: center; gap: 0; }
 .breadcrumb { display: flex; align-items: center; gap: 7px; font-size: 13px; margin-left: 4px; overflow: hidden; white-space: nowrap; }
 .bc-sec { color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
@@ -1182,7 +1182,7 @@ function doSearch() {
   display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 8px; cursor: pointer;
   font-size: 12.5px; color: var(--ink-primary); background: var(--paper-bg-soft); margin-bottom: 4px;
 }
-.custom-view-row:hover { background: var(--brand-soft); color: var(--rail-active); }
+.custom-view-row:hover { background: var(--brand-soft); color: var(--nav-accent); }
 .custom-view-row .cv-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pub-sub-label { font-size: 11px; color: var(--ink-muted); margin: 10px 0 6px; font-weight: 600; }
 .pub-custom-view {

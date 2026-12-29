@@ -71,13 +71,15 @@ function renderCharts() {
   if (!d.value) return
   const isDark = themeStore.dark
   const css = getComputedStyle(document.documentElement)
-  const cardBg = (css.getPropertyValue('--paper-card') || '').trim() || (isDark ? '#1c2129' : '#fdfbf6')
-  const axisColor = isDark ? '#c8d0da' : '#4a555b'
-  const labelColor = isDark ? '#e8edf3' : '#263033'
-  const axisLineColor = isDark ? '#4c5766' : '#cbd2d6'
-  const splitColor = isDark ? 'rgba(255,255,255,.075)' : 'rgba(34,60,56,.08)'
+  const readVar = (name: string, fallback: string) => (css.getPropertyValue(name) || '').trim() || fallback
+  const cardBg = readVar('--paper-card', isDark ? '#1c2129' : '#fdfbf6')
+  const cardHover = readVar('--paper-card-hover', isDark ? '#232935' : '#f8f5ee')
+  const axisColor = readVar('--ink-secondary', isDark ? '#c8d0da' : '#4a555b')
+  const labelColor = readVar('--ink-primary', isDark ? '#e8edf3' : '#263033')
+  const axisLineColor = readVar('--ink-muted', isDark ? '#4c5766' : '#cbd2d6')
+  const splitColor = readVar('--border-soft', isDark ? 'rgba(255,255,255,.075)' : 'rgba(34,60,56,.08)')
   const baseText = { color: axisColor }
-  chartPalette = { isDark, cardBg, axisColor, labelColor, axisLineColor, splitColor }
+  chartPalette = { isDark, cardBg, cardHover, axisColor, labelColor, axisLineColor, splitColor, tooltipText: labelColor, tooltipBorder: splitColor }
   const grid = { left: 50, right: 24, top: 42, bottom: 36, containLabel: true }
 
   // 1. 历年卷得分走势（408 与数学分开成独立系列，避免不同满分/收录范围交错成锯齿）
@@ -201,9 +203,9 @@ function make(key: string, opt: any) {
   if (opt.legend) opt.legend.textStyle = { color: p.axisColor, ...(opt.legend.textStyle || {}) }
   opt.textStyle = { color: p.labelColor, ...(opt.textStyle || {}) }
   opt.tooltip = {
-    backgroundColor: isDark ? '#252c37' : '#ffffff',
-    borderColor: isDark ? 'rgba(255,255,255,.14)' : 'rgba(34,60,56,.16)',
-    textStyle: { color: isDark ? '#eceae3' : '#222b2d' },
+    backgroundColor: isDark ? p.cardHover : '#ffffff',
+    borderColor: p.tooltipBorder,
+    textStyle: { color: p.tooltipText },
     extraCssText: 'border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.18);',
     ...(opt.tooltip || {}),
   }

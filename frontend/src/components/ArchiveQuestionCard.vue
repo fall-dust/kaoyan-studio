@@ -971,7 +971,7 @@ function onHeaderClick() { emit('toggle') }
 .qmod-tab.core { font-weight: 600; }
 .qmod-tab.empty { border-style: dashed; border-color: var(--border-soft); background: transparent; }
 .qmod-tab:hover { color: var(--brand); border-color: rgba(46,120,102,.35); }
-.qmod-tab.on { background: var(--brand) !important; color: #fff !important; border-color: var(--brand) !important; font-weight: 600; }
+.qmod-tab.on { background: var(--brand) !important; color: var(--on-brand) !important; border-color: var(--brand) !important; font-weight: 600; }
 .qmod-tab .dot { position: absolute; top: 3px; right: 4px; width: 5px; height: 5px; border-radius: 50%; background: #d49a2a; }
 /* 右列 Naive UI 横线页签：缩窄页签间距与字号，保证 6 个页签（含 AI 精讲）在常见宽度下全部可见、不横向裁切；AI 精讲不再单独用紫色 */
 .qmodtabs-wrap.is-line-tabs { padding: 2px 12px 0; border-bottom: none; }
