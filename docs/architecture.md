@@ -71,6 +71,7 @@
 - 旧 48 张表不增删改、不重命名；旧系统 `8788` 继续运行至最终切换。迁移工具重跑前只清理 `studio_*` 业务表（绝不动 `studio_flyway_schema_history` 与旧表）。
 - 正式切换验收完成且用户确认后，旧表可统一归档；新表可选择保留 `studio_` 前缀或一次性去前缀。
 - **2026-12-29 终态**：旧系统已退役删除；V61 已清除 `kaoyan` 库内全部 33 张旧表（含旧 `flyway_schema_history`）与 4 张零引用 `z_archive_*` 表。仅保留 `z_archive_studio_view_bank` / `z_archive_studio_view_question`（`studio_undo_batch` 的 `VIEW_DELETE` 快照仍在使用）。旧表数据清理前全量备份在 `数据备份/专项留档/遗留表清理-20261229/`。
+- **全新空库初始化**：`backend/src/main/resources/db/init/01-schema.sql`（V61 基线结构快照，61 张业务表 + 2 张归档表 + Flyway `BASELINE 61` 记录）与 `02-seed.sql`（内置角色、权限及角色-权限矩阵）；`V1..V61` 迁移基于旧系统数据演进，空库不要直接从 V1 执行，后续结构变更继续追加 `V62+`。
 
 ## 5. 端口与切换策略
 - 新后端开发/验收端口 **8789**（旧 8788 全程不动）；前端 Vite 开发端口 **5188** 代理 `/api` 到 8789。

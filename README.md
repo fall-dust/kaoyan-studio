@@ -248,7 +248,8 @@ kaoyan-studio/
 │   │                          governance note ops paper profile rbac study subsystem undo）
 │   ├── src/main/resources/
 │   │   ├── application.yml    端口、数据源、MyBatis-Plus、Flyway、上传与 AI 配置
-│   │   └── db/migration/      Flyway 迁移 50 个版本文件（至 V61）
+│   │   ├── db/init/           全新空库初始化：01-schema.sql（V61 基线快照）+ 02-seed.sql（角色权限种子）
+│   │   └── db/migration/      Flyway 历史迁移 50 个版本文件（V1..V61，供存量库演进）
 │   └── src/test/java/         25 个测试类（MVC、菜单层、共享闭环、引用完整性、回退等）
 ├── frontend/                Vue 3 + TS + Vite 前端
 │   └── src/{api,components,composables,layout,router,stores,utils,views}
@@ -294,16 +295,56 @@ kaoyan-studio/
 - Node.js 18+ 与 npm
 - MySQL 8（库 `kaoyan`，服务名 `MySQL80`）
 
-### 9.2 环境变量（不写入仓库）
+### 9.2 首次建库（全新空库一键初始化）
+
+仓库提供一套可直接导入的空库初始化文件，位于 `backend/src/main/resources/db/init/`：
+
+| 文件 | 内容 | 说明 |
+| --- | --- | --- |
+| `01-schema.sql` | V61 基线结构快照：61 张 `studio_*` 业务表 + 2 张撤回归档表 + Flyway 历史表（含 `BASELINE 61` 记录） | 仅用于空库导入；后端启动时 Flyway 会跳过 V1..V61，后续 V62+ 迁移正常执行 |
+| `02-seed.sql` | 4 个内置角色（ADMIN / GATE / LEARNER / OWNER）、12 项权限、33 条角色-权限关系 | 可重复执行（`INSERT IGNORE`），不含任何账号密码 |
+
+```powershell
+# 1) 在 MySQL 8 中建库与账号（utf8mb4 / utf8mb4_unicode_ci），并授予 kaoyan.* 全部权限
+#    CREATE DATABASE kaoyan DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+#    CREATE USER 'kaoyan'@'127.0.0.1' IDENTIFIED BY '你的数据库密码';
+#    GRANT ALL PRIVILEGES ON kaoyan.* TO 'kaoyan'@'127.0.0.1'; FLUSH PRIVILEGES;
+
+# 2) 在仓库根目录启动 mysql 客户端并输入密码
+mysql -h 127.0.0.1 -P 3306 -u kaoyan -p --default-character-set=utf8mb4 kaoyan
+```
+
+```sql
+-- 在 mysql> 提示符下依次执行（使用相对路径，避免 Windows 中文绝对路径无法 SOURCE）
+SOURCE backend/src/main/resources/db/init/01-schema.sql;
+SOURCE backend/src/main/resources/db/init/02-seed.sql;
+```
+
+```powershell
+# 3) 设置 owner 初始密码（8–64 位且同时含字母与数字）并启动后端
+$env:KAOYAN_OWNER_PASSWORD = '你的owner密码'
+cd tools; ./spring.ps1 start
+```
+```
+
+首次启动后端会自动完成：
+
+- **owner 账号初始化**：若库内无 `owner` 则按 `KAOYAN_OWNER_PASSWORD` 创建并绑定 `OWNER` 角色（已存在则只做角色兜底，不覆盖既有密码）；普通考生走登录页自助注册（固定 `LEARNER` 角色）。
+- **运行期基础数据播种**：默认子系统与菜单、AI 提示词模板（29 套）、每日一句真实语录库（404 条）等由启动器幂等写入。
+- **迁移链衔接**：`01-schema.sql` 已写入 `studio_flyway_schema_history` 的 V61 基线记录，Flyway 不会重跑历史迁移。`db/migration/` 的 50 个脚本是从旧系统演进到 V61 的历史记录（其中少量语句依赖旧库遗留表），**全新空库请导入初始化脚本，不要直接让 Flyway 从 V1 开始跑**。
+
+> 已在全新空 MySQL 8 实例上实测：导入两份脚本 → 后端启动 → `owner` 登录与 `/api/rbac` 鉴权 → 新考生自助注册并取得 `LEARNER` 权限，全流程通过。
+
+### 9.3 环境变量（不写入仓库）
 
 | 变量 | 用途 |
 | --- | --- |
 | `KAOYAN_DB_PASSWORD` | MySQL `kaoyan` 账号密码（必填） |
-| `KAOYAN_OWNER_PASSWORD` | 本地 owner 账号初始化/核对密码 |
+| `KAOYAN_OWNER_PASSWORD` | 全新空库首次启动时创建 `owner` 账号的密码（8–64 位且含字母和数字）；`owner` 已存在时仅核对提示，不会覆盖库内密码 |
 | `KAOYAN_AI_SECRET` | 可选：AI API Key 加密主密钥；留空时自动生成本机密钥文件 |
 | `KAOYAN_STUDIO_PORT` `KAOYAN_DB_NAME` `KAOYAN_STUDIO_DATA_DIR` 等 | 可选覆盖端口与数据目录 |
 
-### 9.3 常用命令（在 `tools/` 目录下，PowerShell 7）
+### 9.4 常用命令（在 `tools/` 目录下，PowerShell 7）
 
 ```powershell
 # 一键启动前端 + 后端（默认打开 http://127.0.0.1:5180/；加 -Restart 强制重启两端）
@@ -328,7 +369,7 @@ cd ../frontend; npm run build
 ./switch-to-studio.ps1
 ```
 
-### 9.4 运行数据目录（工作区级，仓库外）
+### 9.5 运行数据目录（工作区级，仓库外）
 
 `..\运行数据\kaoyan-studio\`：
 
@@ -347,7 +388,7 @@ cd ../frontend; npm run build
 
 - **后端测试**：25 个测试类覆盖认证注册策略与限流、菜单层与树顺序、共享发布就绪边界、共享闭环、引用完整性、视图删除与菜单匹配、回退回滚、提示词模板与默认值契约等；其中多个为真实 MySQL 集成测试。
 - **前端校验**：`vue-tsc --noEmit` 类型检查 + `vite build` 生产构建；主题切换、对比度与关键页面均在 5180 实际运行环境复测。
-- **迁移可追溯**：50 个 Flyway 迁移文件记录从初始化到当前第 61 版 schema 的演进。
+- **迁移可追溯**：50 个 Flyway 迁移文件记录从初始化到当前第 61 版 schema 的演进；另提供全新空库初始化基线 `db/init/01-schema.sql`（V61 快照，含 61 张业务表 + 2 张归档表）与 `db/init/02-seed.sql`（角色权限种子），已在全新空 MySQL 8 上实测“导入 → 后端启动 → owner 登录/考生注册”全流程通过。
 - **题图闸门**：`tools/fig-gate.cjs` 登录后有权限地扫描并验证题目中引用的 `/uploads` 图片全部 HTTP 200 且非空。
 - **约定**：提交信息用 `feat(scope): / fix(scope): / refactor:` 前缀；改动了架构、表结构或使用方式时同步更新 `docs/` 文档与 README。
 - **凭据约定**：数据库密码、账号密码、AI 密钥均从系统用户级环境变量或本机运行目录注入，不写入仓库明文文件。
@@ -368,8 +409,8 @@ kaoyan-studio/
 └── README.md
 ```
 
-- 运行期数据不在项目目录内（见 9.4），`.gitignore` 排除 `target/`、`node_modules/`、`dist/`、`application-local.yml`、`.local-credentials.json`、`runtime/`、`backups/`、`*.cnf`、`*.pid` 与 `.ai-master-secret`。
-- 仓库内不包含数据库备份、上传文件、日志、API Key 或任何账号密码。
+- 运行期数据不在项目目录内（见 9.5），`.gitignore` 排除 `target/`、`node_modules/`、`dist/`、`application-local.yml`、`.local-credentials.json`、`runtime/`、`backups/`、`*.cnf`、`*.pid` 与 `.ai-master-secret`。
+- 仓库内不包含数据库备份、上传文件、日志、API Key 或任何账号密码；`backend/src/main/resources/db/init/` 仅含公开表结构与内置角色权限种子。
 - 文档中的界面截图均来自 2026-12-29 本地实际运行环境（`http://127.0.0.1:5180`，owner 账号），AI 工坊截图中密钥已脱敏显示。
 
 ---
@@ -384,6 +425,7 @@ kaoyan-studio/
 | [`docs/diagrams/`](docs/diagrams/) | 架构图、核心数据模型图、学习闭环图的 HTML 源文件（可重新渲染为 PNG） |
 | [`docs/images/`](docs/images/) | 文中使用的 11 张运行界面截图与 3 张示意图 |
 | [`docs/audit-input/`](docs/audit-input/) | 重写基线的旧表结构 DDL、列对照、端点数与表行数快照 |
+| [`backend/src/main/resources/db/init/`](backend/src/main/resources/db/init/) | 全新空库初始化脚本：V61 表结构基线（`01-schema.sql`）+ 角色权限种子（`02-seed.sql`） |
 
 ---
 
