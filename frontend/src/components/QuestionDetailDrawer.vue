@@ -271,7 +271,7 @@ function parseImgs(im: any): string[] {
                     </template>
                     <MarkdownView v-if="att.content_md" :text="att.content_md" compact />
                     <div v-if="parseImgs(att.images_json).length" style="display:flex; flex-wrap:wrap; gap:8px; margin-top:8px">
-                      <img v-for="(u, i) in parseImgs(att.images_json)" :key="i" :src="u" style="max-width:160px; max-height:120px; background:#fff; border-radius:6px; border:1px solid var(--border-soft)" />
+                      <img v-for="(u, i) in parseImgs(att.images_json)" :key="i" :src="u" style="max-width:160px; max-height:120px; background:var(--img-paper); border-radius:6px; border:1px solid var(--border-soft)" />
                     </div>
                     <div v-if="att.ai_review_json" style="margin-top:8px">
                       <div class="muted-sm" style="margin-bottom:4px">AI 复核详情</div>

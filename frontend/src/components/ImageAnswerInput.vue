@@ -83,7 +83,7 @@ function removeAt(i: number) {
 .img-answer-box { border: 1px dashed var(--brand-border); border-radius: 8px; padding: 8px 10px; background: var(--paper-bg-soft); }
 .img-answer-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 .img-thumbs { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
-.thumb-wrap { position: relative; width: 120px; height: 90px; border-radius: 6px; overflow: hidden; background: #fff; border: 1px solid var(--border-soft); }
+.thumb-wrap { position: relative; width: 120px; height: 90px; border-radius: 6px; overflow: hidden; background: var(--img-paper); border: 1px solid var(--border-soft); }
 .thumb-wrap img { width: 100%; height: 100%; object-fit: contain; }
 .thumb-del { position: absolute; top: 2px; right: 4px; width: 20px; height: 20px; border-radius: 50%; border: none; background: rgba(181,69,52,.88); color: #fff; cursor: pointer; font-size: 14px; line-height: 1; }
 </style>

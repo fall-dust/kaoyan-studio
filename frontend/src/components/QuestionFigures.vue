@@ -44,7 +44,7 @@ const items = computed<FigureItem[]>(() => {
 <style scoped>
 .q-figures { margin: 8px 0; display: flex; flex-direction: column; gap: 10px; }
 .q-fig-item { text-align: center; }
-.q-fig-img { max-width: 100%; max-height: 420px; border: 1px solid var(--border-soft); border-radius: 8px; background: #fff; }
-.q-fig-svg :deep(svg) { max-width: 100%; height: auto; background: #fff; border-radius: 8px; padding: 8px; border: 1px solid var(--border-soft); margin: 4px auto; display: block; box-sizing: border-box; }
+.q-fig-img { max-width: 100%; max-height: 420px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--img-paper); }
+.q-fig-svg :deep(svg) { max-width: 100%; height: auto; background: var(--img-paper); border-radius: 8px; padding: 8px; border: 1px solid var(--border-soft); margin: 4px auto; display: block; box-sizing: border-box; }
 .q-fig-cap { font-size: 12px; color: var(--ink-muted); margin-top: 4px; }
 </style>

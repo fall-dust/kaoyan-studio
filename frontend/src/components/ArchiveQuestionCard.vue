@@ -830,7 +830,7 @@ function onHeaderClick() { emit('toggle') }
                   </div>
                   <div v-if="attemptAnswerText(a)" class="att-answer">作答：{{ attemptAnswerText(a) }}</div>
                   <NImageGroup v-if="attemptImages(a).length" class="att-imgs">
-                    <NImage v-for="(u, ui) in attemptImages(a)" :key="ui" :src="u" width="96" height="72" object-fit="contain" style="border:1px solid #e5e7eb;border-radius:6px;background:#fff" />
+                    <NImage v-for="(u, ui) in attemptImages(a)" :key="ui" :src="u" width="96" height="72" object-fit="contain" style="border:1px solid var(--border-soft);border-radius:6px;background:var(--img-paper)" />
                   </NImageGroup>
                   <div v-if="attemptComment(a)" class="att-note">{{ attemptComment(a) }}</div>
                   <ul v-if="attemptLostPoints(a).length" class="att-loss">
@@ -952,7 +952,7 @@ function onHeaderClick() { emit('toggle') }
 .my-ans-box { margin-top: 12px; background: var(--paper-bg); border-radius: 8px; padding: 9px 12px; font-size: 13px; }
 .aq-reanswer-bar { margin: 6px 0 8px; padding: 6px 10px; border-radius: 8px; font-size: 12px; line-height: 1.5; color: var(--brand); background: var(--brand-soft); border: 1px solid var(--brand-border); }
 .my-ans-label { font-weight: 600; color: var(--ink-secondary); font-size: 12px; margin-bottom: 2px; }
-.drill-box { margin-top: 14px; padding: 12px; border-radius: 10px; background: rgba(46,120,102,.07); border: 1px dashed var(--brand); }
+.drill-box { margin-top: 14px; padding: 12px; border-radius: 10px; background: var(--brand-soft); border: 1px dashed var(--brand); }
 .drill-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .drill-res { margin-top: 8px; font-size: 13px; font-weight: 600; }
 .drill-res.ok { color: var(--st-right-text); } .drill-res.no { color: var(--st-wrong-text); }
@@ -970,9 +970,9 @@ function onHeaderClick() { emit('toggle') }
 }
 .qmod-tab.core { font-weight: 600; }
 .qmod-tab.empty { border-style: dashed; border-color: var(--border-soft); background: transparent; }
-.qmod-tab:hover { color: var(--brand); border-color: rgba(46,120,102,.35); }
+.qmod-tab:hover { color: var(--brand); border-color: var(--brand-border); }
 .qmod-tab.on { background: var(--brand) !important; color: var(--on-brand) !important; border-color: var(--brand) !important; font-weight: 600; }
-.qmod-tab .dot { position: absolute; top: 3px; right: 4px; width: 5px; height: 5px; border-radius: 50%; background: #d49a2a; }
+.qmod-tab .dot { position: absolute; top: 3px; right: 4px; width: 5px; height: 5px; border-radius: 50%; background: var(--st-part-text); }
 /* 右列 Naive UI 横线页签：缩窄页签间距与字号，保证 6 个页签（含 AI 精讲）在常见宽度下全部可见、不横向裁切；AI 精讲不再单独用紫色 */
 .qmodtabs-wrap.is-line-tabs { padding: 2px 12px 0; border-bottom: none; }
 .qmod-ntabs :deep(.n-tabs-tab) { font-size: 12px; padding: 6px 0; }
@@ -980,13 +980,13 @@ function onHeaderClick() { emit('toggle') }
 .qmod-ntabs :deep(.n-tabs-tab__label) { white-space: nowrap; }
 .qmod-tab-label { display: inline-flex; align-items: center; gap: 5px; }
 .qmod-dot { display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: var(--brand); opacity: .85; }
-.qmod-dot.note { background: #d49a2a; }
+.qmod-dot.note { background: var(--st-part-text); }
 .qmod-dot.pulse { animation: aqDotPulse 1.3s ease-in-out infinite; }
 .aq-qid-note { font-size: 11.5px; font-weight: 400; color: var(--ink-muted); font-family: Consolas, monospace; }
 .aq-task-pill { display: inline-flex; align-items: center; font-size: 11px; line-height: 20px; padding: 0 8px; border-radius: 99px; white-space: nowrap; font-weight: 600; }
-.aq-task-pill.grade { background: rgba(20,184,166,.12); color: #0d9488; border: 1px solid rgba(20,184,166,.38); animation: aqPillPulse 1.5s ease-in-out infinite; }
-.aq-task-pill.ai { background: rgba(139,92,246,.12); color: #8b5cf6; border: 1px solid rgba(139,92,246,.35); animation: aqPillPulse 1.7s ease-in-out infinite; }
-@keyframes aqDotPulse { 0%,100% { box-shadow: 0 0 0 1px rgba(139,92,246,.3), 0 0 3px rgba(139,92,246,.4); opacity: .75; } 50% { box-shadow: 0 0 0 3px rgba(139,92,246,.5), 0 0 10px rgba(139,92,246,.85); opacity: 1; } }
+.aq-task-pill.grade { background: var(--st-right-bg); color: var(--st-right-text); border: 1px solid var(--st-right-border); animation: aqPillPulse 1.5s ease-in-out infinite; }
+.aq-task-pill.ai { background: var(--st-mine-bg); color: var(--st-mine-text); border: 1px solid var(--st-mine-border); animation: aqPillPulse 1.7s ease-in-out infinite; }
+@keyframes aqDotPulse { 0%,100% { box-shadow: 0 0 0 1px var(--st-mine-border), 0 0 3px var(--st-mine-border); opacity: .75; } 50% { box-shadow: 0 0 0 3px var(--st-mine-border), 0 0 10px var(--st-mine-text); opacity: 1; } }
 @keyframes aqPillPulse { 0%,100% { opacity: .78; } 50% { opacity: 1; } }
 
 .aq-pane-body { padding: 16px 20px; max-height: min(58vh, 520px); overflow-y: auto; overscroll-behavior-y: auto; }
@@ -999,18 +999,18 @@ function onHeaderClick() { emit('toggle') }
 .txt-right { color: var(--st-right-text); } .txt-part { color: var(--st-part-text); } .txt-wrong { color: var(--st-wrong-text); } .txt-blank { color: var(--ink-secondary); }
 .jt-ops { display: flex; align-items: center; gap: 10px; }
 
-.my-answer-strip { margin-bottom: 10px; font-size: 13px; padding: 7px 12px; border-radius: 8px; background: rgba(64,126,176,.07); }
+.my-answer-strip { margin-bottom: 10px; font-size: 13px; padding: 7px 12px; border-radius: 8px; background: var(--st-mine-bg); }
 .diag-title { font-weight: 700; font-size: 13px; margin: 12px 0 8px; color: var(--ink-primary); }
-.diag-lost-list { margin: 8px 0 0; padding-left: 20px; font-size: 13px; line-height: 1.7; color: var(--ink-text); }
+.diag-lost-list { margin: 8px 0 0; padding-left: 20px; font-size: 13px; line-height: 1.7; color: var(--ink-primary); }
 .diag-lost-list li { margin-bottom: 6px; }
 .c-green { color: var(--st-right-text); font-weight: 700; } .c-red { color: var(--st-wrong-text); font-weight: 700; } .c-mine { color: var(--st-mine-text); font-weight: 700; }
 
 .four-card { border-left: 4px solid; border-radius: 0 10px 10px 0; padding: 10px 14px; margin-bottom: 10px; background: var(--paper-bg); }
 .fc-title { font-weight: 700; font-size: 13.5px; margin-bottom: 4px; }
-.fc-judge { border-color: #3f7cac; } .fc-judge .fc-title { color: #34698f; }
-.fc-loss { border-color: #d35445; background: var(--st-wrong-bg); } .fc-loss .fc-title { color: var(--st-wrong-text); }
-.fc-path { border-color: #3b9b76; background: var(--st-right-bg); } .fc-path .fc-title { color: var(--st-right-text); }
-.fc-tip { border-color: #d49a2a; background: rgba(212,154,42,.06); } .fc-tip .fc-title { color: #a87412; }
+.fc-judge { border-color: var(--st-mine-border); background: var(--st-mine-bg); } .fc-judge .fc-title { color: var(--st-mine-text); }
+.fc-loss { border-color: var(--st-wrong-border); background: var(--st-wrong-bg); } .fc-loss .fc-title { color: var(--st-wrong-text); }
+.fc-path { border-color: var(--st-right-border); background: var(--st-right-bg); } .fc-path .fc-title { color: var(--st-right-text); }
+.fc-tip { border-color: var(--st-part-border); background: var(--st-part-bg); } .fc-tip .fc-title { color: var(--st-part-text); }
 .fc-plain { border-color: var(--brand); }
 
 .review-extra { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border-soft); font-size: 13px; }
@@ -1047,7 +1047,7 @@ function onHeaderClick() { emit('toggle') }
 .att-answer { font-size: 12.5px; color: var(--ink-primary); white-space: pre-wrap; word-break: break-word; margin: 2px 0 4px; }
 .att-imgs { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
 .att-note { font-size: 12px; color: var(--ink-secondary); white-space: pre-wrap; word-break: break-word; margin-top: 4px; line-height: 1.6; }
-.att-loss { margin: 4px 0 0; padding-left: 18px; font-size: 12px; color: #b45309; }
+.att-loss { margin: 4px 0 0; padding-left: 18px; font-size: 12px; color: var(--st-part-text); }
 </style>
 
 

@@ -998,7 +998,7 @@ onBeforeUnmount(() => {
               <NImageGroup v-if="extraImages(r).length" class="drp-hist-imgs">
                 <NImage
                   v-for="(u, ui) in extraImages(r)" :key="ui" :src="u" width="96" height="72"
-                  object-fit="contain" style="border:1px solid var(--border-soft);border-radius:6px;background:#fff"
+                  object-fit="contain" style="border:1px solid var(--border-soft);border-radius:6px;background:var(--img-paper)"
                 />
               </NImageGroup>
             </div>

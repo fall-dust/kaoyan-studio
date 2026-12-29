@@ -102,8 +102,10 @@ export const PRESETS: SkinPreset[] = [
     key: 'night', name: '墨夜灯窗', desc: '墨夜底 · 青玉灯 · 朱霞点缀',
     bg: '#13161b', bgSoft: '#181c23', card: '#1c2129', cardHover: '#232935',
     primary: '#3fa796', accent: '#e06752', dark: true,
-    railBg: '#0f1217', railActive: '#3fa796', railActiveBg: '#3fa796', railActiveInk: '#0b211d',
+    railBg: '#0f1217', railActive: '#6fd3ab', railActiveBg: '#3fa796', railActiveInk: '#0b211d',
     navAccent: '#4cc4ad', border: 'rgba(255,255,255,0.1)',
+    inkPrimary: '#e9edeb', inkSecondary: '#b3bdc0', inkMuted: '#869196',
+    shadow: '0 6px 22px rgba(0,4,3,0.42)',
   },
   {
     key: 'night-indigo', name: '靛蓝夜读', desc: '深海靛蓝 · 月白蓝光 · 琥珀台灯',

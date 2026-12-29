@@ -355,7 +355,7 @@ function scrollBottom() {
 .msg-bubble { max-width: 84%; padding: 12px 16px; border-radius: 12px; }
 .msg-bubble.assistant { background: var(--paper-bg-soft); border: 1px solid var(--border-soft); }
 .msg-bubble.user { background: var(--brand); color: var(--on-brand); }
-.msg-bubble.user .msg-role { color: rgba(255,255,255,0.8); }
+.msg-bubble.user .msg-role { color: var(--on-brand); opacity: .78; }
 .msg-role { font-size: 11px; color: var(--brand); font-weight: 600; margin-bottom: 6px; }
 .input-bar { border-top: 1px solid var(--border-soft); padding: 14px 20px; }
 @media (max-width: 900px) { .chat-layout { grid-template-columns: 1fr; } .session-col { display: none; } }

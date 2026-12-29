@@ -430,7 +430,7 @@ function insertFormula() {
 .img-size-tb-trigger { display: inline-flex; align-items: center; justify-content: center; }
 .imgs-field { margin-bottom: 12px; }
 .imgs-label { font-size: 12px; color: var(--ink-secondary); margin-bottom: 6px; }
-.imgs-preview-box { background: #fff; border: 1px solid var(--border-soft); border-radius: 8px; padding: 12px; text-align: center; margin-bottom: 14px; }
+.imgs-preview-box { background: var(--img-paper); border: 1px solid var(--border-soft); border-radius: 8px; padding: 12px; text-align: center; margin-bottom: 14px; }
 .imgs-preview-box img { display: inline-block; height: auto; object-fit: contain; border-radius: 4px; transition: width .15s ease; }
 .imgs-preview-tip { margin-top: 8px; font-size: 12px; color: #666; }
 .imgs-preset-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
