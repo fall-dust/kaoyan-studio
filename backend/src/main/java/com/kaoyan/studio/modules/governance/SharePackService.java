@@ -111,10 +111,9 @@ public class SharePackService {
         if (hideImported) {
             if (uid == null) where.append(" AND 1=0");
             else {
-                where.append(" AND NOT EXISTS (SELECT 1 FROM studio_share_pack_import imp " +
-                        "JOIN studio_share_pack_import_item impi ON impi.import_id=imp.id " +
-                        "JOIN studio_question q ON q.id=impi.question_id " +
-                        "WHERE imp.pack_id=p.id AND imp.uid=? AND q.uid=imp.uid AND q.scope_type='USER' AND " + LIVE_LOCAL_Q_SQL + ")");
+                where.append(" AND NOT EXISTS (SELECT 1 FROM studio_share_pack_import i " +
+                        "JOIN studio_share_pack_import_item ii ON ii.import_id=i.id " +
+                        "WHERE i.pack_id=p.id AND i.uid=? AND " + LIVE_IMPORT_ITEM_SQL + ")");
                 args.add(uid);
             }
         }
@@ -203,25 +202,26 @@ public class SharePackService {
                 "SELECT i.local_bank_id AS bankId, COALESCE(b.name, '原题库已删除') AS bankName, COUNT(ii.id) AS copiedCount " +
                         "FROM studio_share_pack_import i " +
                         "JOIN studio_share_pack_import_item ii ON ii.import_id=i.id " +
-                        "JOIN studio_question q ON q.id=ii.question_id AND q.uid=i.uid AND q.scope_type='USER' " +
                         "LEFT JOIN studio_bank b ON b.id=i.local_bank_id " +
-                        "WHERE i.uid=? AND i.pack_id=? AND " + LIVE_LOCAL_Q_SQL + " " +
+                        "WHERE i.uid=? AND i.pack_id=? AND " + LIVE_IMPORT_ITEM_SQL + " " +
                         "GROUP BY i.id, i.local_bank_id, b.name ORDER BY MAX(i.id) DESC", uid, packId);
         out.put("myImports", myImports);
         return out;
     }
 
-    // 用户「现存本地题」口径：题目属于本人，且仍是本人至少一个现存题库的成员（排除删除题库后保留给撤回用的孤儿题本体）
-    private static final String LIVE_LOCAL_Q_SQL =
-            "EXISTS (SELECT 1 FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE bi.question_id=q.id AND b.uid=q.uid)";
+    // 引入项仍有效：引入指向的题仍存在于引入者本人的任一现存题库中。
+    // 同时覆盖两种题本体：本人 USER 私有题（引入时复制新建或复用了自己的私有题），以及引入时复用的 SYSTEM 公共题
+    // （SYSTEM 题 uid 为空、归属不算个人，只要被加进本人题库就算本地已有；不能再用 q.uid=i.uid 把它排除掉）。
+    private static final String LIVE_IMPORT_ITEM_SQL =
+            "EXISTS (SELECT 1 FROM studio_question q JOIN studio_bank_item bi ON bi.question_id=q.id JOIN studio_bank b ON b.id=bi.bank_id " +
+                    "WHERE q.id=ii.question_id AND b.uid=i.uid AND ((q.scope_type='USER' AND q.uid=i.uid) OR q.scope_type='SYSTEM'))";
 
-    /** 是否存在仍指向“本人现存题库中的本地 USER 题”的有效引入；与隐藏已引入、我的引入计数同一口径。 */
+    /** 是否存在仍指向“引入者本人现存题库中题目”的有效引入；隐藏已引入、已引入标记、我的引入、复用对应同一口径。 */
     private boolean hasLiveImport(String uid, long packId) {
         Integer n = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM studio_share_pack_import i " +
                         "JOIN studio_share_pack_import_item ii ON ii.import_id=i.id " +
-                        "JOIN studio_question q ON q.id=ii.question_id " +
-                        "WHERE i.uid=? AND i.pack_id=? AND q.uid=i.uid AND q.scope_type='USER' AND " + LIVE_LOCAL_Q_SQL,
+                        "WHERE i.uid=? AND i.pack_id=? AND " + LIVE_IMPORT_ITEM_SQL,
                 Integer.class, uid, packId);
         return n != null && n > 0;
     }
@@ -720,13 +720,12 @@ public class SharePackService {
         Map<String, List<Long>> localIdsByHash = new HashMap<>();
         Map<Long, Map<String, Object>> localRowById = new HashMap<>();
         if (dedupe) {
-            // 一级依据：当前用户此前从同一个包引入过的项（不限目标题库，优先精确对应到同一本地副本）
+            // 一级依据：当前用户此前从同一个包引入过的项（不限目标题库、私有题与复用的 SYSTEM 公共题都算，优先精确对应到同一本地已有题）
             for (Map<String, Object> r : jdbc.queryForList(
                     "SELECT ii.pack_item_id, ii.question_id FROM studio_share_pack_import i " +
                             "JOIN studio_share_pack_import_item ii ON ii.import_id=i.id " +
-                            "JOIN studio_question q ON q.id=ii.question_id AND q.uid=? AND q.scope_type='USER' " +
-                            "WHERE i.uid=? AND i.pack_id=? AND " + LIVE_LOCAL_Q_SQL + " ORDER BY ii.id",
-                    uid, uid, packId)) {
+                            "WHERE i.uid=? AND i.pack_id=? AND " + LIVE_IMPORT_ITEM_SQL + " ORDER BY ii.id",
+                    uid, packId)) {
                 priorByItem.put(((Number) r.get("pack_item_id")).longValue(), ((Number) r.get("question_id")).longValue());
             }
             // 二级依据：本人本地已有题的内容指纹——既包括本人现存题库里的 USER 私有题，也包括本人名下题库已收录的 SYSTEM 题
@@ -735,8 +734,8 @@ public class SharePackService {
                     "SELECT q.id, q.scope_type, q.uid, q.q_type, q.stem_md, CAST(q.opts_json AS CHAR) AS opts_json, " +
                             "q.book_name, q.chapter_name, q.section, q.part, q.sub_no, q.source_note, " +
                             "q.answer_md, q.analysis_md, q.max_score FROM studio_question q WHERE "
-                            + "((q.scope_type='USER' AND q.uid=? AND " + LIVE_LOCAL_Q_SQL + ") OR (q.scope_type='SYSTEM' AND EXISTS (SELECT 1 FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE bi.question_id=q.id AND b.uid=?))) ORDER BY q.id",
-                    uid, uid)) {
+                            + "((q.scope_type='USER' AND q.uid=? AND EXISTS (SELECT 1 FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE bi.question_id=q.id AND b.uid=?)) OR (q.scope_type='SYSTEM' AND EXISTS (SELECT 1 FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE bi.question_id=q.id AND b.uid=?))) ORDER BY q.id",
+                    uid, uid, uid)) {
                 String h = contentHashOf(String.valueOf(lr.get("q_type") == null ? "" : lr.get("q_type")), lr.get("stem_md"), parseJsonSafe(lr.get("opts_json")));
                 localIdsByHash.computeIfAbsent(h, k -> new ArrayList<>()).add(((Number) lr.get("id")).longValue());
                 localRowById.put(((Number) lr.get("id")).longValue(), lr);

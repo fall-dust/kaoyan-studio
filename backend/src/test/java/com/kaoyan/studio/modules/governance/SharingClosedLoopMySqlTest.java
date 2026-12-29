@@ -473,6 +473,32 @@ class SharingClosedLoopMySqlTest {
         long targetBankId = ((Number) imp.get("localBankId")).longValue();
         assertEquals(1, count("SELECT COUNT(*) FROM studio_bank_item WHERE bank_id=? AND question_id=?", targetBankId, sysQid));
         assertEquals(0, count("SELECT COUNT(*) FROM studio_question WHERE scope_type='USER' AND uid=?", uidA), "不应额外生成 USER 副本题行");
+
+        // 复用 SYSTEM 公共题的引入同样算「已引入」：已引入标记、我的引入、隐藏已引入同一口径
+        Map<String, Object> d = packs.detail(packUid);
+        assertEquals(Boolean.TRUE, d.get("imported"), "复用的 SYSTEM 题仍在本人的现存题库里，应算已引入");
+        List<Map<String, Object>> myImports = (List<Map<String, Object>>) d.get("myImports");
+        assertEquals(1, myImports.size());
+        assertEquals(1, ((Number) myImports.get(0).get("copiedCount")).intValue());
+        String packTitle = "本人系统题复用测试" + suffix;
+        Map<String, Object> shown = packs.market(packTitle, null, null, false, "latest", 1, 20);
+        assertEquals(1, ((Number) shown.get("total")).intValue());
+        assertEquals(0, ((Number) packs.market(packTitle, null, null, true, "latest", 1, 20).get("total")).intValue(),
+                "只看未引入的：复用 SYSTEM 题的引入也要隐藏该包");
+
+        // 另一位用户没引入过：照常显示，且被隐藏已引入过滤掉的是「引入者」而不是所有人
+        as(uidB, false);
+        assertEquals(Boolean.FALSE, packs.detail(packUid).get("imported"));
+        assertEquals(1, ((Number) packs.market(packTitle, null, null, true, "latest", 1, 20).get("total")).intValue());
+
+        // 本人两个题库里都不再包含该 SYSTEM 题后，才不再算已引入
+        as(uidA, false);
+        jdbc.update("DELETE FROM studio_bank_item WHERE question_id=? AND bank_id IN (?,?)", sysQid, sourceBankId, targetBankId);
+        Map<String, Object> after = packs.detail(packUid);
+        assertEquals(Boolean.FALSE, after.get("imported"));
+        assertEquals(List.of(), after.get("myImports"));
+        assertEquals(1, ((Number) packs.market(packTitle, null, null, true, "latest", 1, 20).get("total")).intValue(),
+                "本地不再保留该题后，只看未引入的应重新显示");
     }
 
     @Test
