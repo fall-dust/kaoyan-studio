@@ -563,17 +563,9 @@ async function onSpaceSaved(payload: any) {
   }
 }
 
-function badgeOfSpace(s: any): string {
-  if (!s) return '览'
-  const sn = String(s.shortName || '').trim()
-  if (sn) return sn.slice(0, 3)
-  const c = String(s.code || '')
-  if (c === 'math') return '数'
-  if (c === 'eng') return '英'
-  if (/^\d{3}$/.test(c)) return c
-  if (/^\d+$/.test(c)) return c.slice(0, 3)
-  const clean = String(s.name || c).replace(/[\s\d（(].*$/, '')
-  return (clean || s.name || '空')[0] || '空'
+function spaceLabelOf(s: any): string {
+  const short = String(s?.shortName || '').trim()
+  return short || String(s?.name || '').trim() || '空间'
 }
 function isSpaceDisabled(s: any): boolean {
   return s.status === 'DISABLED' || s.enabled === false
@@ -756,7 +748,7 @@ function doSearch() {
 
 <template>
   <div class="shell shell-new">
-    <!-- 左 1：64px 空间轨（只放 Logo 与空间，绝不拆平菜单项） -->
+    <!-- 左 1：72px 空间轨（空间图标在上、名称在下，只放 Logo 与空间，不拆平菜单项） -->
     <aside class="space-rail" data-testid="space-rail">
       <NTooltip placement="right">
         <template #trigger>
@@ -772,14 +764,15 @@ function doSearch() {
         <NTooltip v-for="s in railSubsystems" :key="s.id" placement="right" :delay="120">
           <template #trigger>
             <div
-              class="sr-item"
+              class="sr-item sr-space"
               :class="{ active: app.activeSubsystemId === s.id, disabled: isSpaceDisabled(s) }"
               :data-space-id="s.id"
               :title="s.name"
               @click="onSpaceChange(s.id)"
               @contextmenu="openSpaceContextMenu(s, $event)"
             >
-              <span :class="{ 'sr-code3': badgeOfSpace(s).length >= 3 }">{{ badgeOfSpace(s) }}</span>
+              <AppIcon :name="s.icon || 'Folder'" :size="20" class="sr-icon" />
+              <span class="sr-name">{{ spaceLabelOf(s) }}</span>
             </div>
           </template>
           {{ s.name }}{{ isSpaceDisabled(s) ? '（当前未启用）' : '' }} · 点击切换，右键可隐藏
@@ -1062,7 +1055,7 @@ function doSearch() {
     <SpaceFormModal v-model:show="spaceModalShow" :space="editingSpace" @saved="onSpaceSaved" />
     <NModal v-model:show="spaceVisModalShow" preset="card" title="空间显示与隐藏" style="width:min(520px,94vw)" :bordered="false">
       <NAlert type="info" :bordered="false" style="margin-bottom:12px">
-        隐藏只会收起你自己左侧的空间印章，不会删除空间或菜单，也不影响其他用户；随时可以在这里恢复显示。如需对所有人隐藏公共空间，请联系管理员在「系统管理」中停用。
+        隐藏只会收起你自己左侧的空间入口，不会删除空间或菜单，也不影响其他用户；随时可以在这里恢复显示。如需对所有人隐藏公共空间，请联系管理员在「系统管理」中停用。
       </NAlert>
       <div v-if="!app.subsystems.length" class="muted-sm">当前没有可用空间</div>
       <div style="display:flex; flex-direction:column; gap:6px">
@@ -1082,9 +1075,9 @@ function doSearch() {
 <style scoped>
 .shell { display: flex; height: 100vh; overflow: hidden; background: var(--paper-bg); }
 
-/* 空间轨：64px，只放空间，不放小字，不拆平菜单 */
+/* 空间轨：72px，只放 Logo、空间图标+名称与底部工具，不拆平菜单 */
 .space-rail {
-  width: 64px; flex: 0 0 64px; height: 100vh; background: var(--rail-bg); color: var(--rail-ink);
+  width: 72px; flex: 0 0 72px; height: 100vh; background: var(--rail-bg); color: var(--rail-ink);
   display: flex; flex-direction: column; align-items: center; padding: 12px 0 10px; z-index: 1200;
   border-right: 1px solid var(--border-soft);
 }
@@ -1102,11 +1095,20 @@ function doSearch() {
   position: relative; width: 40px; height: 40px; border-radius: 11px; display: flex; align-items: center; justify-content: center;
   color: rgba(255,255,255,0.86); font-weight: 700; font-size: 15px; cursor: pointer; transition: all .15s; flex-shrink: 0;
 }
-.sr-item .sr-code3 { font-size: 11.5px; letter-spacing: -0.3px; }
+.sr-item.sr-space {
+  width: 64px; height: auto; min-height: 52px; padding: 6px 1px 5px;
+  flex-direction: column; gap: 3px; border-radius: 11px;
+}
+.sr-space .sr-icon { flex-shrink: 0; }
+.sr-space .sr-name {
+  max-width: 62px; font-size: 10px; font-weight: 500; line-height: 13px; letter-spacing: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: rgba(255,255,255,0.88);
+}
 /* 空间轨在任何主题预设下都是深色底（--rail-bg），统一使用深轨对比色，不按日间浅色误配 */
 .sr-item:hover { background: rgba(255,255,255,0.14); color: #fff; }
 .sr-item.active { background: #3fa796; color: #0b211d; }
-.sr-item.active .sr-code3, .sr-item.active span { color: #0b211d; font-weight: 800; }
+.sr-item.active:hover { background: #4ab5a4; color: #0b211d; }
+.sr-item.active .sr-name { color: #0b211d; font-weight: 600; }
 .sr-item.disabled { opacity: 0.42; }
 .sr-item.disabled:hover { opacity: 0.75; }
 .sr-bottom { padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.12); width: 100%; display: flex; flex-direction: column; align-items: center; gap: 6px; flex-shrink: 0; }
