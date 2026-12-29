@@ -182,8 +182,8 @@ function onDelete() {
       <NFormItem label="空间名称" required>
         <NInput v-model:value="form.name" maxlength="50" placeholder="如：英语一、政治冲刺、考研复试" clearable />
       </NFormItem>
-      <NFormItem label="空间轨徽章">
-        <NInput v-model:value="form.shortName" maxlength="3" placeholder="1-3 个字（留空取名称首字）" clearable />
+      <NFormItem label="简称">
+        <NInput v-model:value="form.shortName" maxlength="3" placeholder="可选，1-3 个字；留空则显示空间名称" clearable />
       </NFormItem>
       <NFormItem label="空间图标">
         <IconPicker v-model:value="form.icon" :disabled="isReadOnly" placeholder="选择空间图标" />
