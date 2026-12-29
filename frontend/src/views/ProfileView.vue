@@ -520,25 +520,25 @@ const quickLinks = computed(() => {
               <NFormItem label="考试名称">
                 <NInput v-model:value="form.examName" clearable placeholder="如：2027 考研 / 2027 考研复试" :input-props="{ autocomplete: 'off' }" />
               </NFormItem>
-              <NFormItem label="考试日期与天数（支持多日）">
-                <div style="display:flex;gap:8px;width:100%;align-items:center">
-                  <NDatePicker v-model:formatted-value="form.examDate" type="date" value-format="yyyy-MM-dd" clearable style="flex:1;min-width:0" placeholder="开始日期" :input-props="{ autocomplete: 'off' }" />
-                  <NInputNumber v-model:value="form.examDays" :min="1" :max="30" :precision="0" style="width:136px;flex-shrink:0" placeholder="天数">
-                    <template #suffix>天</template>
-                  </NInputNumber>
-                </div>
+              <NFormItem label="考试开始日期">
+                <NDatePicker v-model:formatted-value="form.examDate" type="date" value-format="yyyy-MM-dd" clearable class="pc-full-ctrl" placeholder="选择考试开始日期" :input-props="{ autocomplete: 'off' }" />
               </NFormItem>
-              <div class="muted-sm pc-span2" style="margin-top:-8px;font-size:12px">{{ examRangeText }}</div>
+              <NFormItem label="考试天数（支持多日）">
+                <NInputNumber v-model:value="form.examDays" :min="1" :max="30" :precision="0" class="pc-full-ctrl" placeholder="考试持续天数">
+                  <template #suffix>天</template>
+                </NInputNumber>
+              </NFormItem>
               <NFormItem label="备考开始日期">
-                <NDatePicker v-model:formatted-value="form.prepStart" type="date" value-format="yyyy-MM-dd" clearable style="width:100%" placeholder="选择备考起点" :input-props="{ autocomplete: 'off' }" />
+                <NDatePicker v-model:formatted-value="form.prepStart" type="date" value-format="yyyy-MM-dd" clearable class="pc-full-ctrl" placeholder="选择备考起点" :input-props="{ autocomplete: 'off' }" />
               </NFormItem>
+              <div class="pc-exam-range pc-span2" role="status">{{ examRangeText }}</div>
               <NFormItem label="每日目标学习时长（小时）">
-                <NInputNumber v-model:value="form.dailyGoalHours" :min="0" :max="24" :step="0.5" :precision="1" clearable placeholder="如：8.0" style="width:100%" />
+                <NInputNumber v-model:value="form.dailyGoalHours" :min="0" :max="24" :step="0.5" :precision="1" clearable placeholder="如：8.0" class="pc-full-ctrl" />
               </NFormItem>
               <NFormItem label="每日目标刷题量（题）">
-                <NInputNumber v-model:value="form.dailyGoalQs" :min="0" :max="100000" :step="5" :precision="0" clearable placeholder="如：60" style="width:100%" />
+                <NInputNumber v-model:value="form.dailyGoalQs" :min="0" :max="100000" :step="5" :precision="0" clearable placeholder="如：60" class="pc-full-ctrl" />
               </NFormItem>
-              <NFormItem label="备考科目（来自科目管理）">
+              <NFormItem label="备考科目（来自科目管理）" class="pc-span2">
                 <NSelect v-model:value="form.subjects" :options="subjectOptions" multiple filterable clearable placeholder="选择当前备考科目（可多选）" />
               </NFormItem>
             </div>
@@ -627,7 +627,7 @@ const quickLinks = computed(() => {
 .pc-target-line { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--brand); font-weight: 600; cursor: pointer; width: fit-content; padding: 3px 10px; border-radius: 8px; background: var(--brand-soft); }
 .pc-target-line:hover { filter: brightness(1.1); }
 
-.pc-banner-right { display: flex; flex-direction: column; align-items: stretch; justify-content: space-between; gap: 12px; width: 340px; flex-shrink: 0; }
+.pc-banner-right { display: flex; flex-direction: column; align-items: stretch; justify-content: space-between; gap: 12px; width: min(340px, 100%); flex-shrink: 0; }
 .pc-exam-box { background: var(--paper-card); border: 1px solid var(--border-soft); border-radius: 12px; padding: 12px 16px; box-shadow: var(--shadow-paper); }
 .pc-exam-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
 .pc-exam-label { font-size: 12px; color: var(--ink-muted); }
@@ -637,16 +637,22 @@ const quickLinks = computed(() => {
 .pc-exam-sub { font-size: 12px; color: var(--ink-muted); margin-top: 4px; line-height: 1.5; }
 .pc-banner-btns { display: flex; justify-content: flex-end; gap: 8px; }
 
-.pc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
-.pc-card { padding: 20px 22px 18px; display: flex; flex-direction: column; scroll-margin-top: 80px; }
+.pc-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr)); gap: 18px; }
+.pc-card { padding: 20px 22px 18px; display: flex; flex-direction: column; scroll-margin-top: 80px; min-width: 0; }
 .pc-card-head { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 14px; color: var(--brand); }
 .pc-card-title { font-size: 15.5px; font-weight: 700; color: var(--ink-primary); }
 .pc-card-sub { font-size: 12px; color: var(--ink-muted); margin-top: 3px; }
 .pc-form { flex: 1; }
-.pc-field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; row-gap: 2px; }
-.pc-span2 { grid-column: span 2; }
+.pc-field-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); column-gap: 16px; row-gap: 2px; }
+.pc-span2 { grid-column: 1 / -1; }
+.pc-full-ctrl { width: 100%; min-width: 0; }
+.pc-exam-range {
+  margin: 0 0 14px; padding: 8px 12px; border-radius: 8px;
+  background: var(--paper-bg-soft); border: 1px solid var(--border-soft);
+  color: var(--ink-secondary); font-size: 12.5px; line-height: 1.5;
+}
 
-.pc-acct-meta { margin-top: 10px; padding-top: 12px; border-top: 1px dashed var(--border-soft); display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; }
+.pc-acct-meta { margin-top: 10px; padding-top: 12px; border-top: 1px dashed var(--border-soft); display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 8px 16px; }
 .pc-am-item { display: flex; align-items: center; justify-content: space-between; font-size: 12px; background: var(--paper-bg-soft); padding: 7px 10px; border-radius: 8px; gap: 8px; }
 .pc-am-k { color: var(--ink-muted); flex-shrink: 0; }
 .pc-am-v { color: var(--ink-secondary); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -654,7 +660,7 @@ const quickLinks = computed(() => {
 .pc-pwd-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 4px; }
 .pc-pwd-foot .muted-sm { font-size: 11.5px; }
 
-.pc-quick-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; flex: 1; }
+.pc-quick-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 10px; flex: 1; }
 .pc-quick-item {
   display: flex; align-items: center; gap: 10px; text-align: left; padding: 11px 12px;
   border-radius: 10px; border: 1px solid var(--border-soft); background: var(--paper-bg-soft);
@@ -677,6 +683,6 @@ const quickLinks = computed(() => {
 }
 @media (max-width: 640px) {
   .pc-field-grid, .pc-quick-grid, .pc-acct-meta { grid-template-columns: 1fr; }
-  .pc-span2 { grid-column: span 1; }
+  .pc-span2 { grid-column: 1 / -1; }
 }
 </style>
