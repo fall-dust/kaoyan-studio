@@ -467,17 +467,25 @@ function setExpandAll(expand: boolean) {
   targets.forEach(q => { expandedMap[q.id] = expand })
   if (expand) preloadQueue(pagedCards.value.map(q => q.id), 4)
 }
-function positionCardNow(id: number): boolean {
-  const el = document.getElementById('qcard-' + id)
-  if (!el) return false
+/** 题卡吸顶定位与滚动监听共用的判定线：目标题卡顶部对齐滚动容器顶部下移 84px。 */
+const QS_SCROLL_ANCHOR_OFFSET = 84
+/** 点击答题卡跳题后的滚动锁定截止时间戳：跳转/展开导致的布局与滚动事件不得把高亮改回旧题号。 */
+let anchorSpyLockUntil = 0
+function findScrollContainer(el: HTMLElement): HTMLElement | null {
   let box: HTMLElement | null = el.parentElement
   while (box) {
     const oy = getComputedStyle(box).overflowY
-    if ((oy === 'auto' || oy === 'scroll') && box.scrollHeight > box.clientHeight) break
+    if ((oy === 'auto' || oy === 'scroll') && box.scrollHeight > box.clientHeight) return box
     box = box.parentElement
   }
+  return null
+}
+function positionCardNow(id: number): boolean {
+  const el = document.getElementById('qcard-' + id)
+  if (!el) return false
+  const box = findScrollContainer(el)
   if (box) {
-    const delta = el.getBoundingClientRect().top - box.getBoundingClientRect().top - 84
+    const delta = el.getBoundingClientRect().top - box.getBoundingClientRect().top - QS_SCROLL_ANCHOR_OFFSET
     box.scrollTop = Math.max(0, box.scrollTop + delta)
   } else el.scrollIntoView({ behavior: 'auto', block: 'start' })
   return true
@@ -491,6 +499,7 @@ function scrollToQ(q: any) {
   cardPage.value = Math.floor(idx / cardPageSize) + 1
   expandedMap[q.id] = true
   activeAnchorId.value = q.id
+  anchorSpyLockUntil = Date.now() + 900
   timerFocusQid.value = Number(q.id)
   rememberCurrentQuestion(q.id)
   showSheetMobile.value = false
@@ -510,11 +519,24 @@ function onScrollSpy() {
   if (scrollRaf || mainTab.value !== 'paper') return
   scrollRaf = requestAnimationFrame(() => {
     scrollRaf = 0
+    if (Date.now() < anchorSpyLockUntil) return
+    const cards = pagedCards.value
+    if (!cards.length) return
+    const firstEl = document.getElementById('qcard-' + cards[0].id)
+    const box = firstEl ? findScrollContainer(firstEl) : null
+    // 与 positionCardNow 同一判定线：按容器顶部 + 锚点偏移判断，避免跳题后因视口阈值不一致把高亮算到上一题
+    const line = box ? box.getBoundingClientRect().top + QS_SCROLL_ANCHOR_OFFSET + 2 : 140
     let cur: number | null = null
-    for (const q of pagedCards.value) {
+    for (const q of cards) {
       const el = document.getElementById('qcard-' + q.id)
-      if (el && el.getBoundingClientRect().top <= 140) cur = q.id
+      if (el && el.getBoundingClientRect().top <= line) cur = q.id
     }
+    // 滚到底时最后几题无法顶到判定线，此时以本页最后一题为准（否则会一直高亮倒数第二题）；不可滚动的短页面不启用
+    const canScroll = box ? box.scrollHeight > box.clientHeight + 2 : document.documentElement.scrollHeight > window.innerHeight + 2
+    const atBottom = canScroll && (box
+      ? box.scrollTop + box.clientHeight >= box.scrollHeight - 2
+      : window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2)
+    if (atBottom) cur = Number(cards[cards.length - 1].id)
     if (cur !== null) {
       if (cur !== activeAnchorId.value) activeAnchorId.value = cur
       rememberCurrentQuestion(cur)
