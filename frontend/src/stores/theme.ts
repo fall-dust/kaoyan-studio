@@ -443,6 +443,16 @@ export const useThemeStore = defineStore('theme', {
           textColorInfo: p.primary,
           borderInfo: `1px solid ${p.brandBorder}`,
         },
+        Tabs: {
+          // 分段切换（登录/注册、页签组）：轨道比卡片略沉，选中滑块用主色轻混并抬高文字对比
+          colorSegment: p.bgSoft,
+          tabColorSegment: p.dark ? mixColor(p.cardHover, p.primary, 0.16) : p.card,
+          tabTextColorSegment: p.inkSecondary,
+          tabTextColorHoverSegment: p.inkPrimary,
+          tabTextColorActiveSegment: p.primary,
+          tabTextColorDisabledSegment: p.inkMuted,
+          barColor: p.primary,
+        },
         DataTable: {
           thColor: p.tableHead,
           thColorHover: p.tableHover,
