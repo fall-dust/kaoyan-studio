@@ -343,10 +343,11 @@ watch(refreshTick, () => { if (props.show) { loadCategories(); loadLines() } })
                 </div>
                 <NSpace :size="14" align="center">
                   <span class="muted-sm">启用 <NSwitch size="small" :value="c.enabled" :disabled="!canWrite" @update:value="(v: boolean) => quickToggleCat(c, 'enabled', v)" /></span>
-                  <NTooltip :disabled="c.code !== 'real'" content="内置保护：真实语录不参与 AI 生成">
+                  <NTooltip :disabled="c.code !== 'real'" placement="top">
                     <template #trigger>
                       <span class="muted-sm">允许 AI 补句 <NSwitch size="small" :value="c.allowGen" :disabled="!canWrite || c.code === 'real'" @update:value="(v: boolean) => quickToggleCat(c, 'allowGen', v)" /></span>
                     </template>
+                    内置保护：真实语录不参与 AI 生成
                   </NTooltip>
                 </NSpace>
               </div>
