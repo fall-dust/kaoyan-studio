@@ -273,6 +273,8 @@ export const dailyApi = {
   parsePreview: (text: string, categoryId?: number, targetScope?: 'mine' | 'public') => apiPost<any>('/api/daily/parse/preview', { text, categoryId, targetScope }),
   check: (data?: any) => apiPost<any>('/api/daily/check', data || {}),
   verify: (data: { id: number; verified: boolean; checkNote?: string; targetScope?: 'mine' | 'public' }) => apiPost<any>('/api/daily/verify', data),
+  submitFeedback: (id: number, data: { verdict: 'ok' | 'suspect'; note?: string }) => apiPost<any>(`/api/daily/lines/${id}/feedback`, data),
+  checkAdvice: (id: number) => apiPost<any>(`/api/daily/lines/${id}/check-advice`, {}),
 }
 
 // 收藏与笔记：个人级、与题目绑定、不属于任何空间（不传 scope / space）

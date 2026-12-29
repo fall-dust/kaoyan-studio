@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
-  NButton, NTag, NText, NSkeleton, NAlert, NEmpty, NCollapseTransition, useMessage,
+  NButton, NTag, NText, NSkeleton, NAlert, NEmpty, NCollapseTransition, NModal, NRadioGroup, NRadioButton, NInput, useMessage,
 } from 'naive-ui'
 import { dailyApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
@@ -20,6 +20,47 @@ const genError = ref('')
 const showDetail = ref(false)
 const drawerShow = ref(false)
 const checkingCurrent = ref(false)
+const fbModalShow = ref(false)
+const fbAdviceLoading = ref(false)
+const fbSubmitting = ref(false)
+const fbForm = reactive({ verdict: 'ok' as 'ok' | 'suspect', note: '' })
+
+function openFeedback() {
+  if (!line.value || line.value.isMine) return
+  fbForm.verdict = (line.value.myFeedbackVerdict || (line.value.verified ? 'ok' : 'suspect')) as 'ok' | 'suspect'
+  fbForm.note = line.value.myFeedbackNote || ''
+  fbModalShow.value = true
+}
+
+async function runFeedbackAdvice() {
+  if (!line.value || fbAdviceLoading.value) return
+  fbAdviceLoading.value = true
+  try {
+    const r: any = await dailyApi.checkAdvice(line.value.id)
+    fbForm.verdict = r.verdict === 'ok' ? 'ok' : 'suspect'
+    if (r.reason) fbForm.note = r.reason
+    message.info('AI 参考核对已生成（未改动公共句状态），可修改后提交为你的核对意见')
+  } catch { /* 拦截器提示 */ } finally {
+    fbAdviceLoading.value = false
+  }
+}
+
+async function submitFeedback() {
+  if (!line.value || fbSubmitting.value) return
+  if (fbForm.verdict === 'suspect' && !fbForm.note.trim()) {
+    message.warning('选择「存疑有误」时请简要填写具体疑点或正确出处')
+    return
+  }
+  fbSubmitting.value = true
+  try {
+    const updated: any = await dailyApi.submitFeedback(line.value.id, { verdict: fbForm.verdict, note: fbForm.note.trim() })
+    if (data.value?.line?.id === line.value.id) data.value = { ...data.value, line: updated }
+    fbModalShow.value = false
+    message.success('已提交你的核对意见，管理员核实后会更新公共句状态')
+  } catch { /* 拦截器提示 */ } finally {
+    fbSubmitting.value = false
+  }
+}
 
 const line = computed(() => data.value?.line || null)
 const draw = computed(() => data.value?.draw || null)
@@ -147,8 +188,12 @@ onMounted(() => loadToday())
                 @click="showDetail = !showDetail"
               >{{ showDetail ? '收起原文与背景' : '展开原文与背景' }}</NButton>
             </div>
-            <div v-if="canCheckCurrent" class="dq-foot-right">
-              <NButton text size="tiny" type="warning" :loading="checkingCurrent" :disabled="checkingCurrent" @click="checkCurrent">AI 核对这句</NButton>
+            <div class="dq-foot-right" style="display:flex; align-items:center; gap:8px">
+              <span v-if="!line.isMine && (line.feedbackOk || line.feedbackSuspect)" class="dq-fb-summary">
+                {{ [line.feedbackOk ? line.feedbackOk + ' 人确认无误' : '', line.feedbackSuspect ? line.feedbackSuspect + ' 人存疑' : ''].filter(Boolean).join(' · ') }}
+              </span>
+              <NButton v-if="canCheckCurrent" text size="tiny" type="warning" :loading="checkingCurrent" :disabled="checkingCurrent" @click="checkCurrent">AI 核对这句</NButton>
+              <NButton v-if="!line.isMine" text size="tiny" type="primary" @click="openFeedback">核对 / 反馈</NButton>
             </div>
           </div>
 
@@ -167,6 +212,41 @@ onMounted(() => loadToday())
         </div>
       </Transition>
     </template>
+
+    <NModal v-model:show="fbModalShow" preset="card" title="核对这句公共句" style="width: min(500px, 94vw)" :bordered="false">
+      <template v-if="line">
+        <blockquote style="margin:0 0 8px; font-family: var(--font-serif); font-size:16px; line-height:1.7">{{ line.text }}</blockquote>
+        <div class="dq-from" style="margin-bottom:12px">{{ [line.characterName, line.source].filter(Boolean).join(' · ') || '未注明角色/出处' }}</div>
+        <NAlert type="info" :bordered="false" size="small" style="margin-bottom:12px">
+          普通用户可参与核对并提交核对意见，但不会直接改动全站「已核」标记；管理员核实（或 AI 核对）后公共句状态才更新。
+        </NAlert>
+        <div v-if="canAi" style="margin-bottom:12px">
+          <NButton size="small" secondary :loading="fbAdviceLoading" @click="runFeedbackAdvice">AI 帮我核对（参考结论自动填入下方）</NButton>
+        </div>
+        <NRadioGroup v-model:value="fbForm.verdict" size="small" style="margin-bottom:10px">
+          <NRadioButton value="ok">确认无误</NRadioButton>
+          <NRadioButton value="suspect">存疑 / 有误</NRadioButton>
+        </NRadioGroup>
+        <NInput
+          v-model:value="fbForm.note" type="textarea" :autosize="{ minRows: 3, maxRows: 5 }"
+          :placeholder="fbForm.verdict === 'suspect' ? '请写明疑点或正确出处（必填），例如：角色写错了，这句实际出自……' : '核对依据（可选），例如：与官方设定集第 X 条一致'"
+        />
+        <div v-if="line.feedbacks?.length" style="margin-top:12px; border-top:1px solid var(--border-soft); padding-top:8px; max-height:160px; overflow:auto">
+          <div style="font-size:12px; color:var(--ink-muted); margin-bottom:6px">最近的公开核对意见</div>
+          <div v-for="(fb, idx) in line.feedbacks.slice(0, 5)" :key="idx" style="font-size:12px; margin-bottom:5px; line-height:1.5">
+            <NTag size="tiny" :type="fb.verdict === 'ok' ? 'success' : 'warning'" :bordered="false">{{ fb.verdict === 'ok' ? '无误' : '存疑' }}</NTag>
+            <span style="margin: 0 6px">{{ fb.userName }}</span>
+            <span>{{ fb.note || '（未附说明）' }}</span>
+          </div>
+        </div>
+      </template>
+      <template #footer>
+        <div style="display:flex; justify-content:flex-end; gap:8px">
+          <NButton size="small" @click="fbModalShow = false">取消</NButton>
+          <NButton size="small" type="primary" :loading="fbSubmitting" @click="submitFeedback">提交核对意见</NButton>
+        </div>
+      </template>
+    </NModal>
 
     <DailyLibraryPanel v-model:show="drawerShow" @saved="onLibraryChanged" />
   </div>
@@ -187,6 +267,7 @@ onMounted(() => loadToday())
 .dq-from { font-size: 13px; color: var(--ink-secondary); }
 .dq-tags { display: flex; align-items: center; gap: 6px; }
 .dq-cat-plain { font-size: 12px; color: var(--ink-muted); margin-right: 2px; }
+.dq-fb-summary { font-size: 12px; color: var(--ink-muted); }
 .dq-check-note { margin-top: 8px; font-size: 12px; color: var(--st-part-text); }
 .dq-gen-alert { margin: 8px 0 12px; }
 .dq-comment { margin-top: 16px; padding: 2px 0 2px 12px; border-left: 2px solid var(--brand-border); display: flex; flex-direction: column; gap: 4px; }

@@ -140,6 +140,20 @@ public class DailyController {
         return ApiResult.ok(r);
     }
 
+    /** 普通用户可对公共句提交核对意见（确认无误 / 存疑有误 + 依据），不直接改写公共已核状态。 */
+    @PostMapping("/lines/{id}/feedback")
+    @PreAuthorize("hasAuthority('study:self')")
+    public ApiResult<Map<String, Object>> submitFeedback(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        return ApiResult.ok(dailyService.submitPublicFeedback(id, body));
+    }
+
+    /** 普通用户请求 AI 参考核对公共句（只返回建议结论与依据，不改公共句已核状态）。 */
+    @PostMapping("/lines/{id}/check-advice")
+    @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
+    public ApiResult<Map<String, Object>> checkAdvice(@PathVariable Long id) {
+        return ApiResult.ok(dailyService.aiCheckPublicAdvice(id));
+    }
+
     @PostMapping("/verify")
     @PreAuthorize("hasAuthority('study:self')")
     public ApiResult<Map<String, Object>> verifyManual(@RequestBody Map<String, Object> body) {

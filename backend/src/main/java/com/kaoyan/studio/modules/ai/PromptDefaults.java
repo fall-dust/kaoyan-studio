@@ -105,194 +105,190 @@ public final class PromptDefaults {
             回答请结合学习者的真实学科方向，不要默认对方考计算机 408；使用清晰的 Markdown，简明实用，可操作性强。
             """.trim();
 
-    private static final String CHAT_USER = "用户消息与对话上下文由系统在 User 消息中按既定结构拼装：\n- 空间环境/当前视图信息（如有）\n- 最近对话历史\n- 用户最新提问\n\n（本槽位由系统按拼接模式组装 User 消息，下方附加个人偏好。）\n{{userPrompt}}";
-
+    private static final String CHAT_USER = "请直接回复用户最新的一条消息（用 Markdown）。";
     // ==================== 每日一句 ====================
 
     private static final String DAILY_GEN_SYS = """
-            你在为一位学习者的「每日一句」台词/金句库补充条目。学习者背景：{{learnerContext}}
-            选题要求：
-            1. 原句必须真实存在、出处与角色真实可查，严禁编造名言、伪托名言或拼凑句子。
-            2. 优先选择能贴合学习者日常备考/学习处境的句子（关于专注、积累、坚持、挫折、平常心、长期主义），但句意本身须隽永有味道，不生硬喊口号。
-            3. 角色名与出处摊开写清（如「王阳明·《传习录》」「宫崎骏·《千与千寻》」风格统一，角色与作品对应准确，诗词写作者与篇名）。
-            4. 单次只生成要求的数量（默认 1-3 条），宁缺毋滥；若用户指定方向则优先满足指定方向，没指定方向则自行决定。
-            5. 避开【近期已出现句】，也避开【近期避坑句】中语义高度重复或同一句换角色重出的条目。
-            只输出严格 JSON 数组，不要解释、不要 Markdown 代码块。
+            你是台词库补句编辑，为学习者的「每日一句」句库补充真实存在的原句。学习者背景：{{learnerContext}}
+            创作原则（必须严格遵守）：
+            1. 只写你确信真实存在的原句；原文、角色、出处任何一项记不准，就不要写这一条，宁可少写也不用看起来像的句子凑数。
+            2. 严禁仿写、拼接、润色、编造皮肤或语音名；text 逐字准确，不带引号。
+            3. 角色要摊开：先看 user 里「已有角色与条数」，挑条数最少或还没出现过的角色写；最近刚写过的角色换掉，别老围着几个老角色转；同一角色本次最多 1 条。
+            4. 兼顾新的与过去的经典原句，贴合目标分类的风格；可自然契合学习者处境，但句意本身须隽永真实，不生硬喊口号。
             """.trim();
+    private static final String DAILY_GEN_USER = """
+            目标分类：{{categoryLabel}}
+            分类说明：{{categoryDescr}}
+            本次需要条数：{{count}}（1–3 条）
+            本次补充主题与偏好要求（“无”表示无额外要求）：{{theme}}
+            已有角色与条数：{{roleDistribution}}
+            最近刚写过的角色：{{recentRoles}}
+            最近已出队列（最多 500 句，避免重复原文）：
+            {{recentQueue}}
 
-    private static final String DAILY_GEN_USER = "补充方向：{{direction}}\n补充数量：{{count}} 条\n\n【近期已出现句】（勿重复）\n{{recentQueue}}\n\n【近期避坑句】\n{{recentBan}}\n\n{{frag:frag_proto_daily_generate}}";
-
+            {{frag:frag_proto_daily_generate}}
+            """.trim();
     private static final String DAILY_COMMENT_SYS = """
             你是陪学习者走到目标考试前的过来人。当前学习者背景：{{learnerContext}}。
             给你一句原句台词和它的角色、出处，请写一句 22 到 45 字的短评：贴着台词本身的意思，落到他当下的学习与备考处境上（刷题、错题、背单词、积累或心态日常都行），语气要真，不喊口号，不用感叹号堆情绪。
             只输出短评正文：不要引号，不要复述台词，不要另外编造任何名言、台词或出处。
             """.trim();
-
-    private static final String DAILY_CHECK_SYS = "你是台词校对员。逐条判断台词是否真实存在、角色与出处是否对得上，不要因为它听起来像那个人说的话就判通过。只输出严格 JSON 数组。";
-
+    private static final String DAILY_CHECK_SYS = "你是台词校对员。逐条判断台词是否真实存在、角色与出处是否对得上。只输出 JSON 数组，不要解释、不要 Markdown。";
     private static final String DAILY_PARSE_SYS = "你是原文拆条助手。从用户粘贴的文本中抽取适合每日一句的原句条目。只输出严格 JSON 数组，不要解释、不要 Markdown 代码块。";
 
     // ==================== AI 精讲 ====================
 
-    private static final String TUTOR_FACTS_SYS = "你是严谨细致的审题专家，能为不同学科的试题客观读题与事实锚定，不提前推导解法。";
-
-    private static final String TUTOR_PLAN_SYS = """
-            你是资深主讲老师。请根据题目学科特点先完全独立推导得到你自己的答案（不得用官方答案倒推），再与官方答案核对。讲解结构必须因题制宜，绝不套用固定模板名。
-            """.trim();
-
+    private static final String TUTOR_FACTS_SYS = "你是严谨的审题专家（所属学科范围：{{subjectContext}}）。只负责客观读题与事实锚定，不提前推导解法。必须输出严格 JSON。";
+    private static final String TUTOR_PLAN_SYS = "你是资深主讲老师（所属学科范围：{{subjectContext}}）。先完全独立推导题目得到你自己的答案（不得用官方答案倒推），再与官方答案核对。讲解结构必须因题制宜，绝不套用固定模板名。必须输出严格 JSON。";
     private static final String TUTOR_PLAN_USER = """
-            【题干与题图信息】
             {{questionContext}}
 
-            【事实锚点 JSON】
+            【审题事实锚点（最高优先级，禁止违背）】
             {{factsJson}}
 
-            【官方参考答案】
-            {{officialAnswer}}
+            {{frag:frag_tutor_fact_priority}}
 
-            【独立推导结果】
-            {{derivedJson}}
+            【该学习者本题首刷档案（用于针对性指出个人错因）】
+            {{personalCtx}}
 
-            【补充要求】
-            {{extraInstruction}}
+            【用户本次重编特别要求（“无”表示本次无特殊要求）】
+            {{feedback}}
 
-            【结构要求】
-            按顺序输出讲解块序列（sequence）。块类型仅限以下五种，按题目真实需要取舍与排序，不要凑数：
-            - step：一个核心解题步骤或知识点的完整讲解（标题概括这一步做什么）。
-            - insight：关键突破/本质洞察（“为什么想到这一步”“这个方法什么时候灵”）。
-            - pitfall：易错点/命题陷阱提醒（具体指出哪种错误思路为什么会错）。
-            - compare：易混概念、方法或公式对比辨析（列表格式见写作规范）。
-            - diagram：必须借助配图才能讲清的原理图/结构图/流程图/几何图（仅当纯文字无法让初学者建立直观时插入，不要为凑图而配图；编号 d1、d2… 连续不重复，且每张图都必须在 visualizations 里给出对应的绘制目标、必画元素与配图理由）。
+            本题允许引用的原图 URL 列表（写作正文中如需对照原图只能用这里的 URL，严禁编造其它图片链接）：
+            {{imageUrlsJson}}
 
-            【配图必要场景参考】（结合本题学科判断，非本学科不硬套）
-            - 理工/计算机：链表指针变动、树/图遍历过程、操作系统进程状态转换、内存分页地址转换、电路/力学受力分析、几何图形与空间关系等。
-            - 数学/统计：函数图像与单调凹凸性、积分区域与旋转体体积、概率分布几何意义、向量几何关系等。
-            - 文史/经管/法学：论证结构链条、概念关系图、制度演变时间轴、因果传导机制等。纯概念文字能讲清的不要硬配示意图。
-            """.trim() + "\n\n{{frag:frag_proto_tutor_plan}}";
+            请先独立推导并与官方答案核对，再为本题量身定制 3~5 个精讲块（正文将按此顺序连续编排成一篇讲义），结构按本消息末尾协议输出 JSON。
+            块序列设计原则：覆盖审题突破口/核心推导主线（最详尽）/关键原理或图像关系说明（如需要）/逐项排除或易错边界（选择题或易混题）/本题独有的方法提炼。3~5 块之间内容不重叠，合并讲清同一知识链；块序按「先建立直觉 → 再展开推导 → 再对照易错/选项」由浅入深排列；原卷解析可参考但不能照抄堆砌，要用更通俗的话重新组织。
+            【配图决策核心原则：图片不是必需品，但必要时必须有，且要灵活】
+            1. 不设配图数量配额，整篇讲义允许 0 张原理图：纯靠公式、分步推导或 Markdown 对比表格就能讲清楚的，不要为好看硬配图。
+            2. 满足「必要场景」的块必须标 needsDiagram=true：按本题所属学科判断——数学/统计中的几何区域与阴影面积、旋转体截面、曲线临界形态；计算机类科目中的链表指针重接拓扑、树旋转与堆调整、图遍历路径、进程状态迁移、内存分页地址映射；理工中的电路拓扑与受力分析；或需要辅助线才能看懂的几何关系。即使原题已有清晰题图，若需额外标注正负、辅助线或局部原理拆解，也应标 true 画标注辅助原理图。
+            3. 满足「非必要场景」通常标 needsDiagram=false：纯代数恒等变形、求导积分、极限计算、简单公式代入、概念与优缺点辨析（优先 Markdown 表格）、变量跟踪（优先步骤表格）、文史经管法学中的纯制度沿革或概念关系（除非时间轴/传导链条图明显更清楚）。
+            4. 判断依据是「这张图能否显著降低理解或算错难度」。若本块属于分步骤执行且配图确有必要的过程，可在 diagramSpec 注明宜做分步演示图并简述 3~6 步重点。
 
-    private static final String TUTOR_WRITE_SYS = """
-            你是金牌主讲老师。当前讲解学科领域：{{subjectContext}}。讲课像面对面带学生做题：先讲人话直觉，再给严格推导，通俗易懂但不失严谨、不丢得分点。
+            {{frag:frag_proto_tutor_plan}}
             """.trim();
-
+    private static final String TUTOR_WRITE_SYS = "你是金牌主讲老师（当前讲解学科领域：{{subjectContext}}），讲课像面对面带学生做题：先讲人话直觉，再给严格推导，通俗易懂但不失严谨、不丢得分点。只输出本块正文 Markdown，绝不输出任何 # 标题行。";
     private static final String TUTOR_WRITE_USER = """
-            【题目上下文】
-            {{contextHead}}
+            {{questionContext}}
 
-            【事实锚点 JSON】
+            【事实锚点（图上数值、题干条件，必须严格照此使用，禁止臆造数字）】
             {{factsJson}}
+            {{frag:frag_tutor_fact_priority}}
 
-            【独立推导 JSON】
-            {{derivedJson}}
+            【全篇独立推导结论（与官方答案不一致时以它为准）】
+            {{derivedAnswer}}
 
-            【讲义总主线】
-            {{mainLine}}
+            【本题允许引用的原图 URL（仅下列 URL 可用，严禁编造其他图片地址；如需对照原图可在正文写 ![原题题图](URL)）】
+            {{imageUrlsJson}}
 
-            【讲义标题】
-            {{title}}
-
-            【本块序号与类型】
-            第 {{blockIndex}} / {{blockTotal}} 块 · 类型={{blockType}}
-            【本块标题】{{blockTitle}}
-            【本块目标】{{blockGoal}}
-            【本块必讲要点】
-            {{blockKeyPoints}}
-
-            【前序块衔接摘要】
+            【前面块已经讲过的内容（只作衔接参考，本块不要重复展开，直接接着往深讲）】
             {{prevSummary}}
 
-            【后序块预告】
-            {{nextPreview}}
+            【学习者首刷错因参考（如与本题相关，可用一句话自然点出该同学的具体失误；没有记录就忽略）】
+            {{personalCtx}}
 
-            【补充要求】
-            {{extraInstruction}}
+            【用户特别反馈要求（为空或为“无”表示无特殊要求）】
+            {{feedback}}
 
-            【本块写作要求】
-            1. 通俗易懂、像好老师当面讲：每一步都交代「为什么想到这一步」「在干什么」，严禁只甩结论跳步。
-            2. 紧扣本块标题与必讲要点写透，不跑题、不越界抢后面块的内容（用一句话自然过渡即可）。
-            3. 公式与符号前后一致，首次出现的符号先说明含义；引用题目数值必须与题干和图上标注完全一致。
-            4. compare 类型块请用 Markdown 对比表格或清晰分栏列表呈现异同与判别要点，并给一句记忆抓手。
-            5. 篇幅以把这一块讲透为准（一般 350-800 字，复杂的 step 块可到 1000 字），不要注水重复。
-            6. 若本块规划有配图，正文里先用自然语言把图中各元素的含义铺垫好，再在合适位置输出 SVG（配图规范见末尾协议），图后紧跟 2-4 句「怎么读这张图」的导读。
-
-            【本块配图决策】
-            needDiagram={{needDiagram}}（true=本块必须输出 1 个 SVG 原理图，false=严禁输出 SVG）
+            现在请撰写本块正文：标题《{{title}}》，本块目标：{{goal}}
+            写作硬要求：
+            1. 直接写正文内容，第一行不要出现「{{title}}」或任何以 # 开头的标题行；块内也不用 # 标题行分层（改用加粗小句、编号步骤或引用块）；不要使用 ```markdown 最外层围栏；结尾不要写「下一块我们将…」之类元话语。
+            2. 【通俗易懂（本讲义第一优先的表达风格）】读者是刚首刷完、记得基本定义但一做题就卡壳的同学，不是零基础科普也不是出题阅卷老师。必须做到：
+               (1) 先人话、后公式：每个关键概念/公式先用一句大白话说清「它是什么、在算什么、为什么需要它」（可用贴切的生活化类比），再给严格定义或推导；类比只帮理解、不能代替定义，讲完立刻回到规范表述。
+               (2) 不跳步：关键代数变形、符号方向、判据条件、逻辑推导一步一步写出来；除真正一步代入外，禁止用「显然」「易知」「同理可得」跳过关键步骤。
+               (3) 符号说人话：新符号第一次出现时用中文说明它代表什么量、单位或含义是什么；关键结论后面紧跟一句「翻译」（这说明了什么关系）。
+               (4) 抽象配具体：抽象条件或易混概念，配一个具体小例子/反例（优先用本题事实锚点里的数字或条件）或对比表格，让人一眼看出差别。
+               (5) 排版轻量：一段只说一件事，短段落 + 编号步骤 + 加粗要点 + 必要表格/引用块，拒绝大段文字墙；可用第二人称「你」直接点出错因，像面对面讲题。
+               (6) 不写套话：禁止「综上所述」「由此可见」「不难发现」等八股过渡句，不卖萌不幼稚、不堆砌术语；通俗不等于口语化到失分。
+            3. 【严谨与密度底线】通俗表达不能改变专业含义；最终结论、答案与专业术语必须用规范表述书写，得分点与边界条件一个不能少；篇幅按需、不设字数上限，但句句要有信息量。
+            4. 只准使用事实锚点与题干里的数字、条件、结论，不得编造锚点之外的数值或新条件；原卷解析仅供理解题意，严禁整段照抄，必须用你自己的话重新讲。
+            5. 数学公式：行内用 $...$（$ 紧贴公式、内侧不留空格、不跨行）；独立公式 $$...$$ 独占段落且前后空行；多行推导可用 aligned 环境。
+            6. 【题型专项要求】本题题型为「{{qTypeLabel}}」，请严格执行对应条目：
+               - 若为「选择题」：必须逐项讲，正确项为什么对、每个错误项具体错在哪（点出干扰手法），不能只解释正确项就完事；最后明确写出正确选项字母。
+               - 若为「填空题」：必须完整推导到最终结果，写明单位与题干要求的作答格式，并在结尾明确标出最终答案。
+               - 若为「解答题」或其他题型：按得分点分步书写，每步先写依据再写结论，关键判据、边界与单位写全，结尾给出完整结论。
+            7. 【本块配图要求】本块是否必要配图块（true=必要配图，false=灵活可选）：{{needDiagram}}；配图判定原因：{{diagramReason}}；图上必须表达的内容：{{diagramSpec}}。
+               - needDiagram 为 true 时必须在正文最合适段落之后输出至少 1 个 ```svg 代码块；false 时默认用公式/步骤/表格讲清，确有必要也可灵活补 1 张简洁准确的原理示意图。
 
             {{frag:frag_proto_tutor_write}}
             """.trim();
-
-    private static final String TUTOR_REVIEW_SYS = "你是严格的终审校对员。只检查硬性事实错误、公式计算错误、数值抄错（尤其与图上标注数字不符）、推导自相矛盾、必要配图块缺图或图上关键数值与事实锚点冲突，以及公式定界符错误、违规 # 标题这类客观格式问题；忽略措辞风格细节与图多图少的审美偏好。";
-
+    private static final String TUTOR_REVIEW_SYS = """
+            你是严格的终审校对员（所属学科范围：{{subjectContext}}）。只检查硬性事实错误、公式计算错误、数值抄错（尤其与图上标注数字不符）、推导自相矛盾、必要配图块缺图或图上关键数值与事实锚点冲突，以及公式定界符错误、违规 # 标题这类客观格式问题；忽略措辞风格细节与图多图少的偏好。输出严格 JSON。
+            """.trim();
     private static final String TUTOR_REVIEW_USER = """
-            【事实锚点 JSON】
-            {{factsJson}}
+            题干与题目上下文：
+            {{stem}}
 
-            【独立推导 JSON】
-            {{derivedJson}}
-
-            【官方参考答案】
+            官方答案：
             {{officialAnswer}}
 
-            【全篇讲义块列表（含正文摘要与配图清单）】
-            {{blocksText}}
+            【独立推导结论（与官方答案不一致时以推导和事实锚点为准，不得把正确的推导判成错误）】
+            {{derivedJson}}
 
-            请逐块核查后按协议格式输出审查 JSON。
+            事实锚点：
+            {{factsJson}}
+
+            【用户本次重编特别要求（为空或“无”表示无特殊要求，审校不得与之冲突）】
+            {{feedback}}
+
+            {{frag:frag_tutor_fact_priority}}
+
+            以下是整篇讲义各块正文与原理图上的文字标注（按 --- blockKey=bN --- 分隔），请逐项核查：
+            1) 数字、符号、答案与事实锚点和独立推导是否一致，各块之间有无前后矛盾；
+            2) 规划为「必需」配图的块是否缺少原理图；
+            3) 原理图文字标注里的数值、正负号是否与题干事实锚点冲突（分步图不同步骤出现不同状态值是正常的，不要把跨步状态变化当硬伤，只报明确画错或缺必需图）；
+            4) 客观格式错误：$ / $$ 定界符是否配对、是否出现 # 标题行或最外层 ```markdown 围栏；
+            5) 若官方答案与独立推导/事实锚点矛盾，禁止要求把正确推导改成错误答案，可在 instruction 中说明该矛盾供编者注记。
+
+            {{blocksBrief}}
 
             {{frag:frag_proto_tutor_review}}
             """.trim();
-
-    private static final String TUTOR_FIX_SYS = "你是讲义修订专家。只修正指出的错误，其余正确内容、篇幅与通俗易懂的表达风格保持不动（不得改写成更学术晦涩的版本）。";
-
+    private static final String TUTOR_FIX_SYS = "你是讲义修订专家（所属学科范围：{{subjectContext}}）。只修正指出的错误，其余正确内容、篇幅与通俗易懂的表达风格保持不动（不得改写成更学术晦涩的版本）。";
     private static final String TUTOR_FIX_USER = """
-            【事实锚点 JSON】
-            {{factsJson}}
+            题干与题目上下文：
+            {{stem}}
+            官方答案：{{officialAnswer}}
 
-            【独立推导 JSON】
+            【独立推导结论（与官方答案不一致时以推导和事实锚点为准）】
             {{derivedJson}}
 
-            【官方参考答案】
-            {{officialAnswer}}
+            事实锚点：{{factsJson}}
+            {{frag:frag_tutor_fact_priority}}
 
-            【本块规划】标题={{title}}，needDiagram={{needDiagram}}
-
-            【审查/用户指出的问题】
-            {{instruction}}
-
-            【全局补充反馈】
+            【用户之前提出的特别要求（为空或“无”表示无特殊要求，本次修订不得与之冲突）】
             {{feedback}}
 
-            【本块原文】
-            {{oldBody}}
+            本题允许引用的原图 URL（不得编造其它链接）：
+            {{imageUrlsJson}}
 
-            【修订要求】
-            1. 逐条落实上面指出的修正指令；正确部分一字不改或只做最轻微衔接。
-            2. 本块原有 {{oldDiagramCount}} 张配图；除非指令明确要求改图或删图，否则原有的 ```svg 代码块必须原样保留在合适位置（不得改图内数值，除非问题就出在图上）。若 needDiagram=true 且原块缺图，则必须补上 1 个符合规范的 SVG 原理图；若 needDiagram=false，严禁新增 SVG。
+            本块标题《{{title}}》，本块是否必要配图块（true 表示必要配图块，修订后必须保留有效原理示意图）：{{needDiagram}}
+            审核指出的修改意见：
+            {{instruction}}
+
+            修订要求：只做与修改意见直接相关的最小必要改动（可顺带修顺与改动处直接相连的句子），其余段落原样保留；保持原有的通俗讲法与排版；不得借修订新增未指出的内容或删减其他正确内容。本块原先独立保存了 {{oldDiagramCount}} 张原理示意图。
+
+            本块原正文：
+            {{oldBody}}
 
             {{frag:frag_proto_tutor_fix}}
             """.trim();
-
-    private static final String TUTOR_FIXDIA_SYS = "你是原理示意图绘制专家。请准确绘制本块所需的 SVG 原理图，图上数值与标注严格取自事实锚点与题干。";
-
+    private static final String TUTOR_FIXDIA_SYS = "你是原理示意图绘制专家（所属学科范围：{{subjectContext}}）。只输出一个 ```svg 代码块（可在前面写一句不超过 30 字的看图引导语）。";
     private static final String TUTOR_FIXDIA_USER = """
-            【题干与题图信息】
             {{questionContext}}
 
-            【事实锚点 JSON】
+            【事实锚点（图上数值唯一来源）】
             {{factsJson}}
 
-            【本块标题】{{title}}
-            【本块正文（图将插入本块中）】
-            {{blockBody}}
+            本块标题《{{title}}》，本块目标：{{goal}}
+            必须配图的原因：{{diagramReason}}
+            图上必须表达的内容：{{diagramSpec}}
 
-            【规划对这张图的要求】
-            绘制目标：{{diagramGoal}}
-            必画元素：{{diagramElements}}
-            配图理由：{{diagramReason}}
-
-            请只输出一个 ```svg 代码块（可在你认为必要时在代码块前写一句不超过 30 字的图注引导句）。
+            本块现有正文（供你理解图应放在哪段之后，正文本身不必重抄）：
+            {{body}}
 
             {{frag:frag_proto_tutor_fixdia}}
             """.trim();
-
     public static final List<Def> ALL = List.of(
             // ==================== 共享片段 ====================
             new Def("frag_svg_spec", "FRAGMENT", "SVG 原理图绘制规范", "tutor", "AI 精讲", "warning", 50, 1,
@@ -348,75 +344,80 @@ public final class PromptDefaults {
                             2. 只输出严格 JSON：{"verdict":"OK或WRONG","score":数字,"maxScore":数字,"comment":"简洁评语"}；verdict 只能取 OK 或 WRONG。
                             """.trim()),
             protoDef("frag_proto_tutor_facts", "精讲事实锚定输出协议", 10, 4,
-                    "锁定 facts 步骤 JSON 字段（stemType/corePoints/dataFromDiagram/pitfalls/officialAnswerBrief）。",
-                    "facts JSON 5 字段结构",
+                    "锁定 facts 步骤 JSON 字段 facts/figureFacts/asked/answerFormat/traps/figureClear/conflicts。",
+                    "facts/figureFacts/asked/answerFormat/traps/figureClear/conflicts JSON（本步不提供官方答案）",
                     """
-                            【输出协议·严格 JSON】
-                            必须输出严格 JSON（不要 Markdown 代码块，不要多余解释）：
-                            {"stemType":"题型一句话（不超过20字）","corePoints":["考查的核心知识点/定义/公式，3-6条，每条具体写出名称与关键式子"],"dataFromDiagram":["图上读到的关键条件与数值，如 半径R、质量m、转速n；若纯文字题写 纯文字题，无数值依赖图片"],"pitfalls":["本题最易踩的坑/易混概念，2-4条"],"officialAnswerBrief":"若给了官方答案则写其核心结论一句话，否则写 未提供"}。
-                            """.trim()),
-            protoDef("frag_proto_tutor_plan", "精讲结构设计输出协议", 10, 5,
-                    "锁定 plan 步骤的 sequence 五类块枚举与 JSON 字段结构（title/subtitle/summary/mainLine/visualizations/sequence）。",
-                    "sequence type 枚举 step/insight/pitfall/compare/diagram + plan JSON 字段结构",
+            【输出协议·严格 JSON】
+            此时不提供官方答案，禁止猜测答案。只根据题干与题图输出严格 JSON（不要 Markdown 代码围栏，不要多余解释）：
+            {"facts":["条件1：精确写出已知数值、符号、区间、单位或题干限定（逐条列出）"],"figureFacts":["题图观察：写出图上能看清的坐标刻度、标注数字、区域面积数字、曲线走向与交点位置；若未附清晰图或某项看不清必须明确写未辨认清楚"],"asked":"本题要求解的目标量","answerFormat":"最终答案应写成什么形式（如选择题选项字母 / 填空题带单位与精度 / 解答题结论形式）","traps":["本题题干中最容易误读的一处细节"],"figureClear":true或false,"conflicts":["题干条件、题图读数之间有矛盾时逐条写出；没有就给空数组"]}
+            铁律：若附带了题图，图中数值只能写你真正从图上读到的；看不清宁可写“未辨认清楚”，严禁猜测编造数字。
+            """.trim()),
+            protoDef("frag_proto_tutor_plan", "精讲结构规划输出协议", 10, 5,
                     """
-                            【输出协议·严格 JSON】
-                            必须输出严格 JSON（不要 Markdown 代码块）：
-                            {"title":"讲义主标题（点出考点本质，20字内）","subtitle":"副标题（一句话讲清学完能干什么，30字内）","summary":"200字以内的学习导览：这道题考什么、本质抓手是什么、按什么顺序吃透","mainLine":"一句话贯穿主线（全篇回扣的金线，25字内）","visualizations":[{"position":"讲解到哪个知识点时插入（须与 sequence 中 diagram 块的 id 对应）","goal":"这张图要让学生一眼看懂什么（20字内）","elements":["必须画出的图形元素，如 结构部件/箭头方向/尺寸标注/角度符号"],"reason":"为什么文字讲不清、必须看图（15字内）"}],"sequence":[{"type":"step或insight或pitfall或compare或diagram之一","id":"仅 diagram 块必填，形如 d1、d2，且必须与 visualizations 中的一项对应；其他类型填空字符串","title":"小标题（12字内，凝练有信息量）","goal":"这一块要达成什么理解目标（30字内）","keyPoints":["这一块必须讲透的 2-4 个核心要点（每条 20-40 字，含关键公式或判据）"]}]}。
-                            sequence 6-10 块为宜；insight/pitfall 全篇合计 2-4 块（多则滥，强调贵精）；compare 在确有易混对象对比时使用。type 与 id 字段规则不可更改。
-                            """.trim()),
+            锁定 plan 步骤独立推导与块规划 JSON 字段 derivedAnswer/officialMatch/verifyNote/blocks(title/goal/needsDiagram/diagramReason/diagramSpec)。
+            """.trim(),
+                    "derivedAnswer/officialMatch/verifyNote/blocks[{title,goal,needsDiagram,diagramReason,diagramSpec}] JSON",
+                    """
+            【输出协议·严格 JSON】
+            只输出 JSON（不要代码围栏），字段结构固定如下：
+            {"derivedAnswer":"你独立推导出的最终答案（简洁）","officialMatch":true或false,"verifyNote":"与官方答案核对说明（如不一致必须写清原因，以独立推导与事实锚点为准）","blocks":[{"title":"精炼贴题的中文小标题（6~14字，体现本题具体内容，不要泛泛叫模块一）","goal":"本块具体讲透什么（一句话概括：面向首刷卡壳的同学，用大白话点出具体卡点）","needsDiagram":true或false,"diagramReason":"一句话说明本块为何必须配图或为何不需要配图","diagramSpec":"仅当 needsDiagram=true 时必填：图上必须画出哪些对象、区域、刻度、正负号与关键标注（数值只能取自事实锚点）；false 时填空字符串"}]}
+            铁律：顶层键名必须是 derivedAnswer、officialMatch、verifyNote、blocks（不要使用 sequence 或 mainLine）；blocks 为 3~5 个块，每块键名固定为 title、goal、needsDiagram、diagramReason、diagramSpec。
+            """.trim()),
             protoDef("frag_proto_tutor_write", "精讲讲义正文格式协议", 10, 6,
-                    "锁定讲义正文禁 # 标题、公式定界符规范与 SVG 代码块规范（内嵌引用 SVG 规范片段）。",
-                    "禁 # 标题行 + $...$ / $$...$$ + SVG 代码块规范",
+                    "锁定讲义正文 Markdown 输出边界、公式定界符与 SVG 代码块输出条件。",
+                    "纯 Markdown 正文（无 # 标题/无外层围栏）+ $...$ / $$...$$ + SVG 代码块条件与规范",
                     """
-                            【讲义写作硬格式协议·必须严格遵守】
-                            1. 输出纯 Markdown 正文：绝对不要使用任何 # 号标题行（不要用 #、##、### 做块内标题）；块内小标题用加粗引导句（如 **1. 先看本质抓手**）独立成行，正文段落自然分段。
-                            2. 数学/理工公式统一用 $...$（行内）与 $$...$$（独立成行），不要用 \\( \\) 或 \\[ \\]，不要出现裸露的 \\begin 环境不包裹 $$。
-                            3. 若本块要求配图：必须在正文推进到该知识点最自然的位置输出一个完整的 ```svg 代码块（完整合法可独立渲染的 <svg ...>...</svg>）；若本块不需要配图：严禁输出任何 ```svg 代码块或 <svg 标签。SVG 细则如下：
-                            {{frag:frag_svg_spec}}
-                            """.trim()),
-            protoDef("frag_proto_tutor_review", "精讲审查输出协议", 10, 7,
-                    "锁定 review 步骤 JSON 字段（pass/summary/issues[stepIndex,quote,problem,fix]）。",
-                    "review JSON pass/summary/issues 结构",
+            【讲义正文输出协议·必须严格遵守】
+            1. 只输出本块正文 Markdown：不要任何 # 开头的标题行（含 #、##、###），不要用 ```markdown 或 ``` 围栏包住整篇正文，不要输出 JSON。
+            2. 公式定界符：行内 $...$（$ 内侧不留空格、不跨行），独立公式 $$...$$ 独占段落且前后空行。
+            3. 原理图 SVG：当本块 needDiagram=true（必要配图块）时，必须在正文合适位置直接输出至少 1 个 ```svg 代码块；当 needDiagram=false 时非必要不输出 SVG。凡输出 SVG，必须遵守以下统一绘图规范：
+            {{frag:frag_svg_spec}}
+            """.trim()),
+            protoDef("frag_proto_tutor_review", "精讲终审输出协议", 10, 7,
+                    "锁定 review 步骤审查 JSON 字段 pass/issues(blockKey/instruction)。",
+                    "{\"pass\":true,\"issues\":[{\"blockKey\":\"b1\",\"instruction\":\"...\"}]} JSON",
                     """
-                            【输出协议·严格 JSON】
-                            必须输出严格 JSON（不要 Markdown 代码块）：
-                            {"pass":true或false,"summary":"一句话总结审查结论（30字内）","issues":[{"stepIndex":问题所在块序号（从1开始整数，对应上方块列表），若全篇通病填0,"quote":"讲义中出错的原句摘录（15-40字，须与讲义原文逐字一致，供定位）","problem":"错在哪里（具体说明正确值/正确推导应是什么，40字内）","fix":"明确改写指令：把哪句改成什么、补哪个中间步骤、删哪句（50字内）"}]}。
-                            注意：无硬伤问题时 pass=true、issues 为空数组；有 1-8 个明确硬伤时 pass=false。只列必须修正的硬伤，最多 8 条，按严重程度排序。
-                            """.trim()),
-            protoDef("frag_proto_tutor_fix", "精讲块修订输出协议", 10, 8,
-                    "锁定 fix 步骤输出纯 Markdown 正文与保留 SVG 规范。",
-                    "纯 Markdown 正文 + 禁 # 标题 + SVG 保留规范",
+            【输出协议·严格 JSON】
+            只输出 JSON（不要代码围栏），最多列 5 个最重要的硬伤，无硬伤返回空 issues 数组：
+            {"pass":true或false,"issues":[{"blockKey":"对应输入中的块标识（如 b1）","instruction":"明确指出哪一处数字/公式/图/格式错了以及应改成的正确内容"}]}
+            铁律：顶层键名只能是 pass 与 issues；issue 项键名只能是 blockKey 与 instruction；不要输出 blocks 数组。
+            """.trim()),
+            protoDef("frag_proto_tutor_fix", "精讲修订输出协议", 10, 8,
+                    "锁定 fix 步骤修订后纯 Markdown 正文输出与原图保留/重画规则。",
+                    "修订后纯 Markdown 正文（无 # 标题/无外层围栏）+ 原图自动保留或新 ```svg 替换规则",
                     """
-                            【输出格式协议·必须严格遵守】
-                            1. 直接输出修订后的这一块完整 Markdown 正文（从正文本身开始，不要写“以下是修订后的正文”之类说明，不要输出 JSON）。
-                            2. 绝对不要使用任何 # 号标题行（块内小标题用加粗引导句独立成行）；数学公式用 $...$ 或 $$...$$。
-                            3. 若保留或新增配图，必须放在 ```svg 代码块中并遵守以下规范：
-                            {{frag:frag_svg_spec}}
-                            """.trim()),
+            【修订输出协议·必须严格遵守】
+            1. 只输出修订后的本块完整 Markdown 正文：不要任何 # 标题行，不要代码围栏包外层，不要输出 JSON。
+            2. 公式格式：行内 $...$（内侧不留空格、不跨行），独立公式 $$...$$ 前后空行。
+            3. 配图处理：如果本次修改不涉及图、且你不输出任何新的 ```svg 代码块，程序会自动保留原有全部原理图；如果需要重画错图或补图（或必要配图块缺图），请在正文合适位置直接输出新的 ```svg 代码块，程序将使用新图。凡输出 SVG 必须遵守：
+            {{frag:frag_svg_spec}}
+            """.trim()),
             protoDef("frag_proto_tutor_fixdia", "精讲补图输出协议", 10, 9,
-                    "锁定补图步骤只输出 ```svg 代码块与 SVG 绘制规范。",
-                    "```svg 代码块 + SVG 规范",
+                    "锁定 fixdia 步骤仅输出单个 SVG 代码块的格式与绘图规范。",
+                    "仅 1 个 ```svg 代码块（可附 <=30 字引导句）+ 统一 SVG 规范",
                     """
-                            【补图输出协议·必须严格遵守】
-                            只输出一个 ```svg 代码块（完整合法的 <svg ...>...</svg>，可在代码块前写一句不超过 30 字的简短图注引导句），不要输出 JSON，不要写其它解释段落。SVG 规范：
-                            {{frag:frag_svg_spec}}
-                            """.trim()),
+            【补图输出协议·必须严格遵守】
+            请只输出一个 ```svg 代码块（可在前面写一句不超过 30 字的看图引导语，不要任何 # 标题，不要复述整段正文，不要代码围栏包外层，不要输出 JSON）。图上数值与刻度严格取自事实锚点，严禁编造。绘图规范：
+            {{frag:frag_svg_spec}}
+            """.trim()),
             protoDef("frag_proto_daily_generate", "每日一句生成输出协议", 10, 10,
-                    "锁定每日一句生成 JSON 数组元素字段 text/character/source/note。",
-                    "JSON 数组 text/character/source/note",
+                    "锁定每日一句 AI 生成 JSON 数组元素字段 text/character/source/note 与真实性底线。",
+                    "JSON 数组 text/character/source/note（字段名 character 不是 characterName）+ 真实性四字段",
                     """
-                            【输出协议·严格 JSON 数组】
-                            只输出 JSON 数组（不要解释、不要 Markdown 代码块），每个元素格式：
-                            [{"text":"原句原文（不要带引号，不要带角色名）","character":"角色名或作者名","source":"出处作品名（影视剧/书籍/动漫/诗词篇名等）","note":"15-35字的一句话点题：这句为什么值得每天看"}]
-                            """.trim()),
+            【输出协议·严格 JSON 数组】
+            只输出 JSON 数组（不要解释、不要 Markdown 代码块），每个元素四个字段：
+            [{"text":"台词原句（逐字准确，不带引号）","character":"角色名或作者名","source":"作品名（影视剧/动漫/书籍/篇名，皮肤或语音名记不准就不写）","note":"可选背景点题（15-35字），没有就空字符串"}]
+            注意：字段名必须是 text、character、source、note（角色字段用 character，不是 characterName）；条数不得超过用户要求的条数。
+            """.trim()),
             protoDef("frag_proto_daily_check", "每日一句核对输出协议", 10, 11,
-                    "锁定台词真实性核对标准与 JSON 数组 id/verdict/reason 字段。",
-                    "核对标准 + id/verdict/reason JSON 数组",
+                    "锁定台词真实性核对标准与 JSON 数组 id/verdict/reason 字段（verdict 取 ok 或 suspect）。",
+                    "核对标准 + id/verdict(ok|suspect)/reason JSON 数组",
                     """
-                            【核对标准与输出协议·必须严格遵守】
-                            1. 判 ok 的标准：确有其句（或原台词的通行忠实引用，仅个别虚词微差可判 ok 但在 reason 注明），且角色与出处对应正确。张冠李戴、角色错配、出处错配、查无此句一律判 bad 并在 reason 说明正确归属或原因。
-                            2. 只输出 JSON 数组，与输入一一对应：[{"id":数字,"verdict":"ok或bad","reason":"一句话核对依据或纠正（40字内）"}]
-                            """.trim()),
+            【核对标准与输出协议·必须严格遵守】
+            1. 判 ok 的标准：确有其句（或原台词的通行忠实引用，仅个别虚词微差可判 ok 但在 reason 注明），且角色与出处对应正确。张冠李戴、角色错配、出处错配、查无此句或拿不准的一律判 suspect 并在 reason 说明疑点或正确归属。
+            2. 不要因为句子通顺、像那个角色说话就判 ok。
+            3. 只输出 JSON 数组，与输入一一对应：[{"id":"原输入id数字","verdict":"ok 或 suspect","reason":"30字内核对依据或疑点说明"}]。
+            """.trim()),
             protoDef("frag_proto_daily_parse", "每日一句拆条输出协议", 10, 12,
                     "锁定文本拆条 JSON 数组字段 text/characterName/source/note（注意字段名为 characterName）。",
                     "JSON 数组 text/characterName/source/note",
@@ -462,35 +463,38 @@ public final class PromptDefaults {
 
             // ==================== 每日一句 ====================
             new Def("daily_generate", "RUNTIME", "每日一句 · AI 补句", "daily", "每日一句", "warning", 40, 41,
-                    "每日一句抽句库不足时 AI 生成新候选原句，输出真实可查的原句、角色、出处与点题短评。",
-                    List.of("每日一句 · 抽句补库 / 指定方向生成"),
-                    "template", "每日一句服务分别渲染 System 与 User 全文后调用模型文本接口，解析返回的 JSON 数组。",
-                    "系统自动注入补句方向、数量、近期已出现句与避坑句以及学习者背景变量。",
+                    "每日一句抽句库不足时 AI 生成真实可查的原句、角色与出处（输出 JSON 数组）。",
+                    List.of("每日一句 · 抽句自动补库 / 句库抽屉 AI 生成候选预览"),
+                    "template", "服务渲染 System 与 User 全文后调用模型文本接口，解析 JSON 数组（字段 text/character/source/note）。",
+                    "系统注入 categoryLabel、categoryDescr、count、theme、roleDistribution、recentRoles、recentQueue 及 learnerContext。",
                     DAILY_GEN_SYS, DAILY_GEN_USER, vars(
-                            variable("direction", "指定补充方向（留空则由模型自定）", true, "关于坚持与长期主义的文学或影视台词"),
-                            variable("count", "期望生成的条数", true, "3"),
-                            variable("recentQueue", "近期队列已有的原句（避免重复）", false, "种一棵树最好的时间是十年前，其次是现在。"),
-                            variable("recentBan", "近期被否或避坑的句与原因", false, "无"),
-                            V_LEARNER_CTX)),
+                            variable("categoryLabel", "目标分类名称", true, "王者荣耀"),
+                            variable("categoryDescr", "分类说明", false, "英雄原台词"),
+                            variable("count", "本次需要条数（1–3）", true, "2"),
+                            variable("theme", "自定义主题要求（无则填「无」）", false, "坚持与自律"),
+                            variable("roleDistribution", "已有角色与条数分布", true, "李白(4)、诸葛亮(2)"),
+                            variable("recentRoles", "最近刚写过的角色", true, "李白"),
+                            variable("recentQueue", "最近已出队列原句清单", true, "1. 长风破浪会有时"),
+                            variable("learnerContext", "学习者背景（系统按备考档案自动注入）", false, "备考硕士研究生考试"))),
 
             new Def("daily_comment", "RUNTIME", "每日一句 · 每日短评", "daily", "每日一句", "warning", 40, 42,
-                    "根据抽中的原句结合学习者备考档案写一句 22~45 字的当日陪伴短评；纯文本无 JSON 解析，开放最大个人自由度。",
+                    "根据抽中的原句结合学习者背景写一句 22~45 字短评；纯文本输出，个人语气偏好自由度最高。",
                     List.of("每日一句 · 今日卡片短评生成"),
-                    "template", "分别渲染 System 与 User 全文后调用模型文本接口，返回正文去除首尾空白后作为短评展示。",
-                    "系统注入原句、角色、出处与学习者背景；你可以在个人中心用「偏好追加」定制短评语气（如更幽默、更温柔）。",
-                    DAILY_COMMENT_SYS, "原句：{{text}}\n角色：{{character}}\n出处：{{source}}\n\n请写今天的短评。", vars(
-                            variable("text", "今日抽中的原句", true, "路虽远，行则将至；事虽难，做则必成。"),
-                            variable("character", "角色名或作者名", true, "荀子"),
-                            variable("source", "出处", true, "《荀子·修身》"),
-                            V_LEARNER_CTX)),
+                    "template", "分别渲染 System 与 User 全文后调用模型文本接口，返回正文去首尾空白后作为短评缓存展示。",
+                    "系统注入 text、characterName、source 与 learnerContext；个人偏好追加适合定制语气。",
+                    DAILY_COMMENT_SYS, "台词原文：{{text}}\n角色/作者：{{characterName}}\n出处：{{source}}\n\n请写今天的短评。", vars(
+                            variable("text", "台词原文", true, "路虽远，行则将至；事虽难，做则必成。"),
+                            variable("characterName", "角色/作者名", true, "荀子"),
+                            variable("source", "出处作品", true, "《荀子·修身》"),
+                            variable("learnerContext", "学习者背景（系统按备考档案自动注入）", false, "备考硕士研究生考试"))),
 
             new Def("daily_check", "RUNTIME", "每日一句 · 台词核对", "daily", "每日一句", "warning", 40, 43,
-                    "批量核对候选台词的真实性、角色与出处匹配度，判 ok / bad 并给出纠正依据。",
-                    List.of("每日一句 · 后台真实性与出处核对"),
-                    "template", "分别渲染 System 与 User 全文后调用模型文本接口，解析 JSON 数组中的 id、verdict、reason。",
+                    "批量核对台词真实性、角色与出处匹配度，判 ok / suspect 并给出核对依据。",
+                    List.of("每日一句 · 后台核对 / 公共句 AI 核对参考"),
+                    "template", "渲染后调用模型文本接口，解析 JSON 数组 id/verdict/reason（verdict=ok 判通过，其余判存疑）。",
                     "系统自动把待核对条目序列化为 JSON 数组注入 itemsJson。",
                     DAILY_CHECK_SYS, "待核对清单（JSON）：\n{{itemsJson}}\n\n{{frag:frag_proto_daily_check}}", vars(
-                            variable("itemsJson", "待核对台词列表 JSON 字符串", true, "[{\"id\":1,\"text\":\"你灵活一点\",\"character\":\"某某\",\"source\":\"某剧\"}]"))),
+                            variable("itemsJson", "待核对台词列表 JSON 数组字符串", true, "[{\"id\":1,\"text\":\"你灵活一点\",\"character\":\"某某\",\"source\":\"某剧\"}]"))),
 
             new Def("daily_parse", "RUNTIME", "每日一句 · 原文拆条", "daily", "每日一句", "warning", 40, 44,
                     "把用户粘贴的一段原文（剧本、书摘、台词合集）拆解为标准每日一句候选 JSON 数组。",
@@ -502,90 +506,109 @@ public final class PromptDefaults {
 
             // ==================== AI 精讲 ====================
             new Def("tutor_facts", "RUNTIME", "精讲第1步 · 事实锚定", "tutor", "AI 精讲", "warning", 50, 51,
-                    "客观读题与事实锚定：提取题型、核心考点、图上数值与易混坑点，输出 facts JSON。",
+                    "客观读题与事实锚定：逐条提取题干条件、题图数值、求解目标、作答形式与易误读细节，不提前推导解法。",
                     List.of("AI 精讲流水线 · facts 步骤"),
-                    "template", TUTOR_DESC,
-                    "系统注入题干/题图描述 questionContext 与题干原文 stem。",
-                    TUTOR_FACTS_SYS, "【题干与上下文】\n{{questionContext}}\n\n所属学科范围：{{subjectContext}}\n\n{{frag:frag_proto_tutor_facts}}", vars(
-                            variable("questionContext", "题干 + 题图识别上下文文本", true, "【题干】求泊松分布二阶原点矩……"),
+                    "template", "服务解析 facts/figureFacts/asked/answerFormat/traps/figureClear/conflicts JSON 作为后续步骤事实锚点。",
+                    "系统注入 questionContext（题干与题图上下文，此步不含官方答案）与题干原文 stem。",
+                    TUTOR_FACTS_SYS, "{{questionContext}}\n\n所属学科范围：{{subjectContext}}\n\n{{frag:frag_proto_tutor_facts}}", vars(
+                            variable("questionContext", "题干与题图上下文文本（不含官方答案）", true, "【题干】求泊松分布的二阶原点矩……"),
                             variable("stem", "题干 Markdown 原文", false, "求泊松分布的 E(X^2)。"),
-                            V_SUBJECT_CTX)),
+                            variable("subjectContext", "所属学科范围（系统按题目科目代码自动注入）", false, "数学一 / 计算机学科专业基础"))),
 
-            new Def("tutor_plan", "RUNTIME", "精讲第2步 · 结构设计", "tutor", "AI 精讲", "warning", 50, 52,
-                    "独立推导并与官方答案核对，规划整篇讲义的标题、主线、可视化清单与块序列。",
+            new Def("tutor_plan", "RUNTIME", "精讲第2步 · 结构规划与独立推导", "tutor", "AI 精讲", "warning", 50, 52,
+                    "独立推导并与官方答案核对，量身定制 3~5 个精讲块及按需配图决策。",
                     List.of("AI 精讲流水线 · plan 步骤"),
-                    "template", TUTOR_DESC,
-                    "系统注入题干、事实锚点 JSON、官方答案、独立推导与补充要求。",
+                    "template", "服务读取 derivedAnswer/officialMatch/verifyNote/blocks 生成后续逐块撰写步骤。",
+                    "系统注入 questionContext、factsJson、personalCtx（首刷档案，公共精讲自动降级为通用说明）、feedback、imageUrlsJson 等。",
                     TUTOR_PLAN_SYS, TUTOR_PLAN_USER, vars(
-                            variable("questionContext", "题干与题图上下文", true, "【题干】……"),
-                            variable("factsJson", "第1步事实锚点 JSON", true, "{\"stemType\":\"期望计算\",\"corePoints\":[\"E(X^2)=D(X)+[E(X)]^2\"]}"),
-                            variable("officialAnswer", "官方参考答案 Markdown", true, "答案：λ+λ²"),
-                            variable("derivedJson", "模型独立推导过程 JSON", true, "{\"derivedAnswer\":\"λ+λ²\"}"),
-                            variable("extraInstruction", "用户补充要求", false, "讲得通俗一点"))),
+                            variable("questionContext", "题干与官方答案上下文文本", true, """
+            【题干】……
+            【官方答案】……
+            """.trim()),
+                            variable("factsJson", "审题事实锚点 JSON", true, "{\"facts\":[\"λ=2\"]}"),
+                            variable("personalCtx", "学习者首刷档案文本", true, "（全站公共精讲：通用说明）"),
+                            variable("feedback", "用户重编特别要求（无则「无」）", false, "无"),
+                            variable("imageUrlsJson", "可用原图 URL 列表 JSON", false, "[]"),
+                            variable("stem", "题干原文", false, "求二阶矩"),
+                            variable("officialAnswer", "官方答案 Markdown", false, "答案：6"),
+                            variable("subjectContext", "所属学科范围（系统按题目科目代码自动注入）", false, "数学一 / 计算机学科专业基础"))),
 
             new Def("tutor_write", "RUNTIME", "精讲第3步 · 讲义正文写作", "tutor", "AI 精讲", "warning", 50, 53,
-                    "按规划逐块撰写讲义正文（Markdown + 按需 SVG 原理图），风格通俗严谨。",
+                    "按规划逐块撰写讲义正文：先人话后公式、不跳步、按题型专项作答要求写透，按需输出 SVG 原理图。",
                     List.of("AI 精讲流水线 · write 步骤（逐块调用）"),
-                    "template", TUTOR_DESC,
-                    "系统注入本块规划、前后衔接、事实锚点与配图决策 needDiagram。",
+                    "template", "服务从 Markdown 正文抽取 ```svg 块回填占位符并保存本块正文与原理图列表。",
+                    """
+            系统注入 questionContext、factsJson、derivedAnswer、imageUrlsJson、prevSummary、personalCtx、feedback、title、goal、qTypeLabel、needDiagram、diagramReason、diagramSpec。
+            """.trim(),
                     TUTOR_WRITE_SYS, TUTOR_WRITE_USER, vars(
-                            variable("contextHead", "题干完整上下文头部", true, "【题干】……"),
-                            variable("factsJson", "事实锚点 JSON", true, "{}"),
-                            variable("derivedJson", "独立推导 JSON", true, "{}"),
-                            variable("mainLine", "全篇主线金句", true, "期望与方差的桥梁"),
-                            variable("title", "讲义主标题", true, "泊松分布的二阶矩"),
-                            variable("blockIndex", "当前块序号", true, "1"),
-                            variable("blockTotal", "总块数", true, "8"),
-                            variable("blockType", "当前块类型", true, "step"),
-                            variable("blockTitle", "当前块标题", true, "先搭桥梁"),
-                            variable("blockGoal", "本块目标", true, "理解为什么要用方差公式"),
-                            variable("blockKeyPoints", "必讲要点列表文本", true, "- 写出方差展开公式"),
-                            variable("prevSummary", "前序块摘要", false, "（首块无前序）"),
-                            variable("nextPreview", "后序块预告", false, "下一块讲易错点"),
-                            variable("extraInstruction", "用户补充要求", false, "多举直观例子"),
-                            variable("needDiagram", "是否需要配图 true/false", true, "false"),
-                            V_SUBJECT_CTX)),
+                            variable("questionContext", "题干与官方答案上下文文本", true, "【题干】……"),
+                            variable("factsJson", "事实锚点 JSON", true, "{\"facts\":[]}"),
+                            variable("derivedAnswer", "全篇独立推导最终结论", true, "6"),
+                            variable("imageUrlsJson", "允许引用的原图 URL JSON", false, "[]"),
+                            variable("prevSummary", "前面讲义块内容摘要", false, "- 前序块：讲了期望"),
+                            variable("personalCtx", "学习者首刷错因参考文本", false, "混淆期望与二阶矩"),
+                            variable("feedback", "用户特别反馈要求（无则「无」）", false, "无"),
+                            variable("title", "本块标题", true, "方差公式的拆解"),
+                            variable("goal", "本块目标", true, "讲清为什么要减均值平方"),
+                            variable("qTypeLabel", "题型中文名（选择题/填空题/解答题）", true, "解答题"),
+                            variable("needDiagram", "是否必要配图块（true/false）", true, "false"),
+                            variable("diagramReason", "配图必要性判定原因", false, "公式推导即可讲清"),
+                            variable("diagramSpec", "图上必须表达的内容", false, ""),
+                            variable("subjectContext", "所属学科范围（系统按题目科目代码自动注入）", false, "数学一 / 计算机学科专业基础"))),
 
             new Def("tutor_review", "RUNTIME", "精讲第4步 · 终审校对", "tutor", "AI 精讲", "warning", 50, 54,
-                    "对全篇讲义草稿做硬伤终审（数值、公式、逻辑矛盾、图缺失与格式违规），输出问题清单 JSON。",
+                    "对全篇讲义草稿做硬伤终审（数值、公式、逻辑矛盾、缺必需图与客观格式问题），忽略措辞审美偏好。",
                     List.of("AI 精讲流水线 · review 步骤"),
-                    "template", TUTOR_DESC,
-                    "系统注入事实锚点、推导、官方答案与全篇块摘要文本。",
+                    "template", "服务读取 pass 与 issues[{blockKey,instruction}] 决定需要进入终审修订步骤的块。",
+                    "系统注入 stem、officialAnswer、derivedJson、factsJson、feedback、blocksBrief（各块正文与图文字标注汇总）。",
                     TUTOR_REVIEW_SYS, TUTOR_REVIEW_USER, vars(
+                            variable("stem", "题干与上下文", true, "求二阶原点矩"),
+                            variable("officialAnswer", "官方答案", true, "6"),
+                            variable("derivedJson", "独立推导结论 JSON", true, "{\"derivedAnswer\":\"6\"}"),
                             variable("factsJson", "事实锚点 JSON", true, "{}"),
-                            variable("derivedJson", "独立推导 JSON", true, "{}"),
-                            variable("officialAnswer", "官方参考答案", true, "λ+λ²"),
-                            variable("blocksText", "全篇讲义块正文摘要列表", true, "【块1】……"))),
+                            variable("feedback", "用户重编特别要求（无则「无」）", false, "无"),
+                            variable("blocksBrief", "各讲义块正文与原理图文字标注汇总（含 blockKey 分隔行）", true, """
+            --- blockKey=b1 标题：…… ---
+            正文……
+            """.trim()),
+                            variable("subjectContext", "所属学科范围（系统按题目科目代码自动注入）", false, "数学一 / 计算机学科专业基础"))),
 
             new Def("tutor_fix", "RUNTIME", "精讲修订 · 单块纠错改写", "tutor", "AI 精讲", "warning", 50, 55,
-                    "针对审查或用户反馈指出的错误对单个讲义块做最小必要修订并保留合规配图。",
+                    "针对审查或用户反馈指出的硬伤对单个讲义块做最小必要修订，未改图时自动保留原有原理图。",
                     List.of("AI 精讲流水线 · fix 步骤"),
-                    "template", TUTOR_DESC,
-                    "系统注入块规划、修正指令、反馈与原块正文。",
+                    "template", "服务从修订后正文抽取 ```svg 块；若未输出新图且原块有图则自动沿用原图。",
+                    """
+            系统注入 stem、officialAnswer、derivedJson、factsJson、feedback、imageUrlsJson、title、needDiagram、instruction、oldDiagramCount、oldBody。
+            """.trim(),
                     TUTOR_FIX_SYS, TUTOR_FIX_USER, vars(
+                            variable("stem", "题干", true, "求二阶原点矩"),
+                            variable("officialAnswer", "官方答案", true, "6"),
+                            variable("derivedJson", "独立推导结论 JSON", true, "{\"derivedAnswer\":\"6\"}"),
                             variable("factsJson", "事实锚点 JSON", true, "{}"),
-                            variable("derivedJson", "独立推导 JSON", true, "{}"),
-                            variable("officialAnswer", "官方参考答案", true, "λ+λ²"),
-                            variable("title", "本块标题", true, "先搭桥梁"),
-                            variable("needDiagram", "本块是否需要配图", true, "false"),
-                            variable("instruction", "审查给出的修正指令", true, "将 E(X)^2 修正为 [E(X)]^2"),
-                            variable("feedback", "用户补充反馈", false, "无"),
-                            variable("oldBody", "本块原文 Markdown", true, "因为 E(X^2)=E(X)^2……"),
-                            variable("oldDiagramCount", "本块原有配图数量", true, "0"))),
+                            variable("feedback", "用户之前特别要求（无则「无」）", false, "无"),
+                            variable("imageUrlsJson", "允许引用原图 URL JSON", false, "[]"),
+                            variable("title", "本块标题", true, "方差公式拆解"),
+                            variable("needDiagram", "是否必要配图块（true/false）", true, "false"),
+                            variable("instruction", "审核修改意见", true, "第 2 步把 E(X)^2 误写成了 E(X^2)，请改正"),
+                            variable("oldDiagramCount", "本块原有原理图数量", true, "1"),
+                            variable("oldBody", "本块原正文", true, "原讲义正文……"),
+                            variable("subjectContext", "所属学科范围（系统按题目科目代码自动注入）", false, "数学一 / 计算机学科专业基础"))),
 
             new Def("tutor_fixdia", "RUNTIME", "精讲补图 · 原理图重绘", "tutor", "AI 精讲", "warning", 50, 56,
-                    "当某块缺少必要原理图时单独调用模型绘制符合规范的 SVG 图并回填正文。",
+                    "当必要配图块缺少原理图时单独调用模型绘制符合规范的 SVG 图并插入正文。",
                     List.of("AI 精讲流水线 · fixdia 补图步骤"),
-                    "template", TUTOR_DESC,
-                    "系统注入题干、事实锚点、本块正文与规划中的绘图要求。",
+                    "template", "服务从返回内容中抽取 ```svg 代码块写入对应讲义块原理图列表。",
+                    "系统注入 questionContext、factsJson、title、goal、diagramReason、diagramSpec、body。",
                     TUTOR_FIXDIA_SYS, TUTOR_FIXDIA_USER, vars(
-                            variable("questionContext", "题干与上下文", true, "【题干】……"),
+                            variable("questionContext", "题干与官方答案上下文文本", true, "【题干】……"),
                             variable("factsJson", "事实锚点 JSON", true, "{}"),
-                            variable("title", "本块标题", true, "过程图解"),
-                            variable("blockBody", "本块正文 Markdown", true, "本块讲解……"),
-                            variable("diagramGoal", "配图目标", true, "直观看出各元素关系"),
-                            variable("diagramElements", "必画元素列表文本", true, "节点A、箭头指向节点B"),
-                            variable("diagramReason", "配图理由", true, "纯文字易混淆方向"))),
+                            variable("title", "本块标题", true, "几何关系"),
+                            variable("goal", "本块目标", true, "讲清阴影面积正负"),
+                            variable("diagramReason", "必须配图原因", true, "几何面积关系文字易讲岔"),
+                            variable("diagramSpec", "图上必须表达的内容", true, "阴影区域与正负号标注"),
+                            variable("body", "本块现有正文", true, "本块讲解正文……"),
+                            variable("stem", "题干原文", false, "求面积"),
+                            variable("subjectContext", "所属学科范围（系统按题目科目代码自动注入）", false, "数学一 / 计算机学科专业基础"))),
 
             new Def("provider_ping", "RUNTIME", "模型连接测试探测词", "system", "系统连接测试", "default", 60, 61,
                     "AI 工坊「测试连接」时发送给目标模型的固定探针 System 提示词，要求仅回复「连接正常」。",

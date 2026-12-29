@@ -282,7 +282,7 @@ function recommendLine(l: any) {
 function adoptInbox(l: any) {
   plainConfirm(
     '收编这句进全站公共句库？',
-    `将把「${l.ownerName || '投稿用户'}」推荐的句子复制为一条独立公共句（核验状态沿用原句标记，不修改对方私有原句，不调用模型）。`,
+    `将把「${l.ownerName || '投稿用户'}」推荐的句子复制为一条独立的公共「待核」句（不直接继承个人标记的已核状态、不修改对方私有原句）。收编后可在上方公共句库点「AI 核对」转已核。`,
     async () => {
       const r: any = await dailyApi.adoptLine(l.id)
       if (r.existed) message.info(r.message)
@@ -297,6 +297,55 @@ function adoptInbox(l: any) {
 const genTargetScope = ref<'mine' | 'public'>('mine')
 const genForm = reactive({ categoryId: undefined as number | undefined, count: 1, theme: '' })
 const genLoading = ref(false)
+const genAutoCheck = ref(true)
+const fbModalShow = ref(false)
+const fbTarget = ref<any>(null)
+const fbAdviceLoading = ref(false)
+const fbSubmitting = ref(false)
+const fbForm = reactive({ verdict: 'ok' as 'ok' | 'suspect', note: '' })
+
+function openPublicFeedback(l: any) {
+  fbTarget.value = l
+  fbForm.verdict = (l.myFeedbackVerdict || (l.verified ? 'ok' : 'suspect')) as 'ok' | 'suspect'
+  fbForm.note = l.myFeedbackNote || ''
+  fbModalShow.value = true
+}
+
+async function runPanelAdvice() {
+  if (!fbTarget.value || fbAdviceLoading.value) return
+  fbAdviceLoading.value = true
+  try {
+    const r: any = await dailyApi.checkAdvice(fbTarget.value.id)
+    fbForm.verdict = r.verdict === 'ok' ? 'ok' : 'suspect'
+    if (r.reason) fbForm.note = r.reason
+    message.info('AI 参考核对已生成（未改动公共句状态），可修改后提交为核对意见')
+  } catch {} finally { fbAdviceLoading.value = false }
+}
+
+async function submitPanelFeedback() {
+  if (!fbTarget.value || fbSubmitting.value) return
+  if (fbForm.verdict === 'suspect' && !fbForm.note.trim()) {
+    message.warning('选择「存疑有误」时请简要填写具体疑点或正确出处')
+    return
+  }
+  fbSubmitting.value = true
+  try {
+    const updated: any = await dailyApi.submitFeedback(fbTarget.value.id, { verdict: fbForm.verdict, note: fbForm.note.trim() })
+    fbTarget.value = updated
+    await refreshLists(false)
+    message.success('已提交你的核对意见')
+  } catch {} finally { fbSubmitting.value = false }
+}
+
+async function checkInboxBatch() {
+  if (batchChecking.value) return
+  batchChecking.value = true
+  try {
+    const r: any = await dailyApi.check({ limit: 5, scope: 'inbox' })
+    message.success(`投稿核对完成：通过 ${r.ok}，存疑 ${r.suspect}${r.skipped ? `，${r.skipped} 条未返回结论` : ''}`)
+    await refreshLists(true)
+  } catch {} finally { batchChecking.value = false }
+}
 const genCandidates = ref<any[]>([])
 const adoptingGen = ref(false)
 
@@ -335,9 +384,20 @@ async function adoptGen() {
       origin: 'ai', verified: false, targetScope: genTargetScope.value,
     })
     chosen.forEach(c => { c.adopted = true; c.checked = false })
-    const where = genTargetScope.value === 'mine' ? '我的私有句库' : '全站公共句库'
-    message.success(`已入库 ${r.saved} 句到${where}${r.duplicates ? `，跳过重复 ${r.duplicates} 句` : ''}（标记 AI 待核，可点「AI 核对」）`)
     await refreshLists(true)
+    const toPublic = genTargetScope.value === 'public'
+    const ids: number[] = (r.items || []).map((it: any) => it.id).filter(Boolean)
+    if (toPublic && genAutoCheck.value && canAi.value && ids.length) {
+      try {
+        const cr: any = await dailyApi.check({ ids, scope: 'public' })
+        message.success(`已入公共库 ${r.saved} 句并完成 AI 核对：${cr.ok} 句通过转「已核」（全站优先抽取），${cr.suspect} 句存疑保留待核`)
+      } catch {
+        message.warning(`已入公共句库 ${r.saved} 句（当前为待核），但 AI 核对未成功，请稍后手动点「AI 核对」`)
+      }
+    } else {
+      const where = toPublic ? '全站公共句库待核区' : '我的私有句库'
+      message.success(`已入库 ${r.saved} 句到${where}${r.duplicates ? `，跳过重复 ${r.duplicates} 句` : ''}`)
+    }
   } catch {} finally { adoptingGen.value = false }
 }
 
@@ -519,7 +579,7 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
                   <NRadioButton v-if="canWrite" value="public">全站公共句库</NRadioButton>
                 </NRadioGroup>
               </NSpace>
-              <span class="muted-sm">{{ genTargetScope === 'mine' ? '产物只进你的私有句库，不改动全站公共句库；AI 生成句默认标「待核」。' : '直接写入全站公共句库，所有用户均可抽取。' }}</span>
+              <span class="muted-sm">{{ genTargetScope === 'mine' ? '产物只进你的私有句库（AI 句默认待核，可自行 AI 核对）；觉得好再点「推荐到公共库」投稿，管理员收编。' : '无需先放个人句库：预览勾选后直接写入公共库，可先 AI 核对转「已核」再供全站抽取。' }}</span>
             </div>
           </NCard>
 
@@ -538,12 +598,16 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
                   </NFormItem>
                 </NForm>
                 <NButton type="primary" block :loading="genLoading" :disabled="genLoading" @click="runGenPreview">生成候选预览（不落库）</NButton>
+                <div v-if="genTargetScope === 'public' && canAi" style="margin-top:10px; display:flex; align-items:center; gap:8px">
+                  <NSwitch v-model:value="genAutoCheck" size="small" />
+                  <span class="muted-sm">采纳进公共库后立即 AI 核对，通过者自动转为「已核」（存疑者留待核区并附疑点）</span>
+                </div>
 
                 <div v-if="genCandidates.length" style="margin-top: 14px">
                   <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px">
                     <NSpace :size="10"><NCheckbox @update:value="toggleAllGen">全选未入库</NCheckbox><span class="muted-sm">已选 {{ genSelectedCount }} 条</span></NSpace>
                     <NButton size="small" type="success" :disabled="!genSelectedCount" :loading="adoptingGen" @click="adoptGen">
-                      采纳到{{ genTargetScope === 'mine' ? '我的句库' : '公共库' }}（标待核）
+                      采纳到{{ genTargetScope === 'mine' ? '我的句库' : '公共库' }}{{ genTargetScope === 'public' && genAutoCheck && canAi ? '并 AI 核对' : '（标待核）' }}
                     </NButton>
                   </div>
                   <div v-for="(c, i) in genCandidates" :key="i" class="dl-cand-card" :class="{ 'dl-cand-done': c.adopted || c.exists }">
@@ -654,7 +718,7 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
           <div class="dl-section-head" style="margin-top: 18px">
             <div>
               <span style="font-weight: 600">全站公共句库句子</span>
-              <span class="muted-sm" style="margin-left: 8px">大家共享的句库；普通用户可浏览抽取，写入与维护由内容管理员负责</span>
+              <span class="muted-sm" style="margin-left: 8px">大家共享的句库，抽句优先抽取「已核」句；所有人都能参与核对提交意见，写入与已核裁决由内容管理员负责</span>
             </div>
             <NSpace v-if="canWrite" :size="6">
               <NButton v-if="canAi" size="small" secondary :loading="batchChecking" @click="checkBatch">批量 AI 核对公共库</NButton>
@@ -680,6 +744,8 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
                   <NTag size="small" :type="ORIGIN_TYPES[l.origin] || 'default'" :bordered="false">{{ ORIGIN_LABELS[l.origin] || l.origin }}</NTag>
                   <NTag size="small" :type="l.verified ? 'success' : 'warning'" :bordered="false">{{ l.verified ? '已核' : '待核' }}</NTag>
                   <span class="muted-sm">{{ l.categoryLabel }}<template v-if="l.tags"> · {{ l.tags }}</template></span>
+                  <NTag v-if="l.feedbackOk" size="tiny" type="success" :bordered="false">{{ l.feedbackOk }} 人确认无误</NTag>
+                  <NTag v-if="l.feedbackSuspect" size="tiny" type="warning" :bordered="false">{{ l.feedbackSuspect }} 人反馈疑点</NTag>
                 </NSpace>
                 <NSpace v-if="canWrite" :size="4">
                   <NButton v-if="canAi" size="tiny" text type="info" :loading="checkingLineId === l.id" @click="checkOne(l)">{{ l.verified ? '复核' : 'AI 核对' }}</NButton>
@@ -687,6 +753,10 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
                   <NButton v-else size="tiny" text @click="markVerified(l, false)">标待核</NButton>
                   <NButton size="tiny" secondary @click="openLineModal(l)">编辑</NButton>
                   <NButton size="tiny" type="error" quaternary @click="removeLine(l)">删除</NButton>
+                  <NButton v-if="l.feedbackOk || l.feedbackSuspect" size="tiny" text type="primary" @click="openPublicFeedback(l)">看反馈</NButton>
+                </NSpace>
+                <NSpace v-else :size="6">
+                  <NButton size="tiny" secondary @click="openPublicFeedback(l)">{{ l.myFeedbackVerdict ? '我的核对意见' : '核对 / 反馈' }}</NButton>
                 </NSpace>
               </div>
               <div class="dl-line-text">{{ l.text }}</div>
@@ -708,8 +778,11 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
         <!-- 4. 投稿收编（仅 content:write） -->
         <NTabPane v-if="canWrite" name="inbox" tab="投稿收编">
           <NAlert type="info" :bordered="false" style="margin-bottom: 12px">
-            这里只显示用户主动「推荐到公共库」的私有句，其他未公开的个人私有句对管理员也不可见。收编会生成独立的公共句条目，不改动对方的私有原句，也不调用模型。
+            这里只显示用户主动「推荐到公共库」的私有句，其他未公开的个人私有句对管理员也不可见。收编会复制为一条独立的公共「待核」句（不改动对方私有原句），经 AI 核对或人工核对转为已核后优先被全站抽取。
           </NAlert>
+          <NSpace v-if="canAi && inboxState.items.length" style="margin-bottom: 12px">
+            <NButton size="small" secondary :loading="batchChecking" @click="checkInboxBatch">AI 核对投稿（每批最多 5 条待核）</NButton>
+          </NSpace>
           <div :class="{ 'dl-loading-dim': loadingInbox }">
             <div v-if="!inboxState.items.length && !loadingInbox">
               <NEmpty description="暂时没有待收编的用户投稿" size="small" />
@@ -843,7 +916,43 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
         </template>
       </NModal>
     </NDrawerContent>
-  </NDrawer>
+  
+  <NModal v-model:show="fbModalShow" preset="card" title="公共句核对与意见反馈" style="width: min(520px, 94vw)" :bordered="false">
+    <template v-if="fbTarget">
+      <blockquote style="margin:0 0 6px; font-size:15px; line-height:1.7">{{ fbTarget.text }}</blockquote>
+      <div class="muted-sm" style="margin-bottom:10px">{{ [fbTarget.characterName, fbTarget.source].filter(Boolean).join(' · ') || '未注明角色/出处' }}</div>
+      <NAlert type="info" :bordered="false" size="small" style="margin-bottom:12px">
+        你提交的是核对意见（同一账号对同一句只保留最新一条），不会直接改动公共「已核」状态；管理员会根据大家反馈与 AI 核对结果统一处理。
+      </NAlert>
+      <div v-if="canAi" style="margin-bottom:12px">
+        <NButton size="small" secondary :loading="fbAdviceLoading" @click="runPanelAdvice">AI 帮我核对（参考结论自动填入）</NButton>
+      </div>
+      <NRadioGroup v-model:value="fbForm.verdict" size="small" style="margin-bottom:10px">
+        <NRadioButton value="ok">确认无误</NRadioButton>
+        <NRadioButton value="suspect">存疑 / 有误</NRadioButton>
+      </NRadioGroup>
+      <NInput
+        v-model:value="fbForm.note" type="textarea" :autosize="{ minRows: 3, maxRows: 5 }"
+        :placeholder="fbForm.verdict === 'suspect' ? '请写明疑点或正确出处（必填）' : '核对依据（可选）'"
+      />
+      <div v-if="fbTarget.feedbacks?.length" style="margin-top:12px; border-top:1px solid var(--border-soft); padding-top:8px; max-height:200px; overflow:auto">
+        <div class="muted-sm" style="margin-bottom:6px">最近的公开核对意见</div>
+        <div v-for="(fb, idx) in fbTarget.feedbacks" :key="idx" style="font-size:12px; margin-bottom:6px; line-height:1.5">
+          <NTag size="tiny" :type="fb.verdict === 'ok' ? 'success' : 'warning'" :bordered="false">{{ fb.verdict === 'ok' ? '无误' : '存疑' }}</NTag>
+          <span style="margin: 0 6px">{{ fb.userName }}</span>
+          <span>{{ fb.note || '（未附说明）' }}</span>
+          <span class="muted-sm" style="margin-left:6px">{{ fb.time }}</span>
+        </div>
+      </div>
+    </template>
+    <template #footer>
+      <div style="display:flex; justify-content:flex-end; gap:8px">
+        <NButton size="small" @click="fbModalShow = false">关闭</NButton>
+        <NButton size="small" type="primary" :loading="fbSubmitting" @click="submitPanelFeedback">提交核对意见</NButton>
+      </div>
+    </template>
+  </NModal>
+</NDrawer>
 </template>
 
 <style scoped>

@@ -109,7 +109,7 @@ public class PromptService implements ApplicationRunner {
                 boolean defaultChanged = !Objects.equals(def.defaultContent(), curContent) || !Objects.equals(targetUt, curUt);
                 if (onOldBuiltin && defaultChanged) {
                     saveVersion(pid, def.defaultContent(), targetUt, def.variables(),
-                            "内置默认升级：去个人身份/408学科硬编码，改动态档案上下文与协议片段引用", true);
+                            "内置默认升级：对齐服务调用变量契约与输出协议片段（保留历史版本，不动用户自定义模板）", true);
                 }
             }
         }

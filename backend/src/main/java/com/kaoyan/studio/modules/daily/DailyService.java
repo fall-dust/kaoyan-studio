@@ -12,6 +12,8 @@ import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.time.LocalDate;
 import java.util.*;
@@ -24,6 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @Service
 public class DailyService {
+    private static final Logger LOG = LoggerFactory.getLogger(DailyService.class);
     public static final List<String> PROMPT_SLOTS = List.of("daily_generate", "daily_check", "daily_comment", "daily_parse");
 
     private final JdbcTemplate jdbc;
@@ -152,6 +155,7 @@ public class DailyService {
             if (!clean.isEmpty()) jdbc.update("UPDATE studio_daily_draw SET comment=?, comment_tried=1 WHERE id=?", clean, drawId);
             else jdbc.update("UPDATE studio_daily_draw SET comment_tried=1 WHERE id=?", drawId);
         } catch (Exception e) {
+            LOG.warn("每日一句短评生成失败 drawId={} lineId={}: {}", drawId, lineId, e.getMessage());
             jdbc.update("UPDATE studio_daily_draw SET comment_tried=1 WHERE id=?", drawId);
         }
     }
@@ -179,24 +183,40 @@ public class DailyService {
         Long currentLineId = last == null ? null : lnum(last.get("id"));
 
         Map<Long, List<Long>> poolByCat = new LinkedHashMap<>();
-        List<Long> allIds = new ArrayList<>();
+        Map<Long, List<Long>> fallbackByCat = new LinkedHashMap<>();
+        List<Long> allFallback = new ArrayList<>();
         for (int i = 0; i < cats.size(); i++) {
             long cid = lnum(cats.get((start + i) % cats.size()).get("id"));
             List<Long> ids;
+            List<Long> fbIds;
             if ("mine".equals(drawScope)) {
                 ids = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE category_id=? AND uid=?", Long.class, cid, uid);
+                fbIds = ids;
             } else if ("public".equals(drawScope)) {
-                ids = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE category_id=? AND uid=''", Long.class, cid);
+                ids = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE category_id=? AND uid='' AND verified=1", Long.class, cid);
+                fbIds = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE category_id=? AND uid=''", Long.class, cid);
             } else {
-                ids = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE category_id=? AND (uid='' OR uid=?)", Long.class, cid, uid);
+                ids = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE category_id=? AND (uid=? OR (uid='' AND verified=1))", Long.class, cid, uid);
+                fbIds = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE category_id=? AND (uid='' OR uid=?)", Long.class, cid, uid);
             }
             poolByCat.put(cid, ids);
-            allIds.addAll(ids);
+            fallbackByCat.put(cid, fbIds);
+            allFallback.addAll(fbIds);
         }
 
-        // 三级回退：近 500 去重+今日去重 -> 仅今日去重 -> 排除当前句 -> 唯一句库保底
-        for (int level = 0; level < 4; level++) {
-            for (Map.Entry<Long, List<Long>> entry : poolByCat.entrySet()) {
+        // 主池（公共句仅已核 + 本人私有句）：近 500 去重+今日去重 -> 仅今日去重 -> 排除当前句 -> 主池保底
+        // 只有主池完全为空（所选范围内公共句没有任何已核句）才下探未核兜底池
+        Long picked = pickFromPools(poolByCat, 0, 3, recent, usedToday, currentLineId, epochDay, tick);
+        if (picked != null) return picked;
+        Long fb = pickFromPools(fallbackByCat, 0, 3, recent, usedToday, currentLineId, epochDay, tick);
+        if (fb != null) return fb;
+        return allFallback.isEmpty() ? null : allFallback.get(0);
+    }
+
+    private Long pickFromPools(Map<Long, List<Long>> pools, int minLevel, int maxLevel, Set<Long> recent,
+                               Set<Long> usedToday, Long currentLineId, long epochDay, long tick) {
+        for (int level = minLevel; level <= maxLevel; level++) {
+            for (Map.Entry<Long, List<Long>> entry : pools.entrySet()) {
                 List<Long> candidates = new ArrayList<>();
                 for (Long id : entry.getValue()) {
                     if (level <= 0 && recent.contains(id)) continue;
@@ -210,7 +230,7 @@ public class DailyService {
                 }
             }
         }
-        return allIds.isEmpty() ? null : allIds.get(0);
+        return null;
     }
 
     /** 个人勾选的启用分类 id 集合；空集表示跟随全站默认启用分类（返回空集作为“不过滤”标记）。 */
@@ -258,7 +278,9 @@ public class DailyService {
             out.put("line", null);
             out.put("draw", null);
         } else {
-            out.put("line", lineDto(row));
+            Map<String, Object> lineMap = lineDto(row);
+            attachFeedback(List.of(lineMap));
+            out.put("line", lineMap);
             Map<String, Object> d = new LinkedHashMap<>();
             d.put("id", lnum(row.get("draw_id")));
             d.put("date", String.valueOf(row.get("draw_date")));
@@ -457,6 +479,7 @@ public class DailyService {
                         " LEFT JOIN studio_sys_user u ON u.id=l.uid" + where + " ORDER BY l.id DESC LIMIT ? OFFSET ?", pageArgs.toArray());
         List<Map<String, Object>> items = new ArrayList<>();
         for (Map<String, Object> r : rows) items.add(lineDto(r));
+        attachFeedback(items);
 
         List<Object> statArgs = new ArrayList<>();
         String statScope = scopeWhere(scope, statArgs);
@@ -565,7 +588,9 @@ public class DailyService {
                 "SELECT l.*, c.label AS category_label, u.display_name AS owner_name FROM studio_daily_line l JOIN studio_daily_category c ON c.id=l.category_id" +
                         " LEFT JOIN studio_sys_user u ON u.id=l.uid WHERE l.id=?", id);
         if (rows.isEmpty()) throw new BizException(404, "句子不存在或已被删除");
-        return lineDto(rows.get(0));
+        Map<String, Object> dto = lineDto(rows.get(0));
+        attachFeedback(List.of(dto));
+        return dto;
     }
 
     /** 抽屉只读提示词卡：标题、正文、User 模板与拼装说明全部来自提示词治理对象元数据，消除双份维护。 */
@@ -715,7 +740,7 @@ public class DailyService {
                 : (hasAuthority("content:write") ? "public" : "mine");
         String targetUid = null;
         if ("public".equals(scope)) {
-            if (!hasAuthority("content:write")) throw new BizException(403, "核对全站公共句库需要内容写入权限（content:write）；个人核对请在你的专属句库操作");
+            if (!hasAuthority("content:write")) throw new BizException(403, "直接改写公共句已核状态需内容写入权限（content:write）；你可以在公共句上点「核对这句」获取 AI 参考结论并提交核对意见，或在「我的专属句库」核对私有句");
         } else if ("mine".equals(scope)) {
             targetUid = CurrentUser.uid();
         } else if ("inbox".equals(scope)) {
@@ -833,6 +858,122 @@ public class DailyService {
         return m;
     }
 
+    /**
+     * 普通用户对公共句提交核对意见（ok=确认无误 / suspect=存疑有误，附依据说明）。
+     * 同一用户对同一句仅保留最新一条意见（可修改）；不直接改动公共句 verified 状态。
+     */
+    public Map<String, Object> submitPublicFeedback(long lineId, Map<String, Object> body) {
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT uid FROM studio_daily_line WHERE id=?", lineId);
+        if (rows.isEmpty()) throw new BizException(404, "句子不存在或已被删除");
+        if (!str(rows.get(0).get("uid")).isEmpty()) {
+            throw new BizException("公开核对意见仅针对全站公共句；你自己的私有句请直接点「AI 核对」或标记已核");
+        }
+        String verdict = body != null ? str(body.get("verdict")).trim().toLowerCase() : "";
+        if (!verdict.equals("ok") && !verdict.equals("suspect")) {
+            throw new BizException("核对结论只能是「确认无误」或「存疑有误」");
+        }
+        String note = cut(body != null ? str(body.get("note")).trim() : "", 500);
+        if (verdict.equals("suspect") && note.isEmpty()) {
+            throw new BizException("选择「存疑有误」时请简要填写具体疑点或正确出处，方便管理员核实处理");
+        }
+        jdbc.update("INSERT INTO studio_daily_line_feedback(line_id, uid, verdict, note) VALUES(?,?,?,?) " +
+                        "ON DUPLICATE KEY UPDATE verdict=VALUES(verdict), note=VALUES(note)",
+                lineId, CurrentUser.uid(), verdict, note);
+        return getLineDto(lineId);
+    }
+
+    /**
+     * 普通用户请求 AI 辅助核对公共句（仅返回参考结论与依据，不写入 studio_daily_line.verified/check_note）。
+     */
+    public Map<String, Object> aiCheckPublicAdvice(long lineId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT id, text, character_name, source, uid FROM studio_daily_line WHERE id=?", lineId);
+        if (rows.isEmpty()) throw new BizException(404, "句子不存在或已被删除");
+        Map<String, Object> line = rows.get(0);
+        if (!str(line.get("uid")).isEmpty()) {
+            throw new BizException("AI 参考核对请用于公共句；你的私有句请使用「AI 核对」直接更新核对状态");
+        }
+        AiEngine.ProviderConfig cfg = requireProvider();
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("id", lnum(line.get("id")));
+        p.put("text", str(line.get("text")));
+        p.put("character", str(line.get("character_name")));
+        p.put("source", str(line.get("source")));
+        String itemsJson;
+        try { itemsJson = objectMapper.writeValueAsString(List.of(p)); }
+        catch (Exception e) { throw new BizException("构造核对请求失败"); }
+        PromptService.RenderedPrompt rp = promptService.render("daily_check", Map.of("itemsJson", itemsJson));
+        String out = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false).content();
+        List<Map<String, Object>> results = extractItems(out);
+        Map<String, Object> hit = results.isEmpty() ? null : results.get(0);
+        for (Map<String, Object> r : results) {
+            if (lnum(r.get("id")) == lineId) { hit = r; break; }
+        }
+        if (hit == null) throw new BizException("模型未返回核对结论，请稍后重试");
+        String verdict = str(hit.get("verdict")).trim().toLowerCase();
+        String reason = str(hit.get("reason")).trim();
+        boolean pass = verdict.equals("ok") || verdict.contains("可信") || verdict.equals("true");
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("lineId", lineId);
+        res.put("pass", pass);
+        res.put("verdict", pass ? "ok" : "suspect");
+        res.put("reason", cut(reason, 300));
+        return res;
+    }
+
+    /** 批量为公共句 DTO 附加用户核对反馈统计、本人意见与最新意见列表（无 N+1 查询，不暴露用户内部 uid）。 */
+    private void attachFeedback(List<Map<String, Object>> dtos) {
+        if (dtos == null || dtos.isEmpty()) return;
+        List<Long> ids = new ArrayList<>();
+        for (Map<String, Object> d : dtos) {
+            d.put("feedbackOk", 0);
+            d.put("feedbackSuspect", 0);
+            d.put("myFeedbackVerdict", "");
+            d.put("myFeedbackNote", "");
+            d.put("feedbacks", List.of());
+            if (str(d.get("uid")).isEmpty()) ids.add(lnum(d.get("id")));
+        }
+        if (ids.isEmpty()) return;
+        String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
+        List<Map<String, Object>> fbs = jdbc.queryForList(
+                "SELECT f.line_id, f.uid, f.verdict, f.note, f.updated_at, u.display_name FROM studio_daily_line_feedback f " +
+                        "LEFT JOIN studio_sys_user u ON u.id=f.uid WHERE f.line_id IN (" + placeholders + ") ORDER BY f.updated_at DESC",
+                ids.toArray());
+        String viewer = CurrentUser.uidOrNull();
+        Map<Long, List<Map<String, Object>>> byLine = new HashMap<>();
+        for (Map<String, Object> fb : fbs) {
+            byLine.computeIfAbsent(lnum(fb.get("line_id")), k -> new ArrayList<>()).add(fb);
+        }
+        for (Map<String, Object> d : dtos) {
+            List<Map<String, Object>> list = byLine.get(lnum(d.get("id")));
+            if (list == null || list.isEmpty()) continue;
+            int ok = 0, sus = 0;
+            List<Map<String, Object>> recent = new ArrayList<>();
+            for (Map<String, Object> fb : list) {
+                String v = str(fb.get("verdict"));
+                if ("ok".equals(v)) ok++; else if ("suspect".equals(v)) sus++;
+                String fu = str(fb.get("uid"));
+                if (viewer != null && viewer.equals(fu)) {
+                    d.put("myFeedbackVerdict", v);
+                    d.put("myFeedbackNote", str(fb.get("note")));
+                }
+                if (recent.size() < 20) {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    String dn = str(fb.get("display_name")).trim();
+                    item.put("userName", dn.isEmpty() ? "学习者" : cut(dn, 20));
+                    item.put("verdict", v);
+                    item.put("note", str(fb.get("note")));
+                    String ts = str(fb.get("updated_at")).replace('T', ' ');
+                    item.put("time", ts.length() >= 19 ? ts.substring(5, 16) : ts);
+                    recent.add(item);
+                }
+            }
+            d.put("feedbackOk", ok);
+            d.put("feedbackSuspect", sus);
+            d.put("feedbacks", recent);
+        }
+    }
+
     public Map<String, Object> verifyManual(Map<String, Object> body, String targetScope) {
         String ownerUid = targetOwnerUid(targetScope);
         long id = body.get("id") != null ? lnum(body.get("id")) : 0L;
@@ -886,13 +1027,13 @@ public class DailyService {
             return out;
         }
         jdbc.update("INSERT INTO studio_daily_line(uid, category_id, text, character_name, source, note, original_text, tags, origin, verified, check_note, text_hash) " +
-                        "SELECT '', category_id, text, character_name, source, note, original_text, tags, origin, verified, check_note, text_hash FROM studio_daily_line WHERE id=?",
+                        "SELECT '', category_id, text, character_name, source, note, original_text, tags, origin, 0, '', text_hash FROM studio_daily_line WHERE id=?",
                 lineId);
         Long publicId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
         out.put("adopted", true);
         out.put("existed", false);
         out.put("publicId", publicId);
-        out.put("message", "已收编进全站公共句库（独立公共条目 #" + publicId + "，作者私有原句保持不变）");
+        out.put("message", "已收编进全站公共句库待核区（独立公共待核条目 #" + publicId + "，可点「AI 核对」转已核；作者私有原句保持不变）");
         return out;
     }
 
