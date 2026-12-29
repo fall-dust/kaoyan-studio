@@ -12,7 +12,7 @@ import DragSortList from '@/components/DragSortList.vue'
 import SortModeSelect from '@/components/SortModeSelect.vue'
 import { sortByMode, pickSortOptions } from '@/utils/sortItems'
 import { useSortMode } from '@/composables/useSortMode'
-import { groupBankOptions } from '@/utils/bankOptions'
+import { groupBankOptions, bankOptionFilter } from '@/utils/bankOptions'
 import MountViewToMenuModal from '@/components/MountViewToMenuModal.vue'
 import CopyViewModal from '@/components/CopyViewModal.vue'
 import ViewItemsDrawer from '@/components/ViewItemsDrawer.vue'
@@ -714,7 +714,16 @@ const bankOptions = computed(() => groupBankOptions(banks.value, bankGroups.valu
           <NInputNumber v-model:value="form.referenceFullScore" :min="1" :max="10000" clearable placeholder="不填则只显示题单满分" style="width:100%" />
         </NFormItem>
         <NFormItem v-if="!form.id" label="初始导入题库（可选，从普通题库导入题目快照作为初始题单，导入后独立维护）">
-          <NSelect v-model:value="form.initBankIds" :options="bankOptions" multiple filterable clearable placeholder="可选择一个或多个题库，也可创建后再管理" />
+          <NSelect
+            v-model:value="form.initBankIds"
+            :options="bankOptions"
+            multiple
+            filterable
+            :filter="bankOptionFilter"
+            :max-tag-count="'responsive'"
+            clearable
+            placeholder="输入题库名或分组名搜索（空格可多关键词），点击或回车选择；也可创建后再管理"
+          />
         </NFormItem>
         <div v-if="!form.id" class="muted-sm" style="margin-top:-8px; margin-bottom:12px">视图标识由系统自动生成，无需手填；创建后可在「管理题单」里跨库增删与拖拽调序。</div>
 
