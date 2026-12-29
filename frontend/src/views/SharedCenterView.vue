@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
-  NAlert, NAvatar, NButton, NCard, NCheckbox, NCheckboxGroup, NEmpty, NInput, NModal, NPagination, NRadioButton,
+  NAlert, NAvatar, NButton, NCard, NCheckbox, NCheckboxGroup, NCollapse, NCollapseItem, NEmpty, NInput, NModal, NPagination, NRadioButton,
   NRadioGroup, NSelect, NSpace, NSpin, NTab, NTabs, NTag, useMessage,
 } from 'naive-ui'
 import PackLabelEditor from '@/components/PackLabelEditor.vue'
@@ -803,7 +803,7 @@ onMounted(() => {
     </div>
 
     <!-- 包详情弹窗 -->
-    <NModal v-model:show="detailShow" preset="card" :style="{ width: '920px' }" :title="detailData ? detailData.title : '共享包详情'" style="max-width: 96vw">
+    <NModal v-model:show="detailShow" preset="card" class="pack-detail-modal" :style="{ width: '760px', maxWidth: '94vw' }" :title="detailData ? detailData.title : '共享包详情'">
       <NSpin :show="detailLoading">
         <template v-if="detailData">
           <div class="detail-meta">
@@ -829,8 +829,9 @@ onMounted(() => {
               @update:checked="(v: boolean) => { detailCheckedIds = v ? (detailData.items || []).map((i: any) => Number(i.itemId)) : [] }"
             >全选</NCheckbox>
           </div>
-          <NCard size="small" title="包内涉及的属性（引入时会同步到你的本地）" style="margin: 10px 0 14px">
-            <NSpace vertical :size="8">
+          <NCollapse class="detail-attr-collapse" :default-expanded-names="[]" style="margin: 8px 0 12px">
+            <NCollapseItem :title="`包内涉及的属性（${(detailData.fieldSummary?.subjects || []).length} 个科目 / ${detailData.fieldSummary?.tags?.length || 0} 个标签，引入时同步到本地）`" name="attrs">
+              <NSpace vertical :size="8">
               <div>
                 <span class="muted-text" style="font-size:12px; margin-right:8px">科目：</span>
                 <NTag v-for="s in (detailData.fieldSummary?.subjects || [])" :key="s.name" size="small" type="info" :bordered="false" style="margin:2px 4px 2px 0">{{ s.name }} × {{ s.count }}</NTag>
@@ -853,8 +854,9 @@ onMounted(() => {
               <div class="muted-text" style="font-size:12px; line-height:1.6">
                 同步规则：科目按「科目名称」在你的科目表里匹配、缺则自动新建；标签按「类别名 + 标签名」在你的标签库里匹配、缺则自动新建。新建的本地题会挂上包里的标签；如果复用了你本地已有的题，则保留你原来的标签和修改，不会被覆盖。
               </div>
-            </NSpace>
-          </NCard>
+              </NSpace>
+            </NCollapseItem>
+          </NCollapse>
 
           <div class="detail-items">
             <div v-for="(it, idx) in (detailData.items || [])" :key="it.itemId" class="detail-item">
@@ -1141,7 +1143,8 @@ onMounted(() => {
 .pick-row { display: flex; gap: 10px; align-items: flex-start; padding: 9px 4px; border-bottom: 1px solid rgba(128,128,128,.12); }
 .pick-stem { font-size: 13px; line-height: 1.5; }
 .detail-meta { margin-bottom: 4px; }
-.detail-items { display: flex; flex-direction: column; gap: 10px; max-height: 54vh; overflow-y: auto; }
+.detail-items { display: flex; flex-direction: column; gap: 10px; }
+.detail-attr-collapse :deep(.n-collapse-item__header) { font-size: 12.5px; }
 .detail-item { padding: 10px 12px; border: 1px solid rgba(128,128,128,.18); border-radius: 8px; }
 .md-body { font-size: 13px; line-height: 1.7; }
 .md-body :deep(p) { margin: 4px 0; }
@@ -1160,6 +1163,12 @@ onMounted(() => {
 :global(.import-pack-modal .n-card__content) { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 :global(.import-pack-modal .n-card__footer) { flex: 0 0 auto; }
 :global(.import-pack-modal .n-card-header) { flex: 0 0 auto; }
+/* 包详情弹窗与引入弹窗同一套限高布局：整窗不超出视口，仅内容区滚动，头尾固定 */
+:global(.pack-detail-modal) { display: flex; flex-direction: column; max-height: min(84vh, 680px); }
+:global(.pack-detail-modal .n-card-content),
+:global(.pack-detail-modal .n-card__content) { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+:global(.pack-detail-modal .n-card__footer),
+:global(.pack-detail-modal .n-card-header) { flex: 0 0 auto; }
 .import-check-row { padding: 1px 0; }
 .import-check-row :deep(.n-checkbox) { align-items: flex-start; }
 .import-check-row :deep(.n-checkbox__label) { white-space: normal; line-height: 1.45; }
