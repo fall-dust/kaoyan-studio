@@ -8,7 +8,9 @@ import 'katex/dist/katex.min.css'
 import { useThemeStore } from '@/stores/theme'
 import { useAuthStore } from '@/stores/auth'
 import { setUnauthorizedHandler } from './api/client'
+import { applyGlobalInputDefaults } from './utils/naiveDefaults'
 
+applyGlobalInputDefaults()
 const app = createApp(App)
 const pinia = createPinia()
 app.use(pinia)
