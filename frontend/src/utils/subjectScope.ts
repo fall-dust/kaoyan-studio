@@ -42,6 +42,14 @@ export const SUBJECT_TAG_TYPES = reactive<Record<string, SubjectTagType>>({
   [SUBJECT_ENGLISH]: 'error',
 })
 
+/** 科目原始标签色值（语义枚举或自定义 #rrggbb），由后端「我的科目」运行时供给，供统一 SubjectTag 组件渲染。 */
+export const SUBJECT_COLORS = reactive<Record<string, string>>({
+  [SUBJECT_CS408]: 'info',
+  [SUBJECT_MATH]: 'success',
+  [SUBJECT_DB]: 'warning',
+  [SUBJECT_ENGLISH]: 'error',
+})
+
 const SUBJECT_LABEL_FALLBACK: Record<string, string> = {
   [SUBJECT_CS408]: '408',
   [SUBJECT_MATH]: '数学（二）',
@@ -112,6 +120,7 @@ export function resetDictCatalogCache() {
   SUBJECT_CODE_OPTIONS.splice(0, SUBJECT_CODE_OPTIONS.length)
   SUBJECT_SCOPE_VALUES.splice(0, SUBJECT_SCOPE_VALUES.length)
   for (const k of Object.keys(SUBJECT_TAG_TYPES)) delete SUBJECT_TAG_TYPES[k]
+  for (const k of Object.keys(SUBJECT_COLORS)) delete SUBJECT_COLORS[k]
 }
 
 /** 从后端字典刷新科目与题型下拉/标签映射（原地修改 reactive 数组与对象，已引用它们的组件自动更新）。 */
@@ -130,8 +139,13 @@ export function refreshDictCatalog(force = false): Promise<void> {
         for (const k of Object.keys(SUBJECT_TAG_TYPES)) {
           if (!subs.some(s => String(s.code) === k)) delete SUBJECT_TAG_TYPES[k]
         }
+        for (const k of Object.keys(SUBJECT_COLORS)) {
+          if (!subs.some(s => String(s.code) === k)) delete SUBJECT_COLORS[k]
+        }
         for (const s of subs) {
-          const t = String(s.tagType || 'info') as SubjectTagType
+          const rawT = String(s.tagType || 'info').trim() || 'info'
+          SUBJECT_COLORS[String(s.code)] = rawT
+          const t = rawT as SubjectTagType
           SUBJECT_TAG_TYPES[String(s.code)] = ['info', 'success', 'warning', 'error'].includes(t) ? t : 'info'
         }
       }

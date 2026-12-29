@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { NButton, NInput, NSelect, NSpace, NTag, NCheckbox, NModal, NForm, NFormItem, NColorPicker, NDropdown, NSpin, NPagination, NTabs, NTabPane, NAlert, useMessage } from 'naive-ui'
+import { NButton, NInput, NSelect, NSpace, NTag, NCheckbox, NModal, NForm, NFormItem, NDropdown, NSpin, NPagination, NTabs, NTabPane, NAlert, useMessage } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
+import AppColorPicker from '@/components/AppColorPicker.vue'
+import SubjectTag from '@/components/SubjectTag.vue'
 import { bankApi, questionApi, viewApi, undoApi } from '@/api'
 import { buildViewGroupOptions } from '@/utils/viewScope'
 import type { Bank, BankGroup, QuestionItem, TagCategory, TagItem } from '@/types'
@@ -19,7 +21,7 @@ import SortModeSelect from '@/components/SortModeSelect.vue'
 import { sortByMode, pickSortOptions } from '@/utils/sortItems'
 import { useSortMode } from '@/composables/useSortMode'
 import { useSpaceParam } from '@/utils/spaceEnv'
-import { SUBJECT_CODE_OPTIONS, subjectLabel, subjectTagType } from '@/utils/subjectScope'
+import { SUBJECT_CODE_OPTIONS, subjectLabel } from '@/utils/subjectScope'
 import { QTYPE_OPTIONS, qTypeLabel } from '@/utils/questionOptions'
 import { useDanger, refreshTick } from '@/composables/useDanger'
 import { useAppStore } from '@/stores/app'
@@ -613,9 +615,9 @@ const viewOptions = computed(() => buildViewGroupOptions(
               交集筛选中：当前库 ∩ {{ intersectBankIds.length }} 个题库
             </NTag>
 
-            <NTag v-if="subject" size="small" :type="subjectTagType(subject)" closable @close="subject = null; onSubjectChange()">
+            <SubjectTag v-if="subject" :subject-code="subject" size="small" closable @close="subject = null; onSubjectChange()">
               科目：{{ subjectLabel(subject) }}（左侧仅显示含此科的题库）
-            </NTag>
+            </SubjectTag>
           </div>
 
           <div v-if="checkedIds.length" class="batch-bar">
@@ -641,7 +643,7 @@ const viewOptions = computed(() => buildViewGroupOptions(
               <div class="q-body" @dblclick="openDetail(q)">
                 <div class="q-meta-row">
                   <NTag size="tiny" type="info" :bordered="false">{{ q.qid }}</NTag>
-                  <NTag v-if="q.subjectCode" size="tiny" :bordered="false" :type="subjectTagType(q.subjectCode)">{{ subjectLabel(q.subjectCode) }}</NTag>
+                  <SubjectTag v-if="q.subjectCode" :subject-code="q.subjectCode" size="tiny" />
                   <NTag size="tiny" :bordered="false">{{ qTypeLabel(q.qType) }}</NTag>
                   <span class="muted-sm">{{ q.maxScore }} 分</span>
                   <span v-if="q.chapterName" class="muted-sm">· {{ q.chapterName }}</span>
@@ -702,7 +704,7 @@ const viewOptions = computed(() => buildViewGroupOptions(
           <NSelect v-model:value="bankForm.groupId" :options="groupOptions" />
         </NFormItem>
         <NFormItem label="主题色标记">
-          <NColorPicker v-model:value="bankForm.color" :show-alpha="false" style="width:140px" />
+          <AppColorPicker v-model:value="bankForm.color" />
         </NFormItem>
         <NFormItem label="描述说明">
           <NInput v-model:value="bankForm.descr" type="textarea" rows="2" placeholder="描述这个题库收纳什么样的题目" />
@@ -723,7 +725,7 @@ const viewOptions = computed(() => buildViewGroupOptions(
           <NInput v-model:value="groupForm.name" placeholder="如 408 试卷、数学试卷、我的专题合集" />
         </NFormItem>
         <NFormItem label="分组标记色">
-          <NColorPicker v-model:value="groupForm.color" :show-alpha="false" style="width:140px" />
+          <AppColorPicker v-model:value="groupForm.color" />
         </NFormItem>
       </NForm>
       <template #footer>

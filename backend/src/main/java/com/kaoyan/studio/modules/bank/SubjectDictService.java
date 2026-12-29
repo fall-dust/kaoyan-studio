@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
  */
 @Service
 public class SubjectDictService {
-    private static final Pattern TAG_TYPES = Pattern.compile("^(info|success|warning|error)$");
+    private static final Pattern TAG_TYPES = Pattern.compile("^(info|success|warning|error|#[0-9A-Fa-f]{6})$");
     private static final Set<String> FIXED_QTYPE_CODES = Set.of("choice", "multi", "fill", "essay");
 
     private final JdbcTemplate jdbc;
@@ -372,8 +372,8 @@ public class SubjectDictService {
 
     private static String validTagType(Object o) {
         String s = o == null ? "info" : String.valueOf(o).trim();
-        if (!TAG_TYPES.matcher(s).matches()) throw new BizException(400, "科目语义色仅支持 info / success / warning / error");
-        return s;
+        if (!TAG_TYPES.matcher(s).matches()) throw new BizException(400, "科目标签颜色仅支持 info / success / warning / error 或 #RRGGBB 色值");
+        return s.startsWith("#") ? s.toLowerCase(Locale.ROOT) : s;
     }
 
     private static int toInt(Object o, int d) {

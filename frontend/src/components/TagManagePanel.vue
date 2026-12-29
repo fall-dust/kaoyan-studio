@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { NButton, NSpace, NTag, NModal, NForm, NFormItem, NInput, NSelect, NColorPicker, NInputNumber, useMessage } from 'naive-ui'
+import { NButton, NSpace, NTag, NModal, NForm, NFormItem, NInput, NSelect, NInputNumber, useMessage } from 'naive-ui'
 import { questionApi } from '@/api'
+import AppColorPicker from '@/components/AppColorPicker.vue'
 import SortModeSelect from '@/components/SortModeSelect.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import { sortByMode, pickSortOptions } from '@/utils/sortItems'
@@ -249,7 +250,7 @@ defineExpose({ loadTags })
     <NModal v-model:show="showCatModal" preset="card" :title="catForm.id ? '编辑标签分类' : '新建标签分类'" style="width:420px" :bordered="false">
       <NForm label-placement="left" label-width="80">
         <NFormItem label="分类名称"><NInput v-model:value="catForm.name" placeholder="如：408考点 / 数学章节" /></NFormItem>
-        <NFormItem label="代表颜色"><NColorPicker v-model:value="catForm.color" :show-alpha="false" /></NFormItem>
+        <NFormItem label="代表颜色"><AppColorPicker v-model:value="catForm.color" /></NFormItem>
         <NFormItem label="排序"><NInputNumber v-model:value="catForm.sortOrder" :min="1" style="width:100%" /></NFormItem>
       </NForm>
       <template #footer><NSpace justify="end"><NButton @click="showCatModal=false">取消</NButton><NButton type="primary" :loading="catSaving" :disabled="catSaving" @click="saveCat">保存</NButton></NSpace></template>

@@ -3,9 +3,10 @@ import { computed, reactive, ref, watch } from 'vue'
 import {
   NDrawer, NDrawerContent, NTabs, NTabPane, NCard, NButton, NInput, NInputNumber, NSelect, NSwitch,
   NSpace, NTag, NTooltip, NModal, NForm, NFormItem, NGrid, NGridItem, NCheckbox, NCheckboxGroup, NPagination, NEmpty,
-  NRadioGroup, NRadioButton, NAlert, NColorPicker, NProgress, NSpin, useMessage,
+  NRadioGroup, NRadioButton, NAlert, NProgress, NSpin, useMessage,
 } from 'naive-ui'
 import { dailyApi } from '@/api'
+import AppColorPicker from '@/components/AppColorPicker.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useRouter } from 'vue-router'
 import { useDanger, refreshTick } from '@/composables/useDanger'
@@ -1156,7 +1157,7 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
             <NInput v-model:value="catForm.label" placeholder="例如：考研励志 / 英雄联盟 / 我的摘抄" maxlength="80" />
           </NFormItem>
           <NFormItem label="分类颜色（同类同色，随分类同步展示；可自选任意颜色）">
-            <NColorPicker v-model:value="catForm.color" :show-alpha="false" :modes="['hex']" style="width: 200px" />
+            <AppColorPicker v-model:value="catForm.color" />
           </NFormItem>
           <NFormItem label="分类说明（作为「分类说明」传给生成模型）">
             <NInput v-model:value="catForm.descr" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" placeholder="描述这类句子的风格与主题，AI 生成时参考" />

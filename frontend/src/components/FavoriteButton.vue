@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, watch, nextTick } from 'vue'
-import { NButton, NCheckbox, NColorPicker, NInput, NPopover, NSpin, useMessage } from 'naive-ui'
+import { NButton, NCheckbox, NInput, NPopover, NSpin, useMessage } from 'naive-ui'
 import { favApi } from '@/api'
+import AppColorPicker from '@/components/AppColorPicker.vue'
 
 /**
  * 全站统一收藏按钮：只有一个入口，收藏时必须选择收藏夹（可多选）；
@@ -32,9 +33,8 @@ const starredState = ref(!!props.starred)
 const creatingFolder = ref(false)
 const creatingSaving = ref(false)
 const newFolderName = ref('')
-const newFolderColor = ref('#224D48')
+const newFolderColor = ref('#224d48')
 const newFolderInputRef = ref<InstanceType<typeof NInput> | null>(null)
-const folderColorOptions = ['#224D48', '#3b82f6', '#d49a2a', '#dc2626', '#7c3aed']
 
 function openCreateFolder() {
   creatingFolder.value = true
@@ -203,12 +203,10 @@ function folderCountText(n: any) {
           />
           <div class="fb-color-row">
             <span class="fb-color-label">颜色</span>
-            <NColorPicker
+            <AppColorPicker
               v-model:value="newFolderColor"
               size="small"
-              :show-alpha="false"
-              :swatches="folderColorOptions"
-              style="width: 112px"
+              width="148px"
               :disabled="creatingSaving"
             />
             <div class="fb-create-btns">

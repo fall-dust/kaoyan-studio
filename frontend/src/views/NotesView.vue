@@ -10,8 +10,9 @@ import MarkdownView from '@/components/MarkdownView.vue'
 import MdEditor from '@/components/MdEditor.vue'
 import CrossBankPickerModal from '@/components/CrossBankPickerModal.vue'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
+import SubjectTag from '@/components/SubjectTag.vue'
 import { noteApi, questionApi, bankApi } from '@/api'
-import { SUBJECT_CODE_OPTIONS, subjectLabel, subjectTagType } from '@/utils/subjectScope'
+import { SUBJECT_CODE_OPTIONS, subjectLabel } from '@/utils/subjectScope'
 
 /**
  * 笔记模块（从零设计）：
@@ -345,7 +346,7 @@ onMounted(async () => {
             </div>
             <div class="nc-qs">
               <span v-for="q in (n.linkedQuestions || []).slice(0, 3)" :key="q.id" class="q-chip">
-                <NTag v-if="q.subjectCode" size="tiny" :bordered="false" :type="subjectTagType(q.subjectCode)" class="q-sub-tag">{{ subjectLabel(q.subjectCode) }}</NTag>
+                <SubjectTag v-if="q.subjectCode" :subject-code="q.subjectCode" size="tiny" class="q-sub-tag" />
                 {{ q.qid }}<em v-if="q.chapterName"> · {{ q.chapterName }}</em>
               </span>
               <span v-if="(n.questionCount || 0) > 3" class="q-chip more">+{{ n.questionCount - 3 }}</span>

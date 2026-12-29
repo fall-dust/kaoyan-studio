@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { NButton, NCard, NSpace, NColorPicker, NTag, NDivider } from 'naive-ui'
+import { NButton, NCard, NSpace, NTag, NDivider } from 'naive-ui'
+import AppColorPicker from '@/components/AppColorPicker.vue'
 import { PRESETS, useThemeStore } from '@/stores/theme'
 
 const theme = useThemeStore()
@@ -49,19 +50,19 @@ function resetCustomBg() {
       <div class="token-grid">
         <div>
           <div class="tok-label">主色（墨青 / 自定义品牌色）</div>
-          <NColorPicker v-model:value="theme.primary" :show-alpha="false" @update:value="theme.apply" />
+          <AppColorPicker v-model:value="theme.primary" @update:value="theme.apply" />
         </div>
         <div>
           <div class="tok-label">点缀色（朱砂 / 印章色）</div>
-          <NColorPicker v-model:value="theme.accent" :show-alpha="false" @update:value="theme.apply" />
+          <AppColorPicker v-model:value="theme.accent" @update:value="theme.apply" />
         </div>
         <div>
           <div class="tok-label">自定义纸面底色（可选）</div>
-          <NColorPicker :value="theme.customBg || (theme.dark ? '#13161b' : theme.preset.bg)" :show-alpha="false" @update:value="(v) => { theme.customBg = v; theme.apply() }" />
+          <AppColorPicker :value="theme.customBg || (theme.dark ? '#13161b' : theme.preset.bg)" @update:value="(v) => { theme.customBg = v; theme.apply() }" />
         </div>
         <div>
           <div class="tok-label">自定义卡片底色（可选）</div>
-          <NColorPicker :value="theme.customCard || (theme.dark ? '#1c2129' : theme.preset.card)" :show-alpha="false" @update:value="(v) => { theme.customCard = v; theme.apply() }" />
+          <AppColorPicker :value="theme.customCard || (theme.dark ? '#1c2129' : theme.preset.card)" @update:value="(v) => { theme.customCard = v; theme.apply() }" />
         </div>
       </div>
       <NDivider />

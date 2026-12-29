@@ -2,15 +2,17 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  NButton, NInput, NSelect, NCheckbox, NColorPicker, NTag, NModal, NPagination, NSpin, NAlert, useMessage, useDialog,
+  NButton, NInput, NSelect, NCheckbox, NTag, NModal, NPagination, NSpin, NAlert, useMessage, useDialog,
 } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
 import FavoriteButton from '@/components/FavoriteButton.vue'
+import AppColorPicker from '@/components/AppColorPicker.vue'
+import SubjectTag from '@/components/SubjectTag.vue'
 import { favApi, questionApi, bankApi } from '@/api'
 import { useAppStore } from '@/stores/app'
-import { SUBJECT_CODE_OPTIONS, subjectLabel, subjectTagType } from '@/utils/subjectScope'
+import { SUBJECT_CODE_OPTIONS, subjectLabel } from '@/utils/subjectScope'
 
 /**
  * 收藏模块（从零设计）：
@@ -22,8 +24,6 @@ const route = useRoute()
 const message = useMessage()
 const dialog = useDialog()
 const app = useAppStore()
-
-const COLORS = ['#224D48', '#2C8A6B', '#B45309', '#B91C1C', '#7C3AED', '#2563EB', '#0F766E', '#9A6B2F']
 
 const loading = ref(false)
 const overview = ref<any>({ folders: [], allCount: 0, ungroupedCount: 0, chapters: [], qTypes: [] })
@@ -481,7 +481,7 @@ onMounted(async () => {
                 <div class="q-main" @click="openDetail(Number(q.id))">
                   <div class="q-top">
                     <b class="q-qid">{{ q.qid }}</b>
-                    <NTag v-if="q.subjectCode" size="tiny" :bordered="false" :type="subjectTagType(q.subjectCode)">{{ subjectLabel(q.subjectCode) }}</NTag>
+                    <SubjectTag v-if="q.subjectCode" :subject-code="q.subjectCode" size="tiny" />
                     <NTag size="tiny" :bordered="false" type="info">{{ qTypeLabel(q.qType) }}</NTag>
                     <NTag size="tiny" :bordered="false">{{ q.maxScore }} 分</NTag>
                     <span v-if="q.chapterName" class="muted-sm">{{ q.chapterName }}</span>
@@ -520,7 +520,7 @@ onMounted(async () => {
       <div class="fm-label">收藏夹名称</div>
       <NInput v-model:value="folderForm.name" maxlength="80" show-count placeholder="例如：二刷易错、公式速查、冲刺重点" @keyup.enter="saveFolder" />
       <div class="fm-label" style="margin-top: 14px">标记颜色（可自定义取色或输入色值）</div>
-      <NColorPicker v-model:value="folderForm.color" :show-alpha="false" :swatches="COLORS" style="width: 200px" />
+      <AppColorPicker v-model:value="folderForm.color" />
       <div class="muted-sm" style="margin-top: 12px">收藏夹只属于你本人，只装题目，不挂任何空间或题库分类。</div>
       <template #footer>
         <div class="modal-foot">

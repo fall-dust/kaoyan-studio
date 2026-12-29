@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import {
-  NAlert, NButton, NCard, NForm, NFormItem, NInput, NInputNumber, NModal, NSelect, NSpace, NTable, NTag, useMessage,
+  NAlert, NButton, NCard, NForm, NFormItem, NInput, NInputNumber, NModal, NSpace, NTable, useMessage,
 } from 'naive-ui'
+import AppColorPicker from '@/components/AppColorPicker.vue'
+import SubjectTag from '@/components/SubjectTag.vue'
+import { normalizeHexColor, SEMANTIC_TAG_HEX } from '@/utils/colorPalette'
 import { dictApi } from '@/api'
 import { refreshDictCatalog } from '@/utils/subjectScope'
 const message = useMessage()
@@ -17,19 +20,12 @@ const showSubjectModal = ref(false)
 const editingSubject = ref(false)
 const subjectSaving = ref(false)
 const subjectForm = ref<{ code: string; name: string; tagType: string; sortOrder: number }>({
-  code: '', name: '', tagType: 'info', sortOrder: 100,
+  code: '', name: '', tagType: SEMANTIC_TAG_HEX.info, sortOrder: 100,
 })
 
 const deleteReasonTarget = ref<any | null>(null)
 const pendingDelete = ref<any | null>(null)
 const deleting = ref(false)
-
-const tagTypeOptions = [
-  { label: '信息色（蓝灰）', value: 'info' },
-  { label: '成功色（绿）', value: 'success' },
-  { label: '警示色（黄）', value: 'warning' },
-  { label: '强调色（红）', value: 'error' },
-]
 
 
 const filteredSubjects = computed(() => {
@@ -54,7 +50,7 @@ async function loadSubjects() {
 function openCreateSubject() {
   editingSubject.value = false
   const maxSort = subjects.value.reduce((m, r) => Math.max(m, Number(r.sortOrder || 0)), 100)
-  subjectForm.value = { code: '', name: '', tagType: 'info', sortOrder: maxSort + 10 }
+  subjectForm.value = { code: '', name: '', tagType: SEMANTIC_TAG_HEX.info, sortOrder: maxSort + 10 }
   showSubjectModal.value = true
 }
 
@@ -63,7 +59,7 @@ function openEditSubject(row: any) {
   subjectForm.value = {
     code: String(row.code || ''),
     name: String(row.name || ''),
-    tagType: String(row.tagType || 'info'),
+    tagType: normalizeHexColor(row.tagType),
     sortOrder: Number(row.sortOrder || 100),
   }
   showSubjectModal.value = true
@@ -166,7 +162,7 @@ onMounted(() => { loadSubjects() })
             <tr v-for="row in filteredSubjects" :key="row.code">
               <td>
                 <NSpace align="center" :size="8">
-                  <NTag :type="row.tagType || 'info'" size="small" :bordered="false">{{ row.name }}</NTag>
+                  <SubjectTag :tag-type="row.tagType" size="small">{{ row.name }}</SubjectTag>
                 </NSpace>
               </td>
               <td><code class="code-text">{{ row.code }}</code></td>
@@ -199,7 +195,10 @@ onMounted(() => { loadSubjects() })
           <NInput v-model:value="subjectForm.name" maxlength="60" show-count placeholder="例如：英语（二）、操作系统专题" />
         </NFormItem>
         <NFormItem label="标签颜色">
-          <NSelect v-model:value="subjectForm.tagType" :options="tagTypeOptions" />
+          <NSpace align="center" :size="12">
+            <AppColorPicker v-model:value="subjectForm.tagType" />
+            <SubjectTag :tag-type="subjectForm.tagType" size="small">{{ subjectForm.name.trim() || '标签预览' }}</SubjectTag>
+          </NSpace>
         </NFormItem>
 
         <NFormItem label="排序号">

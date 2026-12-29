@@ -2,9 +2,10 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  NButton, NInput, NInputNumber, NSelect, NSpace, NSwitch, NTag, NModal, NForm, NFormItem, NSpin, NDropdown, NColorPicker, useMessage,
+  NButton, NInput, NInputNumber, NSelect, NSpace, NSwitch, NTag, NModal, NForm, NFormItem, NSpin, NDropdown, useMessage,
 } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
+import AppColorPicker from '@/components/AppColorPicker.vue'
 import { viewApi, bankApi } from '@/api'
 import { useAppStore } from '@/stores/app'
 import DragSortList from '@/components/DragSortList.vue'
@@ -753,7 +754,7 @@ const bankOptions = computed(() => groupBankOptions(banks.value, bankGroups.valu
           <NInput v-model:value="groupForm.name" placeholder="如 408 真题 / 数学强化 / 数据库习题" maxlength="60" show-count />
         </NFormItem>
         <NFormItem label="分组颜色">
-          <NColorPicker v-model:value="groupForm.color" :show-alpha="false" />
+          <AppColorPicker v-model:value="groupForm.color" />
         </NFormItem>
       </NForm>
       <template #footer>
