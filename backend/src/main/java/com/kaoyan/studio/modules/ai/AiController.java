@@ -92,13 +92,14 @@ public class AiController {
 
     @PreAuthorize("hasAuthority('system:admin')")
     @PostMapping("/prompts")
-    public ApiResult<Void> savePrompt(@RequestBody Map<String, Object> body) {
-        promptService.savePromptVersion(
-                String.valueOf(body.get("slotKey")),
-                (String) body.get("title"),
-                (String) body.get("content"),
-                (String) body.get("note"));
-        return ApiResult.ok();
+    public ApiResult<Map<String, Object>> savePrompt(@RequestBody Map<String, Object> body) {
+        boolean activate = body.get("activate") == null || Boolean.parseBoolean(String.valueOf(body.get("activate")));
+        return ApiResult.ok(promptService.savePromptVersion(
+                body.get("slotKey") == null ? "" : String.valueOf(body.get("slotKey")),
+                body.get("title") == null ? null : String.valueOf(body.get("title")),
+                body.get("content") == null ? null : String.valueOf(body.get("content")),
+                body.get("note") == null ? null : String.valueOf(body.get("note")),
+                activate));
     }
 
     @PreAuthorize("hasAuthority('system:admin')")

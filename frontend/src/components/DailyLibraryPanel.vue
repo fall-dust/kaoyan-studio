@@ -511,9 +511,12 @@ watch(refreshTick, () => { if (props.show) { loadCategories(); loadLines() } })
               <strong>本功能生效中的 AI 提示词（只读）</strong>
               <div class="muted-sm">以下 4 个槽位均来自「提示词治理」当前生效版本，系统提示词原样传给模型，不做隐藏拼接</div>
             </div>
-            <NButton v-if="auth.isAdmin" size="small" type="primary" quaternary @click="visible = false; router.push('/ai/prompts')">去提示词治理编辑 / 看历史版本 →</NButton>
+            <NButton v-if="(auth.user?.permissions || []).includes('system:admin')" size="small" type="primary" quaternary @click="visible = false; router.push({ path: '/ai/prompts', query: { slot: prompts[0]?.slotKey || 'daily_generate' } })">去提示词治理 →</NButton>
           </div>
           <NCard v-for="p in prompts" :key="p.slotKey" size="small" :title="p.title + '（' + p.slotKey + '）'" style="margin-bottom: 10px">
+            <template v-if="(auth.user?.permissions || []).includes('system:admin')" #header-extra>
+              <NButton size="tiny" text type="primary" @click="visible = false; router.push({ path: '/ai/prompts', query: { slot: p.slotKey } })">编辑此提示词 →</NButton>
+            </template>
             <pre class="dl-prompt-pre">{{ p.content }}</pre>
             <div class="muted-sm" style="margin-top: 8px">{{ PROMPT_INPUT_NOTES[p.slotKey] }}</div>
           </NCard>

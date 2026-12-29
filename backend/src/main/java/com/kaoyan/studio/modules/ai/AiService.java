@@ -151,7 +151,7 @@ public class AiService {
                 throw new BizException("测试参数不完整：需要 baseUrl、model 以及可用的 API Key");
             }
             AiEngine.ProviderConfig cfg = new AiEngine.ProviderConfig(pid, saved != null ? saved.getName() : "draft", baseUrl, apiKey.trim(), model.trim());
-            String reply = engine.callTextWithConfig(cfg, "你是模型接口连通性测试助手，仅回复“连接正常”。", "请只回复：连接正常", 32);
+            String reply = engine.callTextWithConfig(cfg, promptService.getActiveContent("provider_ping"), "请只回复：连接正常", 32);
             res.put("ok", true);
             res.put("reply", reply != null ? reply.trim() : "");
         } catch (Exception e) {

@@ -35,6 +35,7 @@ public class TutorService {
     private final OwnershipGuard guard;
     private final ObjectMapper om;
     private final TransactionTemplate tx;
+    private final PromptService promptService;
     private final Set<Long> runningIds = ConcurrentHashMap.newKeySet();
     private final Set<Long> activeBatchIds = ConcurrentHashMap.newKeySet();
     private final Object batchLock = new Object();
@@ -44,7 +45,7 @@ public class TutorService {
     private static final Pattern SVG_RAW = Pattern.compile("(?is)(<svg[\\s\\S]*?</svg>)");
 
     public TutorService(JdbcTemplate jdbc, QuestionMapper questionMapper, AiEngine engine, AiService aiService,
-                        OwnershipGuard guard, ObjectMapper om, PlatformTransactionManager ptm) {
+                        OwnershipGuard guard, ObjectMapper om, PlatformTransactionManager ptm, PromptService promptService) {
         this.jdbc = jdbc;
         this.questionMapper = questionMapper;
         this.engine = engine;
@@ -52,6 +53,7 @@ public class TutorService {
         this.guard = guard;
         this.om = om;
         this.tx = new TransactionTemplate(ptm);
+        this.promptService = promptService;
     }
 
     @PostConstruct
@@ -825,7 +827,7 @@ public class TutorService {
 
         switch (stepKey) {
             case "facts" -> {
-                String sys = "你是严谨考研命题审题专家。只负责客观读题与事实锚定，不提前推导解法。必须输出严格 JSON。";
+                String sys = promptService.getActiveContent("tutor_facts");
                 String p = stemContext + "\n\n请只根据题干与题图（此时不提供官方答案，禁止猜测答案）输出 JSON（不要输出 markdown 代码围栏）：\n" +
                         "{\"facts\":[\"条件1：精确写出已知数值、符号、区间、单位或题干限定（逐条列出）\"], " +
                         "\"figureFacts\":[\"题图观察：写出图上能看清的坐标刻度、标注数字、区域面积数字、曲线走向与交点位置；若未附清晰图或某项看不清必须明确写未辨认清楚\"], " +
@@ -848,7 +850,7 @@ public class TutorService {
                 String personalCtx = "SYSTEM".equals(String.valueOf(run.get("scope")))
                         ? "（全站公共精讲：面向全体考生做通用讲解，不引用任何个人首刷得分、作答或私人评语）"
                         : personalAnswerContext(q.getId(), String.valueOf(run.get("uid")));
-                String sys = "你是资深考研主讲老师。先完全独立推导题目得到你自己的答案（不得用官方答案倒推），再与官方答案核对。讲解结构必须因题制宜，绝不套用固定模板名。必须输出严格 JSON。";
+                String sys = promptService.getActiveContent("tutor_plan");
                 String p = contextHead + "\n\n【审题事实锚点（最高优先级，禁止违背）】\n" + factsJson +
                         "\n\n" + TUTOR_FACT_PRIORITY + "\n" +
                         "\n【该学习者本题首刷档案（用于针对性指出个人错因）】\n" + personalCtx +
@@ -931,7 +933,7 @@ public class TutorService {
                 }
                 String factsJson = run.get("facts_json") != null ? String.valueOf(run.get("facts_json")) : "{}";
                 String derivedJsonStr = writeJson(readRunJsonMap(runId, "derived_json"));
-                String sys = "你是严格的数学/专业课终审校对员。只检查硬性事实错误、公式计算错误、数值抄错（尤其与图上标注数字不符）、推导自相矛盾、必要配图块缺图或图上关键数值与事实锚点冲突，以及公式定界符错误、违规 # 标题这类客观格式问题；忽略措辞风格细节与图多图少偏好。输出严格 JSON。";
+                String sys = promptService.getActiveContent("tutor_review");
                 String p = "题干：\n" + nvl(q.getStemMd()) + "\n\n官方答案：\n" + nvl(q.getAnswerMd()) +
                         "\n\n【独立推导结论（与官方答案不一致时以推导和事实锚点为准，不得把正确的推导判成错误）】\n" + derivedJsonStr +
                         "\n\n事实锚点：\n" + factsJson +
@@ -995,7 +997,7 @@ public class TutorService {
                             ? "7. 【本块为必要配图块，必须配图】配图必要性已判定为必需（原因：" + diagramReason + "）。**必须**在正文最需要它的段落之后附至少 1 个 ```svg 代码块，不能只写文字或「见下图」而不给图。\n" +
                               "   图上必须表达的内容：" + (diagramSpec.isBlank() ? "本块核心几何/结构关系及事实锚点中的关键数值" : diagramSpec) + "\n   " + svgGuideSpec()
                             : "7. 【本块配图灵活可选，不强制也不硬凑】默认用严密公式、分步推导或 Markdown 对比表格讲清即可，**不需要配图时不要输出任何 SVG**。但若你在写作中发现某处结构/几何关系文字确实容易讲岔，允许灵活补 1 张简洁准确的原理示意图，放在对应段落后面；如确需配图，输出 1 个 ```svg 代码块（viewBox 640×320，浅底 #faf8f2 只画一次、主色 #224D48、强调 #B54736、所有文字显式 fill 且 font-size≥13、不重叠不出界，只用内联属性，严禁 <style>/<script>/事件属性，严禁重绘原题图）。";
-                    String sys = "你是考研金牌主讲老师（数学与 408 通用），讲课像面对面带学生做题：先讲人话直觉，再给严格推导，通俗易懂但不失严谨、不丢得分点。只输出本块正文 Markdown，绝不输出任何 # 标题行。";
+                    String sys = promptService.getActiveContent("tutor_write");
                     String p = contextHead + "\n\n【事实锚点（图上数值、题干条件，必须严格照此使用，禁止臆造数字）】\n" + factsJson +
                             "\n" + TUTOR_FACT_PRIORITY +
                             "\n【全篇独立推导结论（与官方答案不一致时以它为准）】\n" + derived +
@@ -1035,7 +1037,7 @@ public class TutorService {
                     String reason = spec != null ? String.valueOf(spec.getOrDefault("diagramReason", "")) : "";
                     String body = String.valueOf(target.get("body"));
                     String factsJson = run.get("facts_json") != null ? String.valueOf(run.get("facts_json")) : "{}";
-                    String sys = "你是考研讲义原理示意图绘制专家。只输出一个 ```svg 代码块（可在前面写一句不超过 30 字的看图引导语，不要任何 # 标题，不要复述整段正文，不要代码围栏包外层）。";
+                    String sys = promptService.getActiveContent("tutor_fixdia");
                     String p = contextHead + "\n\n【事实锚点（图上数值唯一来源）】\n" + factsJson +
                             "\n\n本块标题《" + title + "》，本块目标：" + goal + "\n必须配图的原因：" + reason +
                             "\n图上必须表达的内容：" + (diagramSpec.isBlank() ? "本块核心几何/结构关系及关键标注" : diagramSpec) +
@@ -1082,7 +1084,7 @@ public class TutorService {
                     String factsJson = run.get("facts_json") != null ? String.valueOf(run.get("facts_json")) : "{}";
                     String derivedJsonStr = writeJson(readRunJsonMap(runId, "derived_json"));
                     String oldBodyPlain = oldBody.replaceAll("\\[\\[TUTOR_DIAG_\\d+\\]\\]", "").replaceAll("\n{3,}", "\n\n").trim();
-                    String sys = "你是讲义修订专家。只修正指出的错误，其余正确内容、篇幅与通俗易懂的表达风格保持不动（不得改写成更学术晦涩的版本），输出修订后的本块完整 Markdown 正文（不要任何 # 标题行，不要代码围栏包外层，不设字数上限，公式用 $...$ / $$...$$，行内 $ 内侧不留空格不跨行，独立公式 $$ 前后空行）。";
+                    String sys = promptService.getActiveContent("tutor_fix");
                     String p = "题干：\n" + nvl(q.getStemMd()) + "\n官方答案：" + nvl(q.getAnswerMd()) +
                             "\n\n【独立推导结论（与官方答案不一致时以推导和事实锚点为准）】\n" + derivedJsonStr +
                             "\n\n事实锚点：" + factsJson +
