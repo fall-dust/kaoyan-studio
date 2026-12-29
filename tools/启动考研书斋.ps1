@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $studioRoot = Split-Path -Parent $PSScriptRoot
 $workspaceRoot = Split-Path -Parent $studioRoot
 $dataRoot = Join-Path $workspaceRoot '运行数据\kaoyan-studio'
-$oldRoot = Join-Path $workspaceRoot '考研真题系统'
+. (Join-Path $PSScriptRoot 'toolchain.ps1')
 $logDir = Join-Path $dataRoot 'logs'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $launcherLog = Join-Path $logDir 'launcher.log'
@@ -108,14 +108,14 @@ try {
     $jar = Join-Path $studioRoot 'backend\build\kaoyan-studio-backend-exec.jar'
     if (-not (Test-Path -LiteralPath $jar)) {
         Write-Log "后端 jar 不存在，尝试 Maven 打包…"
-        $env:JAVA_HOME = Join-Path $oldRoot 'java\jdk-21'
+        $env:JAVA_HOME = Resolve-KaoyanJavaHome
         $repo = ((Join-Path $dataRoot 'm2-repo') -replace '\\', '/')
         $buildTmp = Join-Path $dataRoot 'tmp\build-tmp'
         New-Item -ItemType Directory -Force -Path $buildTmp | Out-Null
         $env:TEMP = $buildTmp; $env:TMP = $buildTmp
         $buildTmpSlash = $buildTmp -replace '\\', '/'
         $env:MAVEN_OPTS = "-Daether.syncContext.named.factory=noop -Dmaven.repo.local=$repo -Djava.io.tmpdir=$buildTmpSlash -Dfile.encoding=UTF-8"
-        $mvn = Join-Path $oldRoot 'maven\bin\mvn.cmd'
+        $mvn = Resolve-KaoyanMaven
         Push-Location (Join-Path $studioRoot 'backend')
         try { & $mvn -q -DskipTests package; if ($LASTEXITCODE -ne 0) { throw "Maven 打包失败（exit $LASTEXITCODE）" } }
         finally { Pop-Location }

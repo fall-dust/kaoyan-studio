@@ -9,11 +9,11 @@
 $ErrorActionPreference = 'Stop'
 $studioRoot = Split-Path -Parent $PSScriptRoot
 $workspaceRoot = Split-Path -Parent $studioRoot
-$oldRoot = Join-Path $workspaceRoot '考研真题系统'
 $backend = Join-Path $studioRoot 'backend'
 $dataRoot = Join-Path $workspaceRoot '运行数据\kaoyan-studio'
-$java = Join-Path $oldRoot 'java\jdk-21\bin\java.exe'
-$mvn = Join-Path $oldRoot 'maven\bin\mvn.cmd'
+. (Join-Path $PSScriptRoot 'toolchain.ps1')
+$javaHome = Resolve-KaoyanJavaHome
+$mvn = Resolve-KaoyanMaven
 $repo = (Join-Path $dataRoot 'm2-repo') -replace '\\', '/'
 $jar = Join-Path $backend 'build\kaoyan-studio-backend-exec.jar'
 
@@ -23,7 +23,7 @@ function Get-StudioProc {
 }
 
 function Build-Jar {
-  $env:JAVA_HOME = Join-Path $oldRoot 'java\jdk-21'
+  $env:JAVA_HOME = $javaHome
   $buildTmp = Join-Path $dataRoot 'tmp\build-tmp'
   New-Item -ItemType Directory -Force -Path $buildTmp | Out-Null
   $env:TEMP = $buildTmp; $env:TMP = $buildTmp

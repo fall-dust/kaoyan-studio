@@ -5,7 +5,9 @@ $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $workspaceRoot = Split-Path -Parent $projectRoot
 $dataRoot = Join-Path $workspaceRoot '运行数据\kaoyan-studio'
-$env:JAVA_HOME = Join-Path $workspaceRoot '考研真题系统\java\jdk-21'
+. (Join-Path $PSScriptRoot 'toolchain.ps1')
+$javaHome = Resolve-KaoyanJavaHome
+$env:JAVA_HOME = $javaHome
 $dbPwd = [Environment]::GetEnvironmentVariable('KAOYAN_DB_PASSWORD','User')
 if (-not $dbPwd) { $dbPwd = $env:KAOYAN_DB_PASSWORD }
 $env:KAOYAN_DB_PASSWORD = $dbPwd
@@ -16,7 +18,7 @@ $env:KAOYAN_STUDIO_REPORT_DIR = "$dataRoot\报告"
 $env:KAOYAN_STUDIO_REPORT_ENG_DIR = "$dataRoot\报告\考研英语"
 
 # 后端只提供 API 与上传/报告文件，不再托管前端静态页面（前端由 start-frontend.ps1 独立提供）
-# 只停本工程（kaoyan-studio-backend）的实例，绝不动旧系统 kaoyan-backend.jar
+# 只停本工程（kaoyan-studio-backend）的实例
 # 同一时刻只运行一个新系统实例，避免多端口并发写同一套 studio_ 表
 Get-CimInstance Win32_Process -Filter "Name='java.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -like '*kaoyan-studio-backend*' } |
@@ -28,7 +30,7 @@ New-Item -ItemType Directory -Force -Path "$dataRoot\tmp", "$dataRoot\logs", "$d
 $jar = "$projectRoot\backend\build\kaoyan-studio-backend-exec.jar"
 if (-not (Test-Path -LiteralPath $jar)) { throw "后端 jar 不存在：$jar（先打包后端）" }
 $argLine = "-Djava.io.tmpdir=`"$dataRoot\tmp`" -Duser.dir=`"$dataRoot`" -jar `"$jar`" --server.port=$Port --server.tomcat.basedir=`"$dataRoot\tmp\tomcat-$Port`""
-$proc = Start-Process -FilePath "$env:JAVA_HOME\bin\java.exe" `
+$proc = Start-Process -FilePath (Join-Path $javaHome 'bin\java.exe') `
     -ArgumentList $argLine `
     -WorkingDirectory "$dataRoot" -WindowStyle Hidden `
     -RedirectStandardOutput "$dataRoot\logs\backend-$Port.out.log" `

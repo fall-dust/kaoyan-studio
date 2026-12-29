@@ -28,7 +28,7 @@ kaoyan-studio/
 ## 技术栈
 - 后端：Spring Boot 4.2 + Spring Security 7 + MyBatis-Plus + Flyway + Spring AI（自包含 fat jar，端口 8788）
 - 前端：Vue 3 + TypeScript + Vite + Pinia + Vue Router + Naive UI + md-editor-v3（静态服务 5180；开发服务 5188）
-- 数据库：MySQL `kaoyan` 库内独立的 `studio_` 前缀表（旧系统无前缀 48 张表完全独立、互不影响）
+- 数据库：MySQL `kaoyan` 库内独立的 `studio_` 前缀表
 
 ## 核心设计原则
 1. **题库与视图解耦**：题目表 `studio_question` 无 `paper_id` 归属列；题目与题库为多对多成员关系 `studio_bank_item`；视图支持整库挂载与单题直挂。删除题库不删除题目本体。
@@ -45,13 +45,14 @@ kaoyan-studio/
 - 只启动/重启后端 API（8788）：`./start-backend.ps1 -Port 8788`
 - 只启动/重启前端静态服务（5180）：`./start-frontend.ps1 -Port 5180 -ApiPort 8788`
 - 本地前端热更新开发：在 `frontend/` 执行 `npm run dev`（5188，代理 `/api` `/uploads` `/reports` 到 8788）
-- 打包后端：在 `backend/` 下执行 Maven `package`，产出 `build/kaoyan-studio-backend-exec.jar`
+- 构建工具链：默认使用本机 JDK 21 与 Maven（优先 `JAVA_HOME`/`MAVEN_HOME`，回退 `D:\0\jdks\jdk-21.0.12.1` 与 `D:\0\Maven\apache-maven-3.10.2`，由 `tools/toolchain.ps1` 统一解析）
+- 打包后端：`./spring.ps1 build`（或 `backend/` 下执行 Maven `package`，产出 `build/kaoyan-studio-backend-exec.jar`）
 - 构建前端：在 `frontend/` 下 `npm run build`（`TEMP`/`TMP` 建议指向 `..\运行数据\kaoyan-studio\tmp-fe`；构建到 `dist` 后刷新 5180 页面即可，无需重启后端）
-- 一键切到新系统（停旧起新，后端 8788 + 前端 5180）：`./switch-to-studio.ps1`
-- **一键回滚到旧系统**（停新系统两端、调用旧工程官方 `spring.ps1 start -Port 8788` 拉起旧 jar；旧系统自带页面与 API，统一走 8788）：`./rollback-to-legacy.ps1`
+- 强制重启并切换到新系统（后端 8788 + 前端 5180）：`./switch-to-studio.ps1`
 
-## 回滚基线
-- 旧系统代码 Git tag：`baseline/pre-full-rewrite-20261225`
-- 全量 MySQL 备份：`..\数据备份\重写基线\pre_full_rewrite_20261225-170454.sql`
-- 代码冷备份：`..\数据备份\重写基线\code_snapshot_pre_rewrite_20261225-170515.tar.gz`
+## 旧系统退役
+- 旧版 `考研真题系统` 已于 2026-12-29 退役删除，不再参与运行、构建或回滚。
+- 轻量归档：`..\数据备份\专项留档\考研真题系统-退役归档-20261229.zip`（含旧源码、数据、工具与 git 历史，不含 JDK/Maven/node_modules/target）
+- 旧规则文档：`..\_归档\系统与代码\旧系统退役-20261229\`
+- 数据库重写前基线：`..\数据备份\重写基线\pre_full_rewrite_20261225-170454.sql`
 - 凭据约定：数据库密码、账号密码均从系统用户级环境变量或启动参数注入，不写入仓库明文文件。
