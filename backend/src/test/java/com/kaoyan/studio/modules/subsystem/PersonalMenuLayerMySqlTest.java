@@ -4,6 +4,7 @@ import com.kaoyan.studio.common.BizException;
 import com.kaoyan.studio.modules.paper.ViewService;
 import com.kaoyan.studio.modules.paper.entity.ViewDef;
 import com.kaoyan.studio.modules.subsystem.entity.MenuNode;
+import com.kaoyan.studio.modules.subsystem.entity.Subsystem;
 import com.kaoyan.studio.modules.undo.UndoService;
 import com.kaoyan.studio.security.StudioPrincipal;
 import org.junit.jupiter.api.AfterEach;
@@ -65,6 +66,7 @@ class PersonalMenuLayerMySqlTest {
         jdbc.update("DELETE FROM studio_menu_node WHERE scope_type='USER' AND (uid IN (?, ?) OR title LIKE '菜单边界测试%')", U1, U2);
         jdbc.update("DELETE FROM studio_menu_node WHERE title LIKE '菜单边界测试%'");
         jdbc.update("DELETE FROM studio_view_def WHERE name LIKE '菜单边界测试%' AND uid IN (?, ?)", U1, U2);
+        jdbc.update("DELETE FROM studio_subsystem WHERE name LIKE '菜单边界测试空间%'");
         for (String bc : batchCodes) {
             jdbc.update("DELETE FROM studio_undo_batch WHERE batch_code=?", bc);
         }
@@ -187,6 +189,39 @@ class PersonalMenuLayerMySqlTest {
         asUser(U1);
         List<Map<String, Object>> u1Views = viewService.listViewsRich(null);
         assertTrue(u1Views.stream().anyMatch(v -> String.valueOf(v.getOrDefault("menuSummary", "")).contains("菜单边界测试挂载A")));
+    }
+
+    @Test
+    void adminGovernanceListExcludesOtherUsersPrivateSpaces() {
+        // 普通用户 user1 自建私人空间
+        asUser(U1);
+        Subsystem body = new Subsystem();
+        body.setName("菜单边界测试空间U1私人");
+        body.setVisibility("PRIVATE");
+        Subsystem u1Space = subsystemService.createSpace(body);
+        assertNotNull(u1Space.getId());
+        assertEquals("PRIVATE", u1Space.getVisibility());
+        assertEquals(U1, u1Space.getUid());
+
+        // 管理员（408 空间所有者）只应看到公共空间 + 自己的私人空间，不能混入 user1 的私人空间
+        asAdmin();
+        List<Subsystem> adminList = subsystemService.listAllAdmin();
+        assertTrue(adminList.stream().anyMatch(x -> "PUBLIC".equals(x.getVisibility())), "治理列表仍应包含公共空间");
+        assertTrue(adminList.stream().noneMatch(x -> u1Space.getId().equals(x.getId())), "系统治理列表不应混入他人私人空间");
+        assertFalse(subsystemService.canWriteSpace(u1Space.getId()), "管理员不能写他人私人空间");
+        assertEquals(403, assertThrows(BizException.class, () -> subsystemService.deleteSpace(u1Space.getId())).getCode());
+        assertEquals(403, assertThrows(BizException.class, () -> subsystemService.setSpaceHidden(u1Space.getId(), true)).getCode());
+        // 管理员读菜单同样不能看到他人私人空间的菜单
+        assertTrue(subsystemService.menuTree(u1Space.getId(), false).isEmpty());
+        assertTrue(subsystemService.menuMapperList(null).stream().noneMatch(n -> u1Space.getId().equals(n.getSubsystemId())));
+
+        // 管理员自建私人空间仍应出现在治理列表并可管理
+        Subsystem ownBody = new Subsystem();
+        ownBody.setName("菜单边界测试空间管理员私人");
+        ownBody.setVisibility("PRIVATE");
+        Subsystem ownSpace = subsystemService.createSpace(ownBody);
+        assertTrue(subsystemService.listAllAdmin().stream().anyMatch(x -> ownSpace.getId().equals(x.getId())));
+        assertTrue(subsystemService.canWriteSpace(ownSpace.getId()));
     }
 
     @Test

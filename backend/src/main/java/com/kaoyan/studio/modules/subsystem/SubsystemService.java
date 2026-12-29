@@ -52,14 +52,26 @@ public class SubsystemService {
         Subsystem s = subMapper.selectById(id);
         if (s == null) throw new BizException(404, "空间不存在");
         boolean visibleToMe = "ACTIVE".equals(s.getStatus())
-                && ("PUBLIC".equals(s.getVisibility()) || uid.equals(s.getUid()) || guard.isAdmin());
+                && ("PUBLIC".equals(s.getVisibility()) || uid.equals(s.getUid()));
         if (!visibleToMe) throw new BizException(403, "该空间对你不可见，无法设置隐藏");
         jdbc.update("INSERT INTO studio_user_space_pref(uid, subsystem_id, hidden) VALUES(?,?,?) " +
                         "ON DUPLICATE KEY UPDATE hidden=VALUES(hidden)", uid, id, hidden ? 1 : 0);
     }
 
+    /**
+     * 系统治理页的空间列表：公共空间（任何管理员可治理）+ 当前管理员自己的私人空间。
+     * 其他用户的私人空间属于其个人资产，不能混入平台治理列表（也避免同名私人空间看起来像重复子系统）。
+     */
     public List<Subsystem> listAllAdmin() {
-        return subMapper.selectList(new LambdaQueryWrapper<Subsystem>().orderByAsc(Subsystem::getSortOrder, Subsystem::getId));
+        String uid = CurrentUser.uidOrNull();
+        LambdaQueryWrapper<Subsystem> q = new LambdaQueryWrapper<Subsystem>()
+                .orderByAsc(Subsystem::getSortOrder, Subsystem::getId);
+        if (uid != null && !uid.isBlank()) {
+            q.and(w -> w.eq(Subsystem::getVisibility, "PUBLIC").or().eq(Subsystem::getUid, uid));
+        } else {
+            q.eq(Subsystem::getVisibility, "PUBLIC");
+        }
+        return subMapper.selectList(q);
     }
 
     // ==================== 空间自建与归属权限（公开空间仅管理员可写；私人空间归 uid 本人） ====================
@@ -68,10 +80,12 @@ public class SubsystemService {
 
     public boolean canWriteSpace(Long subsystemId) {
         if (subsystemId == null) return false;
-        if (guard.isAdmin()) return true;
         Subsystem s = subMapper.selectById(subsystemId);
         String uid = CurrentUser.uidOrNull();
-        return s != null && uid != null && !uid.isBlank() && uid.equals(s.getUid());
+        if (s == null || uid == null || uid.isBlank()) return false;
+        // 公开空间仅管理员可写；私人空间只归 uid 本人（管理员也不例外）
+        if ("PUBLIC".equals(s.getVisibility())) return guard.isAdmin();
+        return uid.equals(s.getUid());
     }
 
     public void assertSpaceWritable(Long subsystemId) {
@@ -274,7 +288,7 @@ public class SubsystemService {
     }
 
     private List<MenuNode> filterOtherPrivateSpaceMenus(List<MenuNode> all) {
-        if (guard.isAdmin() || all == null || all.isEmpty()) return all;
+        if (all == null || all.isEmpty()) return all;
         String uid = CurrentUser.uidOrNull();
         Set<Long> hiddenSubIds = new HashSet<>();
         for (Subsystem s : subMapper.selectList(new LambdaQueryWrapper<Subsystem>().ne(Subsystem::getVisibility, "PUBLIC"))) {
@@ -341,9 +355,10 @@ public class SubsystemService {
 
     private boolean canWriteSpaceWith(Map<Long, Subsystem> subMap, Long subsystemId, String curUid) {
         if (subsystemId == null) return false;
-        if (guard.isAdmin()) return true;
         Subsystem s = subMap.get(subsystemId);
-        return s != null && curUid != null && curUid.equals(s.getUid());
+        if (s == null || curUid == null || curUid.isBlank()) return false;
+        if ("PUBLIC".equals(s.getVisibility())) return guard.isAdmin();
+        return curUid.equals(s.getUid());
     }
 
     private boolean isUserNode(MenuNode n) {
@@ -462,8 +477,8 @@ public class SubsystemService {
 
     private void assertSpaceVisibleForMount(Subsystem s, boolean requireActive) {
         String uid = CurrentUser.uidOrNull();
-        boolean visible = s != null && (guard.isAdmin()
-                || (uid != null && (Objects.equals(s.getUid(), uid) || "PUBLIC".equals(s.getVisibility()))));
+        boolean visible = s != null && uid != null
+                && ("PUBLIC".equals(s.getVisibility()) || Objects.equals(s.getUid(), uid));
         if (!visible) throw new BizException(403, "目标空间对你不可见，不能挂载菜单");
         if (requireActive && !"ACTIVE".equals(s.getStatus())) {
             throw new BizException(400, "目标空间未处于启用状态，不能挂载个人菜单");
