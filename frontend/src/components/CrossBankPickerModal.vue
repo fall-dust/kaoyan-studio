@@ -3,7 +3,8 @@ import { computed, ref, watch } from 'vue'
 import { NModal, NSelect, NInput, NButton, NSpace, NTag, NCheckbox, NSpin, NRadioGroup, NRadio, useMessage } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
 import { bankApi, questionApi } from '@/api'
-import type { Bank, QuestionItem } from '@/types'
+import type { Bank, BankGroup, QuestionItem } from '@/types'
+import { groupBankOptions, bankOptionFilter } from '@/utils/bankOptions'
 import MarkdownView from './MarkdownView.vue'
 
 const props = defineProps<{
@@ -17,6 +18,7 @@ const emit = defineEmits<{ (e: 'update:show', v: boolean): void; (e: 'pick', que
 const message = useMessage()
 const loading = ref(false)
 const banks = ref<Bank[]>([])
+const bankGroups = ref<BankGroup[]>([])
 const selectedBankIds = ref<number[]>([])
 const keyword = ref('')
 const qType = ref<string | null>(null)
@@ -38,6 +40,7 @@ watch(() => props.show, async (v) => {
 async function loadBanks() {
   const res = await bankApi.list()
   banks.value = res.banks || []
+  bankGroups.value = res.groups || []
 }
 
 async function search() {
@@ -65,7 +68,7 @@ async function search() {
   }
 }
 
-const bankOptions = computed(() => banks.value.map(b => ({ label: b.name, value: b.id })))
+const bankOptions = computed(() => groupBankOptions(banks.value, bankGroups.value))
 const sourceBankSingle = computed<number | null>({
   get: () => selectedBankIds.value[0] ?? null,
   set: (v) => {
@@ -99,8 +102,8 @@ function confirmPick() {
 <template>
   <NModal :show="show" preset="card" :title="title || '跨题库任选题目'" style="width: min(1080px, 95vw)" :bordered="false" @update:show="(v: boolean) => emit('update:show', v)">
     <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:12px">
-      <NSelect v-if="!singleSourceBank" v-model:value="selectedBankIds" multiple clearable filterable :options="bankOptions" placeholder="限定来源题库（可多选跨库，不选则搜索全题库）" style="flex:2; min-width:280px" @update:value="search" />
-      <NSelect v-else v-model:value="sourceBankSingle" filterable clearable :options="bankOptions" placeholder="第一步：选择来源题库（单选）" style="flex:2; min-width:280px" />
+      <NSelect v-if="!singleSourceBank" v-model:value="selectedBankIds" multiple clearable filterable :filter="bankOptionFilter" :max-tag-count="'responsive'" :options="bankOptions" placeholder="输入题库名或分组名搜索来源题库（可多选跨库，不选则搜索全题库）" style="flex:2; min-width:280px" @update:value="search" />
+      <NSelect v-else v-model:value="sourceBankSingle" filterable :filter="bankOptionFilter" clearable :options="bankOptions" placeholder="第一步：输入题库名或分组名搜索并选择来源题库（单选）" style="flex:2; min-width:280px" />
       <NInput v-model:value="keyword" placeholder="搜题干 / qid / 章节" clearable style="flex:1; min-width:180px" @keyup.enter="search" @clear="search" />
       <NSelect v-model:value="qType" clearable placeholder="题型" style="width:130px" :options="[{label:'选择题',value:'choice'},{label:'填空题',value:'fill'},{label:'主观题',value:'essay'}]" @update:value="search" />
       <NButton type="primary" secondary @click="search">搜索</NButton>

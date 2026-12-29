@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { NModal, NForm, NFormItem, NSelect, NAlert, NSpace, NButton, useMessage } from 'naive-ui'
 import { bankApi } from '@/api'
 import { useDanger } from '@/composables/useDanger'
-import { groupBankOptions } from '@/utils/bankOptions'
+import { groupBankOptions, bankOptionFilter } from '@/utils/bankOptions'
 import { useAuthStore } from '@/stores/auth'
 
 /**
@@ -145,8 +145,9 @@ function submit() {
           :options="targetOptions"
           :loading="loadingBanks"
           filterable
+          :filter="bankOptionFilter"
           clearable
-          placeholder="选择目标题库（可输入名称搜索，不限于错题库）…"
+          placeholder="输入题库名或分组名搜索（不限于错题库）…"
         />
       </NFormItem>
       <NAlert v-if="!loadingBanks && !targetOptions.length" type="warning" :bordered="false" title="暂无可移入的目标题库">

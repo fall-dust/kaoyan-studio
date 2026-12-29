@@ -10,6 +10,7 @@ import UserAvatar from '@/components/UserAvatar.vue'
 import SubjectTag from '@/components/SubjectTag.vue'
 import { bankApi, sharePackApi } from '@/api'
 import { SUBJECT_CODE_OPTIONS, refreshDictCatalog } from '@/utils/subjectScope'
+import { groupBankOptions, bankOptionFilter } from '@/utils/bankOptions'
 import { qTypeLabel, normalizeOptions, optionLetter } from '@/utils/questionOptions'
 import { renderMarkdown } from '@/utils/markdown'
 
@@ -354,12 +355,14 @@ watch([importCheckedIds, importMode, importBankId, importDedupe, importSyncTags]
 
 const importSubmitting = ref(false)
 const banksCache = ref<any[]>([])
+const importBankGroups = ref<any[]>([])
 let importBanksLoaded = false
 
 const localBankOptions = computed(() =>
-  banksCache.value
-    .filter(b => (b as any).scopeType === 'USER' && (b as any).kind !== 'WRONG')
-    .map(b => ({ label: b.name, value: b.id }))
+  groupBankOptions(
+    banksCache.value.filter(b => (b as any).scopeType === 'USER' && (b as any).kind !== 'WRONG'),
+    importBankGroups.value,
+  )
 )
 
 async function openImport(packUid: string, initialIds?: number[], modeOverride?: 'NEW_BANK' | 'EXISTING_BANK') {
@@ -377,6 +380,7 @@ async function openImport(packUid: string, initialIds?: number[], modeOverride?:
     try {
       const b = await bankApi.list()
       banksCache.value = b.banks || []
+      importBankGroups.value = (b as any).groups || []
       importBanksLoaded = true
     } catch { /* 后续重试 */ }
   }
@@ -458,6 +462,7 @@ const ALL_SOURCE_FIELDS = ['bookName', 'chapterName', 'section', 'part', 'subNo'
 const packLabels = ref<{ name: string; color: string }[]>([])
 
 const pickBanks = ref<any[]>([])
+const pickBankGroups = ref<any[]>([])
 const pickBankId = ref<number | null>(null)
 const pickSubject = ref<string | null>(null)
 const pickKw = ref('')
@@ -466,10 +471,11 @@ const candidatesLoading = ref(false)
 let pickSeq = 0
 
 const pickBankOptions = computed(() =>
-  pickBanks.value.filter(b => (b as any).kind !== 'WRONG').map(b => ({
-    label: `${b.name}${(b as any).scopeType === 'SYSTEM' ? '（公共）' : ''}`,
-    value: b.id,
-  }))
+  groupBankOptions(
+    pickBanks.value.filter(b => (b as any).kind !== 'WRONG'),
+    pickBankGroups.value,
+    { labelOf: (b: any) => `${b.name}${b.scopeType === 'SYSTEM' ? '（公共）' : ''}` },
+  )
 )
 const selectedList = computed(() => Array.from(selectedMap.value.values()))
 
@@ -480,6 +486,7 @@ async function initPublishData() {
   try {
     const b = await bankApi.list()
     pickBanks.value = b.banks || []
+    pickBankGroups.value = (b as any).groups || []
   } catch {}
   await loadCandidates()
 }
@@ -714,7 +721,7 @@ onMounted(() => {
         <NCard title="2. 挑选题目（可跨题库/筛选累积）">
           <NSpace vertical :size="10" style="width:100%">
             <NSpace wrap align="center" :size="8">
-              <NSelect v-model:value="pickBankId" size="small" clearable filterable placeholder="默认：我的本地题目" :options="pickBankOptions" style="width: 220px" @update:value="loadCandidates" />
+              <NSelect v-model:value="pickBankId" size="small" clearable filterable :filter="bankOptionFilter" placeholder="输入题库名或分组名搜索（默认：我的本地题目）" :options="pickBankOptions" style="width: 220px" @update:value="loadCandidates" />
               <NSelect v-model:value="pickSubject" size="small" clearable placeholder="全部科目" :options="SUBJECT_CODE_OPTIONS" style="width: 150px" @update:value="loadCandidates" />
               <NInput v-model:value="pickKw" size="small" clearable placeholder="搜索题干 / 题号" style="width: 190px" @keyup.enter="loadCandidates" />
               <NButton size="small" secondary :loading="candidatesLoading" @click="loadCandidates">查询</NButton>
@@ -919,7 +926,7 @@ onMounted(() => {
             </NRadioGroup>
           </div>
           <NInput v-if="importMode === 'NEW_BANK'" v-model:value="importBankName" size="small" maxlength="120" placeholder="新本地题库名称" />
-          <NSelect v-else v-model:value="importBankId" size="small" filterable :options="localBankOptions" placeholder="选择我自己的本地题库（不含错题总库）" />
+          <NSelect v-else v-model:value="importBankId" size="small" filterable :filter="bankOptionFilter" :options="localBankOptions" placeholder="输入题库名或分组名搜索我自己的本地题库（不含错题总库）" />
           <div>
             <div class="field-label" style="margin-bottom:4px">统一指定科目（可选，默认按科目名自动匹配/新建）</div>
             <NSelect v-model:value="importOverrideSubject" size="small" clearable :options="SUBJECT_CODE_OPTIONS" placeholder="自动按名称匹配我的科目，没有则新建" />

@@ -6,7 +6,7 @@ import {
 import AppEmpty from '@/components/AppEmpty.vue'
 import { bankApi, viewApi } from '@/api'
 import DragSortList from '@/components/DragSortList.vue'
-import { groupBankOptions } from '@/utils/bankOptions'
+import { groupBankOptions, bankOptionFilter } from '@/utils/bankOptions'
 import CrossBankPickerModal from '@/components/CrossBankPickerModal.vue'
 import { qTypeLabel } from '@/utils/questionOptions'
 
@@ -198,7 +198,16 @@ function onClose(v: boolean) {
       <div class="vid-import-bar">
         <div style="flex:1; min-width:260px">
           <div class="muted-sm" style="margin-bottom:4px">从普通题库导入（可多选，名称含「试卷」的题库同样只是普通题库）</div>
-          <NSelect v-model:value="importBankIds" multiple filterable :options="bankOptions" placeholder="选择一个或多个题库" size="small" />
+          <NSelect
+            v-model:value="importBankIds"
+            multiple
+            filterable
+            :filter="bankOptionFilter"
+            :max-tag-count="'responsive'"
+            :options="bankOptions"
+            placeholder="输入题库名或分组名搜索（空格可多关键词），可多选"
+            size="small"
+          />
         </div>
         <div style="display:flex; gap:6px; flex-wrap:wrap">
           <NButton size="small" type="primary" :loading="importing" :disabled="!importBankIds.length" @click="onImportBanks">导入所选库快照</NButton>

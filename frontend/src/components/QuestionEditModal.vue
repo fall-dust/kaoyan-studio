@@ -2,7 +2,8 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { NModal, NForm, NFormItem, NInput, NInputNumber, NSelect, NSwitch, NTabs, NTabPane, NButton, NSpace, NTag, NCard, NGrid, NGridItem, NCheckboxGroup, NCheckbox, useMessage } from 'naive-ui'
 import { questionApi, bankApi, opsApi } from '@/api'
-import type { Bank, QuestionItem, TagCategory, TagItem } from '@/types'
+import type { Bank, BankGroup, QuestionItem, TagCategory, TagItem } from '@/types'
+import { groupBankOptions, bankOptionFilter } from '@/utils/bankOptions'
 import MdEditor from './MdEditor.vue'
 import MarkdownView from './MarkdownView.vue'
 import { optionLetter } from '@/utils/questionOptions'
@@ -17,6 +18,7 @@ const message = useMessage()
 const saving = ref(false)
 const loadingTags = ref(false)
 const banks = ref<Bank[]>([])
+const bankGroups = ref<BankGroup[]>([])
 const categories = ref<TagCategory[]>([])
 const allTags = ref<TagItem[]>([])
 
@@ -60,6 +62,7 @@ async function loadBanksAndTags() {
   try {
     const [bRes, tRes] = await Promise.all([bankApi.list(), questionApi.tagList()])
     banks.value = bRes.banks || []
+    bankGroups.value = bRes.groups || []
     categories.value = tRes.categories || []
     allTags.value = tRes.tags || []
   } finally { loadingTags.value = false }
@@ -144,7 +147,7 @@ function buildOptionPayload(): any[] {
   })
   return out
 }
-const bankOptions = computed(() => banks.value.map(b => ({ label: b.name, value: b.id })))
+const bankOptions = computed(() => groupBankOptions(banks.value, bankGroups.value))
 const groupedTagOptions = computed(() => {
   const map: Record<string, { label: string; options: any[] }> = {}
   for (const cat of categories.value) map[cat.id] = { label: cat.name, options: [] }
@@ -297,7 +300,15 @@ async function save() {
               <NSelect v-model:value="form.tagIds" multiple filterable clearable :options="groupedTagOptions" placeholder="选择我的标签（在「标签管理」中新建自己的标签）" />
             </NFormItem>
             <NFormItem label="加入哪些题库（跨题库自由选择）">
-              <NSelect v-model:value="form.bankIds" multiple filterable :options="bankOptions" placeholder="选择一个或多个子题库" />
+              <NSelect
+                v-model:value="form.bankIds"
+                multiple
+                filterable
+                :filter="bankOptionFilter"
+                :max-tag-count="'responsive'"
+                :options="bankOptions"
+                placeholder="输入题库名或分组名搜索（空格可多关键词），可多选"
+              />
             </NFormItem>
             <NFormItem label="原卷出处备注（仅作次级小字备注，不作为分类）">
               <NInput v-model:value="form.sourceNote" placeholder="可选，例如：2009 年统考第 1 题" />
