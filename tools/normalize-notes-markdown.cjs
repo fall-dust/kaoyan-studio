@@ -257,8 +257,6 @@ try {
     'SET NAMES utf8mb4;',
     `CREATE TABLE IF NOT EXISTS studio_question_user_meta_bak_${backupSuffix} LIKE studio_question_user_meta;`,
     `INSERT IGNORE INTO studio_question_user_meta_bak_${backupSuffix} SELECT * FROM studio_question_user_meta;`,
-    `CREATE TABLE IF NOT EXISTS studio_kb_doc_bak_${backupSuffix} LIKE studio_kb_doc;`,
-    `INSERT IGNORE INTO studio_kb_doc_bak_${backupSuffix} SELECT * FROM studio_kb_doc;`,
     'START TRANSACTION;',
   ];
 
@@ -270,22 +268,6 @@ try {
     noteUpdateCount++;
   }
 
-  // 4. 清洗知识库文档中的 HTML 混杂格式为标准 Markdown
-  const kbRows = queryRows(`SELECT JSON_OBJECT('id', id, 'title', title, 'md', content_md) FROM studio_kb_doc`);
-  let kbUpdateCount = 0;
-  const kbChangedSamples = [];
-  for (const d of kbRows) {
-    const orig = String(d.md || '');
-    if (!/<\/?(p|div|span|img|h[1-6]|br|strong|b|ul|li)\b[^>]*>/i.test(orig) && !orig.includes('note-img://')) continue;
-    // 知识库文档原本多是纯 Markdown，保护其中的 Markdown 图片与标题，仅转换 HTML 片段
-    const cleaned = toPureMarkdown(orig);
-    if (cleaned && cleaned !== orig) {
-      const hex = Buffer.from(cleaned, 'utf8').toString('hex');
-      sqlLines.push(`UPDATE studio_kb_doc SET content_md = CONVERT(0x${hex} USING utf8mb4), updated_at = NOW(3) WHERE id = ${d.id};`);
-      kbUpdateCount++;
-      if (kbChangedSamples.length < 2) kbChangedSamples.push({ title: d.title, before: orig.slice(0, 200), after: cleaned.slice(0, 260) });
-    }
-  }
   sqlLines.push('COMMIT;');
 
   // 统计图片引用健康度
@@ -302,11 +284,9 @@ try {
     extractedNewImgFiles: extractedNew,
     mappedNotes: noteUpdateCount,
     unmatchedNon2099: unmatched,
-    kbToClean: kbUpdateCount,
     referencedImagesCount: allRefs.size,
     badImageRefs: badRefs,
     samples,
-    kbChangedSamples,
   }, null, 2));
 
   if (!DRY_RUN) {

@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
 /**
  * 报告与上传文件访问保护：
  * - /reports/**：必须登录且报告归属本人（或具备 report:any 权限）。
- * - /uploads/**：被公共题目、AI 生效解析或知识库正文公开引用的图片保持可达（兼容题图闸门匿名 200 检查）；
+ * - /uploads/**：被公共题目或 AI 生效解析公开引用的图片保持可达（兼容题图闸门匿名 200 检查）；
  *   未在公开内容中引用、但登记在 studio_sys_file 的用户上传文件（如作答图片），仅本人或内容管理员可下载。
  */
 @Component
@@ -167,9 +167,8 @@ public class AssetAccessFilter extends OncePerRequestFilter {
         // 缓存未命中的新上传图片做一次精确库内复核（不缓存否定结果，保证刚嵌入题干的图片立即可见）
         try {
             Integer cnt = jdbc.queryForObject(
-                    "SELECT (SELECT COUNT(*) FROM studio_question WHERE scope_type='SYSTEM' AND (stem_md LIKE ? OR analysis_md LIKE ? OR answer_md LIKE ? OR CAST(figures_json AS CHAR) LIKE ?)) + " +
-                            "(SELECT COUNT(*) FROM studio_kb_doc WHERE content_md LIKE ?)",
-                    Integer.class, likeArg(urlKey), likeArg(urlKey), likeArg(urlKey), likeArg(urlKey), likeArg(urlKey));
+                    "SELECT COUNT(*) FROM studio_question WHERE scope_type='SYSTEM' AND (stem_md LIKE ? OR analysis_md LIKE ? OR answer_md LIKE ? OR CAST(figures_json AS CHAR) LIKE ?)",
+                    Integer.class, likeArg(urlKey), likeArg(urlKey), likeArg(urlKey), likeArg(urlKey));
             return cnt != null && cnt > 0;
         } catch (Exception e) {
             return false;
@@ -189,8 +188,7 @@ public class AssetAccessFilter extends OncePerRequestFilter {
             if (System.currentTimeMillis() - publicUploadBuiltAt <= 120_000L) return publicUploadSet;
             Set<String> found = new HashSet<>();
             List<String> sqls = List.of(
-                    "SELECT CONCAT_WS('\n', COALESCE(stem_md,''), COALESCE(analysis_md,''), COALESCE(answer_md,''), COALESCE(CAST(figures_json AS CHAR),'')) FROM studio_question WHERE scope_type='SYSTEM'",
-                    "SELECT COALESCE(content_md,'') FROM studio_kb_doc"
+                    "SELECT CONCAT_WS('\n', COALESCE(stem_md,''), COALESCE(analysis_md,''), COALESCE(answer_md,''), COALESCE(CAST(figures_json AS CHAR),'')) FROM studio_question WHERE scope_type='SYSTEM'"
             );
             boolean allOk = true;
             for (String sql : sqls) {

@@ -119,7 +119,7 @@ function onSpaceChange(sid: number | null) {
     if (targetPath.startsWith('/view/')) targetPath = '/'
   } else if (scope) {
     next.scope = scope
-    const nonSpacePaths = ['/knowledge', '/favorites', '/notes', '/theme', '/system', '/bank-admin', '/shared', '/subject-type-admin', '/report-center', '/logs', '/menus']
+    const nonSpacePaths = ['/favorites', '/notes', '/theme', '/system', '/bank-admin', '/shared', '/subject-type-admin', '/report-center', '/logs', '/menus']
     if (nonSpacePaths.includes(targetPath) || targetPath.startsWith('/view/')) {
       const firstUrl = firstLeafUrlFromTree(spaceDrawerTree.value)
       if (firstUrl) {
@@ -203,7 +203,6 @@ function resolveMenuRoute(viewKey?: string | null, subsystemId?: number | null) 
     favorites: '/favorites',
     notes: '/notes',
     menus: '/menus',
-    knowledge: '/knowledge',
     logs: '/logs',
     reports: '/report-center',
     system: '/system',
@@ -554,7 +553,6 @@ function badgeOfSpace(s: any): string {
   const sn = String(s.shortName || '').trim()
   if (sn) return sn.slice(0, 3)
   const c = String(s.code || '')
-  if (c === 'kb') return '知'
   if (c === 'math') return '数'
   if (c === 'eng') return '英'
   if (/^\d{3}$/.test(c)) return c
@@ -599,7 +597,6 @@ const settingsMenuOptions = computed(() => [
   { label: '主题中心（切换书斋主题）', key: 'go:/theme', icon: renderNavIcon('Palette') },
   { label: 'AI 工坊', key: 'go:/ai/studio', icon: renderNavIcon('KeyRound') },
   { label: 'AI 工作台', key: 'go:/ai/chat', icon: renderNavIcon('Sparkles') },
-  { label: '知识库', key: 'go:/knowledge', icon: renderNavIcon('Library') },
   { type: 'divider', key: 'd1' },
   { label: '空间显示与隐藏…', key: 'space-vis', icon: renderNavIcon('Layers') },
   { label: '浏览全部功能与未挂载视图', key: 'all-func', icon: renderNavIcon('Layers') },

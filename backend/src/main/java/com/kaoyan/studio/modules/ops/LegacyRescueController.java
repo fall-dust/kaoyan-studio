@@ -23,8 +23,8 @@ import java.util.stream.Stream;
  * 旧资产补迁工具（只读旧表与旧目录文件，只写新库 studio_* 表与新运行时目录，幂等可重复执行）：
  * 1. 找回 state_entry 中 328 条题内个人笔记与 note-img:// 图片，归并到当前登录账号名下。
  * 2. 找回收藏夹 408-favorites。
- * 3. 导入磁盘考研档案笔记 Markdown、核心 USER.md、择校资料与复盘日志到知识库（含图片复制）。
- * 4. 将历史已归档 PDF 批改报告复制到新报告目录并登记到 studio_report_file。
+ * 3. 将历史已归档 PDF 批改报告复制到新报告目录并登记到 studio_report_file。
+ * （旧知识库导入已随知识库遗产退役移除，不再写入 studio_kb_doc）
  */
 @RestController
 public class LegacyRescueController {
@@ -131,15 +131,18 @@ public class LegacyRescueController {
             if (prev == null) qidNotes.put(targetQid, text);
             else if (!prev.contains(text.trim()) && !text.contains(prev)) qidNotes.put(targetQid, prev + "\n\n---\n\n" + text);
         }
-        // 原题已不在现题库的笔记（如 2099 等非标准题号）：归档为知识库补遗笔记，确保一字不丢
+        // 原题已不在现题库的笔记：知识库已退役，改存私有备份文件，不再写入任何知识库表
         if (!unmatchedNotes.isEmpty()) {
-            StringBuilder sb = new StringBuilder("# 原题库未匹配题号的历史个人笔记归档\n\n以下笔记在原 `state_entry` 中存在，但对应题号当前不在题目库中（如 2099 自编号），已完整保留原文：\n\n");
+            StringBuilder sb = new StringBuilder("# 原题库未匹配题号的历史个人笔记归档\n\n");
             for (Map<String, Object> un : unmatchedNotes) {
                 sb.append("## 原题号 ").append(un.get("qid")).append("（键 ").append(un.get("key")).append("）\n\n").append(un.get("text")).append("\n\n---\n\n");
             }
-            jdbc.update("DELETE FROM studio_kb_doc WHERE uid=? AND title='未匹配题号历史笔记归档（自动补迁）'", uid);
-            jdbc.update("INSERT INTO studio_kb_doc(space_key, uid, title, category, content_md, pinned) VALUES('default',?,?,?,?,1)",
-                    uid, "未匹配题号历史笔记归档（自动补迁）", "笔记索引与目录", sb.toString());
+            try {
+                File bakDir = new File("backups");
+                bakDir.mkdirs();
+                Files.writeString(new File(bakDir, "unmatched-notes-" + System.currentTimeMillis() + ".md").toPath(),
+                        sb.toString(), StandardCharsets.UTF_8);
+            } catch (Exception ignored) {}
         }
         int noteInserted = 0;
         for (Map.Entry<String, String> en : qidNotes.entrySet()) {
@@ -191,70 +194,10 @@ public class LegacyRescueController {
         }
         result.put("favoritesStarred", starredCnt);
 
-        // 4. 磁盘 Markdown 笔记与档案导入知识库
-        File assetsOut = new File(uploadDir, "note-assets");
-        assetsOut.mkdirs();
-        String ws = "E:/0/考研/智能体工作空间";
-        List<File> mdFiles = new ArrayList<>();
-        collectMd(new File(ws + "/考研档案/笔记"), mdFiles);
-        collectMd(new File(ws + "/考研档案/择校数据"), mdFiles);
-        collectMd(new File(ws + "/记忆库/日志"), mdFiles);
-        File userMd = new File(ws + "/考研档案/核心档案/USER.md");
-        if (userMd.exists()) mdFiles.add(userMd);
-
-        int kbSaved = 0, assetsCopied = 0;
-        Set<String> copiedNames = new HashSet<>();
-        for (File f : mdFiles) {
-            if (!f.isFile()) continue;
-            String md = Files.readString(f.toPath(), StandardCharsets.UTF_8);
-            // 复制 md 所在目录向上可定位到的相对图片资源到 note-assets
-            Matcher im = Pattern.compile("(!\\[[^\\]]*\\]\\(|<img[^>]+src=[\"'])([^\"')\\s]+)([\"'][^>]*>|\\))").matcher(md);
-            StringBuffer sb = new StringBuffer();
-            while (im.find()) {
-                String ref = im.group(2);
-                if (ref.startsWith("http") || ref.startsWith("/uploads/") || ref.startsWith("data:")) continue;
-                File src = resolveRelativeFile(f.getParentFile(), ref);
-                if (src != null && src.exists() && src.isFile()) {
-                    String ext = "";
-                    int dot = src.getName().lastIndexOf('.');
-                    if (dot > 0) ext = src.getName().substring(dot);
-                    String base = src.getName().replace(ext, "").replaceAll("[^A-Za-z0-9_\\-\\u4e00-\\u9fa5]", "_");
-                    String outName = base + "_" + Integer.toHexString(src.getAbsolutePath().hashCode() & 0xffff) + ext;
-                    File target = new File(assetsOut, outName);
-                    if (!target.exists()) { Files.copy(src.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING); assetsCopied++; }
-                    String absUrl = "/uploads/note-assets/" + outName;
-                    String fullMatch = im.group(1) + absUrl + im.group(3);
-                    im.appendReplacement(sb, Matcher.quoteReplacement(fullMatch));
-                }
-            }
-            im.appendTail(sb);
-            md = sb.toString();
-
-            String cat, spaceKey, title = f.getName().replace(".md", "");
-            String pathStr = f.getAbsolutePath().replace('\\', '/');
-            if (pathStr.contains("/考研408/")) { cat = "408 专题笔记"; spaceKey = "408"; }
-            else if (pathStr.contains("/考研数学/")) { cat = "数学专题笔记"; spaceKey = "math"; }
-            else if (pathStr.contains("/考研英语/")) { cat = "英语作文与评分"; spaceKey = "eng"; }
-            else if (pathStr.contains("/择校数据/")) { cat = "择校资料"; spaceKey = "kb"; }
-            else if (pathStr.contains("/记忆库/日志/")) { cat = "批改与复盘日志"; spaceKey = "kb"; }
-            else if (f.getName().equals("USER.md")) { cat = "核心档案"; spaceKey = "kb"; title = "USER.md · 我的考研学习档案"; }
-            else { cat = "笔记索引与目录"; spaceKey = "kb"; }
-            boolean pinned = f.getName().equals("USER.md") || title.contains("408易错点速记") || title.contains("考研英语主观题评分标准");
-
-            List<Long> exist = jdbc.queryForList("SELECT id FROM studio_kb_doc WHERE title=? AND (uid=? OR uid IS NULL)", Long.class, title, uid);
-            if (exist.isEmpty()) {
-                jdbc.update("INSERT INTO studio_kb_doc(space_key, uid, title, category, content_md, pinned) VALUES(?,?,?,?,?,?)",
-                        spaceKey, uid, title, cat, md, pinned ? 1 : 0);
-            } else {
-                jdbc.update("UPDATE studio_kb_doc SET category=?, space_key=?, content_md=?, pinned=? WHERE id=? AND (uid=? OR uid IS NULL)",
-                        cat, spaceKey, md, pinned ? 1 : 0, exist.get(0), uid);
-            }
-            kbSaved++;
-        }
-        result.put("kbDocsSaved", kbSaved);
-        result.put("noteAssetsCopied", assetsCopied);
+        // 4. 知识库已退役，不再导入磁盘 Markdown 到知识库（原始磁盘档案保持不动）
 
         // 5. 历史 PDF 批改报告复制与登记
+        String ws = "E:/0/考研/智能体工作空间";
         File pdfRoot = new File(ws + "/考研档案/报告");
         File newRepRoot = new File(reportDir);
         newRepRoot.mkdirs();
@@ -294,29 +237,6 @@ public class LegacyRescueController {
             return objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(v);
         } catch (Exception e) {
             return raw;
-        }
-    }
-
-    private File resolveRelativeFile(File dir, String ref) {
-        String clean = ref.replace("\\", "/").split("[?#]")[0];
-        File cur = dir;
-        for (int i = 0; i < 6 && cur != null; i++) {
-            File c = new File(cur, clean);
-            if (c.exists()) return c;
-            cur = cur.getParentFile();
-        }
-        return null;
-    }
-
-    private void collectMd(File dir, List<File> out) {
-        if (!dir.exists() || !dir.isDirectory()) return;
-        File[] fs = dir.listFiles();
-        if (fs == null) return;
-        for (File f : fs) {
-            if (f.isDirectory()) {
-                if ("assets".equals(f.getName()) || "legacy".equals(f.getName()) || "档案".equals(f.getName())) continue;
-                collectMd(f, out);
-            } else if (f.getName().toLowerCase().endsWith(".md")) out.add(f);
         }
     }
 

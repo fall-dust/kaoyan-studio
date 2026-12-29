@@ -64,7 +64,7 @@ public class OpsController implements ApplicationRunner {
             Object[][] menus = {
                     {subGlobal, "工作台首页", "LayoutDashboard", "dashboard"}, {subGlobal, "题库管理", "Database", "bank-admin"},
                     {subGlobal, "AI 工作台", "Sparkles", "ai-chat"}, {subGlobal, "AI 工坊", "KeyRound", "ai-studio"},
-                    {subGlobal, "知识库", "NotebookPen", "kb"}, {subGlobal, "统计看板", "ChartColumn", "stats"},
+                    {subGlobal, "统计看板", "ChartColumn", "stats"},
                     {sub408, "整卷研习", "FileText", "papers-408"}, {sub408, "错题复现", "RotateCcw", "drill-408"},
                     {sub408, "视图管理", "LayoutGrid", "views-408"},
                     {subMath, "整卷研习", "FileText", "papers-math"}, {subMath, "错题复现", "RotateCcw", "drill-math"},
@@ -76,49 +76,6 @@ public class OpsController implements ApplicationRunner {
                         m[0], m[1], m[2], m[3], mi++);
             }
         }
-    }
-
-    // ==================== 知识库 CRUD ====================
-
-    @PreAuthorize("hasAuthority('study:self') or hasAuthority('content:read')")
-    @GetMapping("/api/kb")
-    public ApiResult<List<Map<String, Object>>> kbList(@RequestParam(required = false) String keyword) {
-        String uid = CurrentUser.uid();
-        String like = keyword != null && !keyword.isBlank() ? "%" + keyword + "%" : null;
-        if (like != null) {
-            return ApiResult.ok(jdbc.queryForList("SELECT * FROM studio_kb_doc WHERE (uid=? OR uid IS NULL) AND (title LIKE ? OR content_md LIKE ?) ORDER BY pinned DESC, updated_at DESC", uid, like, like));
-        }
-        return ApiResult.ok(jdbc.queryForList("SELECT * FROM studio_kb_doc WHERE uid=? OR uid IS NULL ORDER BY pinned DESC, updated_at DESC", uid));
-    }
-
-    @PreAuthorize("hasAuthority('study:self')")
-    @PostMapping("/api/kb")
-    public ApiResult<Map<String, Object>> saveKb(@RequestBody Map<String, Object> body) {
-        String title = String.valueOf(body.getOrDefault("title", "未命名笔记"));
-        String content = String.valueOf(body.getOrDefault("contentMd", body.getOrDefault("content_md", "")));
-        String category = String.valueOf(body.getOrDefault("category", "默认分类"));
-        boolean pinned = toBool(body.get("pinned"));
-        String spaceKey = String.valueOf(body.getOrDefault("space_key", body.getOrDefault("spaceKey", "default")));
-        if (body.get("id") != null) {
-            boolean canEditGlobal = SecurityContextHolder.getContext().getAuthentication() != null
-                    && SecurityContextHolder.getContext().getAuthentication().getAuthorities().stream()
-                        .anyMatch(a -> "content:write".equals(a.getAuthority()));
-            int updated = jdbc.update("UPDATE studio_kb_doc SET title=?, category=?, content_md=?, pinned=?, space_key=?, updated_at=NOW(3) WHERE id=? AND (uid=? OR (uid IS NULL AND ?))",
-                    title, category, content, pinned ? 1 : 0, spaceKey, body.get("id"), CurrentUser.uid(), canEditGlobal ? 1 : 0);
-            if (updated == 0) throw new BizException(403, "无权修改其他用户的知识库笔记");
-            return ApiResult.ok(jdbc.queryForMap("SELECT * FROM studio_kb_doc WHERE id=?", body.get("id")));
-        } else {
-            jdbc.update("INSERT INTO studio_kb_doc(space_key, uid, title, category, content_md, pinned) VALUES(?,?,?,?,?,?)",
-                    spaceKey, CurrentUser.uid(), title, category, content, pinned ? 1 : 0);
-            Long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-            return ApiResult.ok(jdbc.queryForMap("SELECT * FROM studio_kb_doc WHERE id=?", id));
-        }
-    }
-
-    @PreAuthorize("hasAuthority('study:self')")
-    @DeleteMapping("/api/kb/{id}")
-    public ApiResult<Map<String, Object>> deleteKb(@PathVariable Long id) {
-        return ApiResult.ok(undoService.executeDirect("OPS_DELETE", Map.of("kind", "kb", "id", id)));
     }
 
     // ==================== 每日一句（分类 / 句子 / 每日安排 全部 CRUD） ====================
@@ -367,7 +324,6 @@ public class OpsController implements ApplicationRunner {
         out.put("bankTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_bank WHERE scope_type='SYSTEM' OR (scope_type='USER' AND uid=?)", Integer.class, uid));
         out.put("bankGroupTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_bank_group WHERE scope_type='SYSTEM' OR (scope_type='USER' AND uid=?)", Integer.class, uid));
         out.put("viewTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_view_def WHERE enabled=1 AND (scope_type='SYSTEM' OR (scope_type='USER' AND uid=?))", Integer.class, uid));
-        out.put("kbTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_kb_doc WHERE uid=? OR uid IS NULL", Integer.class, uid));
         out.put("gradedTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_answer_record WHERE uid=?", Integer.class, uid));
         out.put("poolTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_wrong_pool_item WHERE uid=? AND status='IN'", Integer.class, uid));
         out.put("studySeconds", jdbc.queryForObject("SELECT COALESCE(SUM(seconds),0) FROM studio_study_time_log WHERE uid=?", Integer.class, uid));

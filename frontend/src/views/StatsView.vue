@@ -55,7 +55,6 @@ const kpis = computed(() => {
     { label: '错题库在池题数', val: k.inPool ?? 0, sub: '点击「错题闭环」查看掌握情况' },
     { label: '累计学习时长', val: `${k.studyHours ?? 0}h`, sub: `${k.timedQ ?? 0} 道题有停留计时记录` },
     { label: '题内个人笔记', val: k.myNotes ?? 0, sub: '已找回历史逐题笔记，可在做题详情查看' },
-    { label: '知识库文档', val: k.kbNotes ?? 0, sub: '含专题笔记、模板、核心档案与日志' },
     { label: '加星收藏题', val: k.starred ?? 0, sub: '在学习中心「收藏」标签集中查看' },
     { label: '题库均分得分率', val: (d.value?.bookRates || []).length ? avgBookRate() + '%' : '—', sub: '各科目模块得分率均值' },
   ]

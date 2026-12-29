@@ -10,9 +10,9 @@ import { envFromSubsystem } from '@/utils/spaceEnv'
 const FN_PREFIX = 'fn:'
 const FN_ICON_MAP: Record<string, string> = {
   'bank-admin': 'Database', 'subject-type-admin': 'Tag', drill: 'RotateCcw', stats: 'ChartColumn',
-  my: 'Home', kpmap: 'Compass', knowledge: 'BookOpen', 'judge-log': 'ListChecks', views: 'Layers',
+  my: 'Home', kpmap: 'Compass', 'judge-log': 'ListChecks', views: 'Layers',
 }
-const FN_DEFAULT_KEYS = ['drill', 'judge-log', 'kpmap', 'my', 'stats', 'bank-admin', 'knowledge', 'views']
+const FN_DEFAULT_KEYS = ['drill', 'judge-log', 'kpmap', 'my', 'stats', 'bank-admin', 'views']
 
 const props = defineProps<{
   show: boolean

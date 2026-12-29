@@ -68,7 +68,6 @@ export const SYSTEM_PAGE_OPTIONS: { label: string; value: string }[] = [
   { label: '题库管理', value: 'bank-admin' },
   { label: '共享题库', value: 'shared' },
   { label: '我的科目', value: 'subject-type-admin' },
-  { label: '知识库', value: 'knowledge' },
   { label: '视图管理', value: 'views' },
   { label: '菜单管理', value: 'menus' },
   { label: '试卷库', value: 'papers' },

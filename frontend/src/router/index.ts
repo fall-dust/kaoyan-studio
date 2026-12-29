@@ -26,7 +26,6 @@ const routes: RouteRecordRaw[] = [
       { path: 'favorites', name: 'favorites', component: () => import('@/views/FavoritesView.vue'), meta: { title: '收藏' } },
       { path: 'notes', name: 'notes', component: () => import('@/views/NotesView.vue'), meta: { title: '笔记' } },
       { path: 'profile', name: 'profile', component: () => import('@/views/ProfileView.vue'), meta: { title: '个人中心' } },
-      { path: 'knowledge', name: 'knowledge', component: () => import('@/views/KnowledgeView.vue'), meta: { title: '知识库' } },
       { path: 'ai/chat', name: 'ai-chat', component: () => import('@/views/AiChatView.vue'), meta: { title: 'AI 工作台' } },
       { path: 'ai/studio', name: 'ai-studio', component: () => import('@/views/AiStudioView.vue'), meta: { title: 'AI 工坊', permsAny: ['ai:use'] } },
       { path: 'ai/prompts', name: 'ai-prompts', component: () => import('@/views/AiPromptView.vue'), meta: { title: '提示词治理', permsAny: ['system:admin'] } },
@@ -58,9 +57,9 @@ function legacyHashToPath(hash: string): string | null {
   else if (raw === '/math') { return '/views?scope=302' }
   const map: Record<string, string> = {
     '/bank-admin': '/bank-admin', '/my': '/my', '/stats': '/stats', '/drill': '/drill',
-    '/pool': '/pool', '/kpmap': '/kpmap', '/knowledge': '/knowledge', '/math-log': '/judge-log',
+    '/pool': '/pool', '/kpmap': '/kpmap', '/math-log': '/judge-log',
   }
-  if (map[raw]) return map[raw] + (scope && raw !== '/bank-admin' && raw !== '/knowledge' ? `?scope=${scope}` : '')
+  if (map[raw]) return map[raw] + (scope && raw !== '/bank-admin' ? `?scope=${scope}` : '')
   return raw.startsWith('/') ? raw : '/' + raw
 }
 

@@ -805,8 +805,8 @@ public class UndoService {
             guard.assertQuestionsReadable(toLongList(payload.get("questionIds")));
             return;
         }
-        if ("OPS_DELETE".equals(actionType) && List.of("kb", "tag", "tag-category").contains(String.valueOf(payload.get("kind")))) {
-            // KB 与我的标签均为个人命名空间数据：任何登录用户可操作自己的，下方按 uid 严格校验归属
+        if ("OPS_DELETE".equals(actionType) && List.of("tag", "tag-category").contains(String.valueOf(payload.get("kind")))) {
+            // 我的标签为个人命名空间数据：任何登录用户可操作自己的，下方按 uid 严格校验归属
             return;
         }
         String curUid = CurrentUser.uidOrNull();
@@ -939,14 +939,6 @@ public class UndoService {
 
     private String[] describeOpsDelete(String kind, long id, Map<String, Object> impact) {
         switch (kind) {
-            case "kb" -> {
-                Map<String, Object> r = mustRow("studio_kb_doc", id);
-                String uid = CurrentUser.uidOrNull();
-                if (!Objects.equals(r.get("uid"), uid) && !hasAuth("ops:system") && !hasAuth("system:admin")) {
-                    throw new BizException(403, "无权删除其他用户的知识库笔记");
-                }
-                return new String[]{"删除知识库笔记「" + r.get("title") + "」", "笔记将被删除，可在 30 分钟内通过右上角顶栏的「撤回」图标完整恢复。"};
-            }
             case "daily-line" -> {
                 Map<String, Object> r = mustRow("studio_daily_line", id);
                 return new String[]{"删除每日一句「" + r.get("text") + "」", "句子将从句库移除，可在 30 分钟内撤回恢复。"};
@@ -977,15 +969,6 @@ public class UndoService {
 
     private void applyOpsDelete(String kind, long id, Map<String, List<Map<String, Object>>> deleted, Map<String, List<Map<String, Object>>> updatedBefore) {
         switch (kind) {
-            case "kb" -> {
-                Map<String, Object> r = mustRow("studio_kb_doc", id);
-                String uid = CurrentUser.uidOrNull();
-                if (!Objects.equals(r.get("uid"), uid) && !hasAuth("ops:system") && !hasAuth("system:admin")) {
-                    throw new BizException(403, "无权删除其他用户的知识库笔记");
-                }
-                snapshots.merge(deleted, List.of(r), "studio_kb_doc");
-                jdbc.update("DELETE FROM studio_kb_doc WHERE id=?", id);
-            }
             case "daily-line" -> {
                 snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_daily_line WHERE id=?", id), "studio_daily_line");
                 jdbc.update("DELETE FROM studio_daily_line WHERE id=?", id);

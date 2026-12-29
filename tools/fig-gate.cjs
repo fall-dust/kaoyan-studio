@@ -1,6 +1,6 @@
 /**
  * 新系统题图闸门（fig-gate）
- * 规则：扫描 studio_question（stem_md/analysis_md/answer_md）与 studio_kb_doc.content_md
+ * 规则：扫描 studio_question（stem_md/analysis_md/answer_md）
  * 登录后（默认 owner，可用 FIG_GATE_USERNAME/FIG_GATE_PASSWORD 或 KAOYAN_OWNER_PASSWORD 覆盖）
  * 逐个 HTTP GET http://127.0.0.1:8788/uploads/... 验证 status === 200 且非空，任一失败以非零码退出。
  * 说明：AssetAccessFilter 对私有 USER 题及共享包资产做了登录/归属保护（防匿名泄露私有题图），
@@ -24,7 +24,6 @@ function sql(query) {
 
 const sources = [
   ['studio_question', "SELECT CONCAT_WS('\\n', COALESCE(stem_md,''), COALESCE(analysis_md,''), COALESCE(answer_md,'')) FROM studio_question"],
-  ['studio_kb_doc', "SELECT COALESCE(content_md,'') FROM studio_kb_doc"],
 ]
 
 const urlSet = new Set()

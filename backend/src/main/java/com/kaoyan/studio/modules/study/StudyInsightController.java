@@ -178,7 +178,6 @@ public class StudyInsightController {
         Long noteCount = jdbc.queryForObject(
                 "SELECT COUNT(DISTINCT nq.question_id) FROM studio_note n JOIN studio_note_question nq ON nq.note_id=n.id JOIN studio_question q ON q.id=nq.question_id WHERE n.uid=? " + cond,
                 Long.class, uid);
-        Long kbCount = jdbc.queryForObject("SELECT COUNT(*) FROM studio_kb_doc WHERE uid=? OR uid IS NULL", Long.class, uid);
         Map<String, Object> timeKpi = jdbc.queryForMap("SELECT COALESCE(SUM(t.seconds),0) AS sec, COUNT(DISTINCT t.question_id) AS timedQ FROM studio_study_time_log t JOIN studio_question q ON q.id=t.question_id WHERE t.uid=? " + cond, uid);
 
         long sec = num(timeKpi.get("sec"));
@@ -191,7 +190,6 @@ public class StudyInsightController {
                 Map.entry("inPool", num(poolKpi.get("inPool"))),
                 Map.entry("starred", num(poolKpi.get("starred"))),
                 Map.entry("myNotes", noteCount == null ? 0 : noteCount),
-                Map.entry("kbNotes", kbCount == null ? 0 : kbCount),
                 Map.entry("studyHours", BigDecimal.valueOf(sec / 3600.0).setScale(1, RoundingMode.HALF_UP)),
                 Map.entry("studySeconds", sec),
                 Map.entry("timedQ", num(timeKpi.get("timedQ")))

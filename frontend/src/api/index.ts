@@ -192,12 +192,8 @@ export const sysApi = {
   reorderMenu: (data: any) => apiPost('/api/menus/reorder', data),
 }
 
-// 运维与内容（知识库、每日一句、文件、统计、RBAC、审计）
+// 运维与内容（每日一句、文件、统计、RBAC、审计）
 export const opsApi = {
-  kb: () => apiGet<any[]>('/api/kb'),
-  saveKb: (data: any) => apiPost('/api/kb', data),
-  updateKb: (id: number, data: any) => apiPost('/api/kb', { ...data, id }),
-  deleteKb: (id: number) => apiDelete(`/api/kb/${id}`),
   daily: () => apiGet<any>('/api/daily'),
   dailyToday: () => apiGet<any>('/api/daily/today'),
   saveDailyCategory: (data: any) => apiPost('/api/daily/category', data),
