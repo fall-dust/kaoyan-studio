@@ -26,6 +26,6 @@
 
 ## 回滚基线
 - 旧系统代码 Git tag：`baseline/pre-full-rewrite-20261225`
-- 全量 MySQL 备份：`..\数据备份\pre_full_rewrite_20261225-170454.sql`
-- 代码冷备份：`..\数据备份\code_snapshot_pre_rewrite_20261225-170515.tar.gz`
+- 全量 MySQL 备份：`..\数据备份\重写基线\pre_full_rewrite_20261225-170454.sql`
+- 代码冷备份：`..\数据备份\重写基线\code_snapshot_pre_rewrite_20261225-170515.tar.gz`
 - 凭据约定：数据库密码、账号密码均从系统用户级环境变量或启动参数注入，不写入仓库明文文件。
