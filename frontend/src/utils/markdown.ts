@@ -1,6 +1,7 @@
 import MarkdownIt from 'markdown-it'
 import katex from 'katex'
 import DOMPurify from 'dompurify'
+import { imgWidthInlineStyle } from './imgWidth'
 
 const md: MarkdownIt = new MarkdownIt({
   html: true,
@@ -75,11 +76,11 @@ export function renderMarkdown(text?: string | null): string {
   if (!text) return ''
   let src = String(text)
 
-  // 兼容 note-img:// 与笔记图片宽度属性 ![](url){width:70}
+  // 兼容 note-img:// 与图片宽度属性 ![](url){width:70} / {width:300px}（与编辑器预览共用 imgWidth 规则）
   src = src.replace(/note-img:\/\/([A-Za-z0-9]+)/g, '/uploads/note-img/$1.jpg')
-  src = src.replace(/!\[[^\]]*\]\(([^)\s]+)\)\{width:\s*(\d+(?:\.\d+)?)\}/g, (_, url, w) => {
-    const pct = Number(w) <= 100 ? `${w}%` : '100%'
-    return `<img src="${url}" style="width:${pct};max-width:100%" />`
+  src = src.replace(/!\[([^\]]*)\]\(([^)\s]+)\)\{width:\s*(\d+(?:\.\d+)?)(px)?\}/g, (_, alt, url, w, px) => {
+    const style = imgWidthInlineStyle(Number(w), px ? 'px' : 'percent')
+    return `<img src="${url}" alt="${escapeHtml(String(alt || ''))}" style="${style}" />`
   })
 
   const codeSlots: string[] = []

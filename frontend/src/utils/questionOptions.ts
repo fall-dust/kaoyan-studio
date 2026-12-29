@@ -74,7 +74,7 @@ export function normalizeOptions(opts?: any[]): NormalizedOption[] {
 export function userLettersFromAnswer(userAnswer?: string | null): string {
   if (!userAnswer) return ''
   let s = String(userAnswer)
-    .replace(/!\[[^\]]*\]\([^)\s]+\)/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)\s]+\)(\{width:[^}]*\})?/g, ' ')
     .replace(/\[([^\]]*)\]\([^)\s]+\)/g, '$1')
     .replace(/\$/g, '').replace(/<[^>]+>/g, ' ').trim()
     .replace(/^(?:答案|正确选项)\s*[:：]?\s*/, '')

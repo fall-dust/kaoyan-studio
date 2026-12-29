@@ -521,7 +521,7 @@ function attemptTagText(a: any): string {
 }
 function attemptAnswerText(a: any): string {
   const r = (a?.recognizedAnswer && String(a.recognizedAnswer).trim()) ? String(a.recognizedAnswer) : String(a?.content_md || a?.contentMd || '')
-  return r.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/[#>*`]/g, '').trim()
+  return r.replace(/!\[[^\]]*\]\([^)]*\)(\{width:[^}]*\})?/g, '').replace(/[#>*`]/g, '').trim()
 }
 function attemptComment(a: any): string {
   const c = a?.noteMd || a?.note_md || a?.comment

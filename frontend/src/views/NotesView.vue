@@ -68,7 +68,7 @@ const isNew = computed(() => mode.value === 'edit' && !form.id)
 function plainText(s: any) {
   return String(s || '')
     .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)(\{width:[^}]*\})?/g, ' ')
     .replace(/<img[^>]*>/gi, ' ')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/<[^>]+>/g, ' ')
@@ -462,7 +462,7 @@ onMounted(async () => {
         </div>
         <div class="ne-field">
           <div class="ne-label">正文（Markdown，支持公式与图片）</div>
-          <MdEditor v-model="form.contentMd" height="460px" />
+          <MdEditor v-model="form.contentMd" height="460px" default-preview />
         </div>
         <div class="ne-foot">
           <NButton size="small" @click="cancelEdit">取消</NButton>
