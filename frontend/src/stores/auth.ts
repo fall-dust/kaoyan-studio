@@ -30,6 +30,14 @@ export const useAuthStore = defineStore('auth', {
       resetDictCatalogCache()
       return this.fetchMe()
     },
+    async register(payload: { username: string; displayName?: string; password: string; confirmPassword: string }) {
+      const user = await authApi.register(payload)
+      resetDictCatalogCache()
+      this.user = user
+      this.loaded = true
+      try { await refreshDictCatalog(true) } catch {}
+      return user
+    },
     async logout() {
       try { await authApi.logout() } catch {}
       this.user = null

@@ -9,6 +9,7 @@ import com.kaoyan.studio.modules.rbac.mapper.SysPermissionMapper;
 import com.kaoyan.studio.modules.rbac.mapper.SysRoleMapper;
 import com.kaoyan.studio.modules.rbac.mapper.SysUserMapper;
 import com.kaoyan.studio.security.StudioPrincipal;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.core.session.SessionInformation;
 import org.springframework.security.core.session.SessionRegistry;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -97,6 +98,43 @@ public class RbacService {
         }
         bindUserRoles(u.getId(), roleIdsObj);
         try { bankService.getOrCreateWrongBank(u.getId()); } catch (Exception ignored) {}
+        return u;
+    }
+
+    public boolean usernameExists(String username) {
+        String normalized = username == null ? "" : username.trim();
+        if (normalized.isEmpty()) return false;
+        return userMapper.selectCount(new LambdaQueryWrapper<SysUser>().eq(SysUser::getUsername, normalized)) > 0;
+    }
+
+    /** 自助注册：角色固定 LEARNER，不信任任何外部传入角色，并原子初始化个人科目与错题库。 */
+    @Transactional
+    public SysUser registerSelf(String rawUsername, String rawPassword, String rawDisplayName) {
+        String username = com.kaoyan.studio.modules.auth.RegistrationPolicy.validateUsername(rawUsername);
+        com.kaoyan.studio.modules.auth.RegistrationPolicy.validatePassword(rawPassword);
+        String displayName = com.kaoyan.studio.modules.auth.RegistrationPolicy.normalizeDisplayName(rawDisplayName, username);
+        if (usernameExists(username)) throw new BizException(409, "该用户名已被使用，请换一个试试");
+
+        List<SysRole> learnerRoles = roleMapper.selectList(
+                new LambdaQueryWrapper<SysRole>().eq(SysRole::getCode, "LEARNER").last("LIMIT 1"));
+        if (learnerRoles.isEmpty()) throw new IllegalStateException("系统缺少 LEARNER 角色，无法完成注册");
+
+        SysUser u = new SysUser();
+        u.setId(UUID.randomUUID().toString().replace("-", ""));
+        u.setUsername(username);
+        u.setPasswordHash(passwordEncoder.encode(rawPassword));
+        u.setDisplayName(displayName);
+        u.setStatus("ACTIVE");
+        u.setMustChange(false);
+        u.setFailedCount(0);
+        try {
+            userMapper.insert(u);
+        } catch (DuplicateKeyException e) {
+            throw new BizException(409, "该用户名已被使用，请换一个试试");
+        }
+        bindUserRoles(u.getId(), List.of(learnerRoles.get(0).getId()));
+        subjectDictService.seedDefaultsForUser(u.getId());
+        bankService.getOrCreateWrongBank(u.getId());
         return u;
     }
 

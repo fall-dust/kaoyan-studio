@@ -17,7 +17,7 @@ app.use(router)
 
 setUnauthorizedHandler(() => {
   try { useAuthStore().user = null } catch {}
-  if (router.currentRoute.value.path !== '/login') {
+  if (router.currentRoute.value.path !== '/login' && router.currentRoute.value.path !== '/register') {
     router.push({ path: '/login', query: { redirect: router.currentRoute.value.fullPath } })
   }
 })

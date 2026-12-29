@@ -596,7 +596,7 @@ const settingsMenuOptions = computed(() => [
   { label: '收藏（题目星标与收藏夹）', key: 'go:/favorites', icon: renderNavIcon('Star') },
   { label: '笔记（与题目绑定）', key: 'go:/notes', icon: renderNavIcon('NotebookPen') },
   { type: 'divider', key: 'd0' },
-  { label: '主题中心（切换亮色/暗色主题）', key: 'go:/theme', icon: renderNavIcon('Palette') },
+  { label: '主题中心（切换书斋主题）', key: 'go:/theme', icon: renderNavIcon('Palette') },
   { label: 'AI 工坊', key: 'go:/ai/studio', icon: renderNavIcon('KeyRound') },
   { label: 'AI 工作台', key: 'go:/ai/chat', icon: renderNavIcon('Sparkles') },
   { label: '知识库', key: 'go:/knowledge', icon: renderNavIcon('Library') },
@@ -845,7 +845,7 @@ function doSearch() {
         </NScrollbar>
       </div>
 
-      <!-- 底部轻栏：AI / 视图库 / 日夜间切换（合并到 1 行 3 个轻入口，不占空间轨） -->
+      <!-- 底部轻栏：AI / 视图库 / 主题中心（合并到 1 行 3 个轻入口，不占空间轨） -->
       <div class="mp-foot">
         <button type="button" class="mp-foot-ai" title="AI 工作台（跨空间通用）" @click="router.push('/ai/chat')">
           <AppIcon name="Sparkles" :size="14" /><span>AI 工作台</span>
@@ -864,7 +864,7 @@ function doSearch() {
               <template #icon><AppIcon name="Palette" :size="15" /></template>
             </NButton>
           </template>
-          主题中心（切换亮色 / 暗色主题）
+          主题中心（切换书斋主题，配色与明暗统一跟随）
         </NTooltip>
       </div>
     </aside>

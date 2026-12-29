@@ -1,9 +1,13 @@
 import { apiGet, apiPost, apiPut, apiDelete } from './client'
-import type { Bank, BankGroup, QuestionItem, ViewItem, MenuNode, Subsystem, TagCategory, TagItem } from '@/types'
+import type { Bank, BankGroup, QuestionItem, ViewItem, MenuNode, Subsystem, TagCategory, TagItem, UserInfo } from '@/types'
 
 // 认证
 export const authApi = {
-  login: (username: string, password: string) => apiPost('/api/auth/login', { username, password }),
+  login: (username: string, password: string) => apiPost('/api/auth/login', { username, password }, { silent: true }),
+  register: (data: { username: string; displayName?: string; password: string; confirmPassword: string }) =>
+    apiPost<UserInfo>('/api/auth/register', data, { silent: true }),
+  usernameAvailability: (username: string, signal?: AbortSignal) =>
+    apiGet<{ available: boolean; message: string; username: string }>('/api/auth/username-availability', { username }, { silent: true, signal }),
   logout: () => apiPost('/api/auth/logout'),
   me: () => apiGet('/api/auth/me'),
   changePassword: (oldPassword: string, newPassword: string) => apiPost('/api/auth/password', { oldPassword, newPassword }),

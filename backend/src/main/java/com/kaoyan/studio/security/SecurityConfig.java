@@ -60,7 +60,8 @@ public class SecurityConfig {
             )
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers(
-                    "/api/auth/login", "/api/auth/csrf", "/api/auth/me",
+                    "/api/auth/login", "/api/auth/register", "/api/auth/username-availability",
+                    "/api/auth/csrf", "/api/auth/me",
                     "/api/health", "/actuator/health",
                     "/uploads/**", "/favicon.svg", "/assets/**", "/", "/index.html"
                 ).permitAll()

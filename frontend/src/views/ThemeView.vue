@@ -16,10 +16,10 @@ function resetCustomBg() {
     <div class="page-head">
       <div>
         <h1 class="page-title">主题中心</h1>
-        <div class="page-subtitle">选择下方亮色或暗色主题卡片即可切换明暗（前 4 套为亮色主题，墨夜灯窗为暗色主题），全局组件与编辑器统一跟随</div>
+        <div class="page-subtitle">选择主题卡片即可切换整套纸墨配色与明暗，全局组件与编辑器统一跟随当前主题</div>
       </div>
-      <NTag size="small" :type="theme.dark ? 'info' : 'default'" :bordered="false">
-        当前：{{ theme.dark ? '暗色主题' : '亮色主题' }} · {{ theme.preset.name }}
+      <NTag size="small" type="primary" :bordered="false">
+        当前主题：{{ theme.preset.name }}
       </NTag>
     </div>
 

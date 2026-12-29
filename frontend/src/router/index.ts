@@ -3,7 +3,8 @@ import { useAuthStore } from '@/stores/auth'
 import { ensureCsrf } from '@/api/client'
 
 const routes: RouteRecordRaw[] = [
-  { path: '/login', name: 'login', component: () => import('@/views/LoginView.vue'), meta: { public: true, title: '登录' } },
+  { path: '/login', name: 'login', component: () => import('@/views/LoginView.vue'), meta: { public: true, title: '登录', mode: 'login' } },
+  { path: '/register', name: 'register', component: () => import('@/views/LoginView.vue'), meta: { public: true, title: '注册账号', mode: 'register' } },
   {
     path: '/',
     component: () => import('@/layout/AppShell.vue'),

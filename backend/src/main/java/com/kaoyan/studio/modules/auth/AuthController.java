@@ -5,6 +5,7 @@ import com.kaoyan.studio.common.ApiResult;
 import com.kaoyan.studio.common.BizException;
 import com.kaoyan.studio.common.CurrentUser;
 import com.kaoyan.studio.modules.audit.AuditService;
+import com.kaoyan.studio.modules.rbac.RbacService;
 import com.kaoyan.studio.modules.rbac.entity.SysUser;
 import com.kaoyan.studio.modules.rbac.mapper.SysPermissionMapper;
 import com.kaoyan.studio.modules.rbac.mapper.SysRoleMapper;
@@ -41,6 +42,7 @@ public class AuthController {
     public record LoginRequest(@NotBlank(message = "不能为空") String username,
                                @NotBlank(message = "不能为空") String password) {}
     public record PasswordRequest(@NotBlank String oldPassword, @NotBlank String newPassword) {}
+    public record RegisterRequest(String username, String displayName, String password, String confirmPassword) {}
 
     private final AuthenticationManager authenticationManager;
     private final PasswordEncoder passwordEncoder;
@@ -49,16 +51,21 @@ public class AuthController {
     private final SysPermissionMapper permMapper;
     private final AuditService auditService;
     private final JdbcTemplate jdbc;
+    private final RbacService rbacService;
+    private final RegistrationRateLimiter registrationRateLimiter;
     private final SecurityContextRepository securityContextRepository = new HttpSessionSecurityContextRepository();
 
     @Value("${kaoyan.auth.max-failed:8}")
     private int maxFailed;
     @Value("${kaoyan.auth.lock-minutes:15}")
     private int lockMinutes;
+    @Value("${kaoyan.auth.registration-enabled:true}")
+    private boolean registrationEnabled;
 
     public AuthController(AuthenticationManager authenticationManager, PasswordEncoder passwordEncoder,
                           SysUserMapper userMapper, SysRoleMapper roleMapper, SysPermissionMapper permMapper,
-                          AuditService auditService, JdbcTemplate jdbc) {
+                          AuditService auditService, JdbcTemplate jdbc,
+                          RbacService rbacService, RegistrationRateLimiter registrationRateLimiter) {
         this.authenticationManager = authenticationManager;
         this.passwordEncoder = passwordEncoder;
         this.userMapper = userMapper;
@@ -66,6 +73,8 @@ public class AuthController {
         this.permMapper = permMapper;
         this.auditService = auditService;
         this.jdbc = jdbc;
+        this.rbacService = rbacService;
+        this.registrationRateLimiter = registrationRateLimiter;
     }
 
     @GetMapping({"/api/health", "/api/ping"})
@@ -116,16 +125,66 @@ public class AuthController {
             userMapper.updateById(existing);
         }
 
+        establishSession(auth, request, response);
+        auditService.record("auth.login", "user", body.username(), Map.of("result", "success"));
+
+        StudioPrincipal p = (StudioPrincipal) auth.getPrincipal();
+        return ApiResult.ok(buildMePayload(p));
+    }
+
+    @GetMapping("/api/auth/username-availability")
+    public ApiResult<Map<String, Object>> usernameAvailability(@RequestParam(defaultValue = "") String username,
+                                                               HttpServletRequest request) {
+        registrationRateLimiter.checkAvailability(request.getRemoteAddr());
+        String normalized = username == null ? "" : username.trim();
+        Map<String, Object> out = new HashMap<>();
+        out.put("username", normalized);
+        try {
+            RegistrationPolicy.validateUsername(normalized);
+        } catch (BizException e) {
+            out.put("available", false);
+            out.put("message", e.getMessage());
+            return ApiResult.ok(out);
+        }
+        boolean exists = rbacService.usernameExists(normalized);
+        out.put("available", !exists);
+        out.put("message", exists ? "该用户名已被使用" : "用户名可用");
+        return ApiResult.ok(out);
+    }
+
+    @PostMapping("/api/auth/register")
+    public ApiResult<Map<String, Object>> register(@RequestBody RegisterRequest body,
+                                                   HttpServletRequest request, HttpServletResponse response) {
+        if (!registrationEnabled) throw new BizException(403, "当前暂未开放自助注册，请联系管理员创建账号");
+        RegistrationPolicy.ValidatedRegistration valid = RegistrationPolicy.validate(
+                body == null ? null : body.username(),
+                body == null ? null : body.displayName(),
+                body == null ? null : body.password(),
+                body == null ? null : body.confirmPassword());
+        registrationRateLimiter.checkRegister(request.getRemoteAddr());
+
+        SysUser created = rbacService.registerSelf(valid.username(), valid.password(), valid.displayName());
+        Authentication auth = authenticationManager.authenticate(
+                new UsernamePasswordAuthenticationToken(valid.username(), valid.password()));
+        created.setFailedCount(0);
+        created.setLockedUntil(null);
+        created.setLastLoginAt(LocalDateTime.now());
+        userMapper.updateById(created);
+
+        establishSession(auth, request, response);
+        auditService.record("auth.register", "user", created.getId(), Map.of("username", created.getUsername(), "result", "success"));
+
+        StudioPrincipal p = (StudioPrincipal) auth.getPrincipal();
+        return ApiResult.ok(buildMePayload(p));
+    }
+
+    private void establishSession(Authentication auth, HttpServletRequest request, HttpServletResponse response) {
         SecurityContext context = SecurityContextHolder.createEmptyContext();
         context.setAuthentication(auth);
         SecurityContextHolder.setContext(context);
         request.getSession(true);
         request.changeSessionId();
         securityContextRepository.saveContext(context, request, response);
-        auditService.record("auth.login", "user", body.username(), Map.of("result", "success"));
-
-        StudioPrincipal p = (StudioPrincipal) auth.getPrincipal();
-        return ApiResult.ok(buildMePayload(p));
     }
 
     @PostMapping("/api/auth/logout")

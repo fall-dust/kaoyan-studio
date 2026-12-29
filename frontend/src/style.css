@@ -71,6 +71,17 @@ html[data-theme='dark'] {
 html, body, #app { margin: 0; padding: 0; height: 100%; background: var(--paper-bg); color: var(--ink-primary); }
 body { font-family: var(--font-sans); -webkit-font-smoothing: antialiased; transition: background-color .25s ease, color .25s ease; }
 
+/* 浏览器自动填充内层底色必须跟随主题卡片，禁止暗色模式下出现白块 */
+.n-input input:-webkit-autofill,
+.n-input input:-webkit-autofill:hover,
+.n-input input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--ink-primary) !important;
+  -webkit-box-shadow: 0 0 0 1000px var(--paper-card) inset !important;
+  caret-color: var(--ink-primary) !important;
+  border-radius: 6px;
+  transition: background-color 5000s ease-in-out 0s;
+}
+
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: rgba(130, 140, 140, 0.28); border-radius: 8px; }
 ::-webkit-scrollbar-thumb:hover { background: rgba(130, 140, 140, 0.45); }

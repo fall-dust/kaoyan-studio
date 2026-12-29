@@ -79,7 +79,7 @@ http.interceptors.response.use(
     const reqUrl = String(err.config?.url || '')
     const silent = !!err.config?.silent
     if (status === 401 || (status === 403 && reqUrl.includes('/auth/me'))) {
-      if (!reqUrl.includes('/auth/login')) {
+      if (!['/auth/login', '/auth/register', '/auth/username-availability'].some(path => reqUrl.includes(path))) {
         onUnauthorized?.()
       }
     }
