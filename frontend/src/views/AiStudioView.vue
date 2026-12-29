@@ -3,6 +3,7 @@ import { computed, h, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { NButton, NSpace, NTag, NModal, NForm, NFormItem, NInput, NSelect, NSwitch, NSpin, NAlert, useMessage } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
+import SecretInput from '@/components/SecretInput.vue'
 import { aiApi } from '@/api'
 import { useDanger } from '@/composables/useDanger'
 import { useAuthStore } from '@/stores/auth'
@@ -31,6 +32,7 @@ const showTestModal = ref(false)
 const revealedKeys = ref<Record<number, string>>({})
 const revealingId = ref<number | null>(null)
 const formRevealing = ref(false)
+const providerFormSession = ref(0)
 
 const activeProvider = computed(() => providers.value.find((p: any) => p.isActive && p.enabled !== false) || null)
 
@@ -80,9 +82,8 @@ function renderModelLabel(opt: any) {
   ])
 }
 
-// 防止浏览器密码管理器把模型名搜索框 + API Key 密码框误判为「用户名 + 登录密码」而自动填入账号密码
+// 防止浏览器把模型名搜索框自动填入表单内容（API Key 由 SecretInput 统一规避密码管理器）
 const modelInputProps = { autocomplete: 'off', name: 'aiModelSearch', 'data-1p-ignore': 'true', 'data-lpignore': 'true' }
-const apiKeyInputProps = { autocomplete: 'new-password', name: 'aiApiKey', 'data-1p-ignore': 'true', 'data-lpignore': 'true' }
 
 const modelVisionHint = computed(() => {
   const m = String(providerForm.value.model || '').trim()
@@ -106,6 +107,7 @@ function onModelBlur(e: FocusEvent) {
 }
 
 function openProvider(p?: any) {
+  providerFormSession.value += 1
   originalBaseUrl.value = p?.baseUrl || ''
   remoteModels.value = []
   remoteVisionMap.value = {}
@@ -397,7 +399,7 @@ onMounted(loadProviders)
 
     <!-- 提供商弹窗（模板预填 + 自定义自由编辑） -->
     <NModal v-model:show="showProviderModal" preset="card" :title="providerForm.id ? '编辑我的模型配置' : '新增我的模型配置'" style="width:min(600px,94vw)" :bordered="false">
-      <NForm label-placement="top">
+      <NForm label-placement="top" autocomplete="off">
         <NFormItem label="服务商模板（选择后自动填好接口地址与推荐模型，下方每项仍可自由改）">
           <NSelect :value="selectedPresetKey" :options="presetGroupOptions" @update:value="onPresetChange" />
         </NFormItem>
@@ -435,7 +437,7 @@ onMounted(loadProviders)
               <NButton v-if="providerForm.id" size="tiny" quaternary type="primary" :loading="formRevealing" @click="revealIntoForm">查看当前密钥</NButton>
             </div>
           </template>
-          <NInput v-model:value="providerForm.apiKeyInput" type="password" show-password-on="click" :input-props="apiKeyInputProps" placeholder="sk-..." />
+          <SecretInput :key="providerFormSession" v-model:value="providerForm.apiKeyInput" input-name="aiProviderSecretToken" placeholder="sk-..." />
         </NFormItem>
         <NFormItem label="是否启用"><NSwitch v-model:value="providerForm.enabled" /></NFormItem>
       </NForm>
