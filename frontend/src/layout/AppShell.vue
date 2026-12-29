@@ -406,13 +406,22 @@ watch(defaultExpandedKeys, (v) => {
   if (!userTouchedExpand) expandedKeys.value = [...v]
 }, { immediate: true })
 
+// 用户显式手动收起过的分组：路由联动自动展开祖先时不得把它们强行重新撑开
+const manuallyCollapsedKeys = new Set<string | number>()
+
 function toggleGroupKey(key: string | number) {
   userTouchedExpand = true
-  if (expandedKeys.value.includes(key)) expandedKeys.value = expandedKeys.value.filter(k => k !== key)
-  else expandedKeys.value = [...expandedKeys.value, key]
+  if (expandedKeys.value.includes(key)) {
+    manuallyCollapsedKeys.add(key)
+    expandedKeys.value = expandedKeys.value.filter(k => k !== key)
+  } else {
+    manuallyCollapsedKeys.delete(key)
+    expandedKeys.value = [...expandedKeys.value, key]
+  }
 }
 watch(() => app.activeSubsystemId, () => {
   userTouchedExpand = false
+  manuallyCollapsedKeys.clear()
   expandedKeys.value = [...defaultExpandedKeys.value]
 })
 
@@ -437,8 +446,9 @@ watch([() => route.fullPath, spaceDrawerTree], () => {
     }
   }
   walk(spaceDrawerTree.value, [])
-  if (addParents.length) {
-    expandedKeys.value = Array.from(new Set([...expandedKeys.value, ...addParents]))
+  const allowedParents = addParents.filter(k => !manuallyCollapsedKeys.has(k))
+  if (allowedParents.length) {
+    expandedKeys.value = Array.from(new Set([...expandedKeys.value, ...allowedParents]))
   }
 }, { immediate: true })
 

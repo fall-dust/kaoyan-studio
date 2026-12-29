@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, onMounted, ref } from 'vue'
+import { computed, h, onMounted, onUnmounted, ref } from 'vue'
 import type { VNodeChild } from 'vue'
 import { useRouter } from 'vue-router'
 import {
@@ -182,6 +182,12 @@ function renderLabel(info: { option: TreeOption }): VNodeChild {
   const m = n.raw
   const ti = targetInfo(m)
   return h('div', { class: 'mm-label-wrap' }, [
+    canEditMenu(m) ? h('span', {
+      class: 'mm-drag-handle',
+      title: '按住手柄拖动排序/移入分组；点击行名展开或收起',
+      onMousedown: (e: MouseEvent) => { e.stopPropagation(); rowDragEnabled.value = true },
+      onClick: (e: MouseEvent) => e.stopPropagation(),
+    }, [h(AppIcon, { name: 'GripVertical', size: 14 })]) : null,
     n.children?.length || m.nodeType !== 'GROUP'
       ? h(NTooltip, { placement: 'top', delay: 200 }, {
           trigger: () => h('span', { class: 'mm-dot', style: { background: ti.color } }),
@@ -262,6 +268,12 @@ function isDescendant(targetId: number, ancestorId: number): boolean {
 }
 
 const draggingKey = ref<number | null>(null)
+// 点击与拖拽解耦：平时节点 draggable=false，只有按住行首手柄按下鼠标时才开启拖拽，
+// 避免点击分组名称收起时手指轻微位移（>3~4px）触发 HTML5 拖拽吞掉 click，甚至误移动菜单。
+const rowDragEnabled = ref(false)
+const resetRowDrag = () => { rowDragEnabled.value = false }
+window.addEventListener('mouseup', resetRowDrag)
+onUnmounted(() => window.removeEventListener('mouseup', resetRowDrag))
 function onTreeDragStart(info: any) {
   const k = info?.node?.key ?? info?.options?.key
   draggingKey.value = k != null ? Number(k) : null
@@ -329,7 +341,9 @@ async function reloadMenus(silent = false) {
   const flat = await sysApi.menusFlat()
   allMenus.value = flat || []
   await app.loadNav(true)
-  expandedKeys.value = Array.from(new Set([...expandedKeys.value, ...spaceMenus.value.map(m => Number(m.id))]))
+  // 保存/拖拽刷新后只清理已不存在的节点 key，保留用户当前的收起状态，不再强制把所有分组重新展开
+  const validIds = new Set(spaceMenus.value.map(m => Number(m.id)))
+  expandedKeys.value = expandedKeys.value.filter(k => validIds.has(Number(k)))
   if (!silent) message.success('菜单已保存并实时同步到左侧导航')
 }
 
@@ -663,7 +677,7 @@ function openMountModal(v?: any | null, parentId?: number | null) {
         </div>
         <div class="mm-sub-line">
           <span class="live-dot"></span>
-          左侧菜单面板即为实时预览：拖拽、改名或挂载视图后左侧立即同步 · 分组支持多级嵌套，不再拆平成图标
+          左侧菜单面板即为实时预览：拖拽手柄排序、改名或挂载视图后左侧立即同步 · 分组支持多级嵌套，点分组行即可展开/收起
         </div>
       </div>
       <NSpace wrap :size="8" align="center">
@@ -708,7 +722,7 @@ function openMountModal(v?: any | null, parentId?: number | null) {
           <NTree
             v-model:expanded-keys="expandedKeys"
             :data="treeData"
-            :draggable="canEditSpace || canUseLibrary"
+            :draggable="(canEditSpace || canUseLibrary) && rowDragEnabled"
             block-line
             block-node
             :expand-on-click="true"
@@ -716,13 +730,13 @@ function openMountModal(v?: any | null, parentId?: number | null) {
             :render-suffix="renderSuffix"
             :allow-drop="onAllowDrop"
             @dragstart="onTreeDragStart"
-            @dragend="() => { draggingKey = null }"
+            @dragend="() => { draggingKey = null; rowDragEnabled = false }"
             @drop="onTreeDrop"
           />
           <AppEmpty v-if="!treeData.length && !loading" description="该空间暂无菜单节点，点击右上角「新建分组」或「挂载视图」创建" style="padding:40px 0" />
         </div>
         <div class="mm-tree-foot">
-          拖拽提示：只能在同一归属层内拖拽排序或移入同层分组（公共骨架在前，「我的」个人菜单在后，互不干扰）
+          操作提示：点击分组名称或小箭头展开/收起；按住名称左侧手柄拖拽排序或移入同层分组（公共骨架在前，「我的」个人菜单在后，互不干扰）
         </div>
       </div>
 
@@ -901,6 +915,10 @@ function openMountModal(v?: any | null, parentId?: number | null) {
 .menu-mgmt-page .mm-dot { width: 6px; height: 6px; min-width: 6px; border-radius: 50%; display: inline-block; vertical-align: middle; }
 .menu-mgmt-page .dot-v { background: var(--nav-accent); }
 .menu-mgmt-page .mm-label-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; }
+.menu-mgmt-page .mm-drag-handle { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 22px; margin-left: -4px; border-radius: 4px; color: var(--ink-muted); cursor: grab; flex-shrink: 0; opacity: .7; user-select: none; }
+.menu-mgmt-page .mm-label-wrap:hover .mm-drag-handle, .menu-mgmt-page .mm-drag-handle:active { opacity: 1; }
+.menu-mgmt-page .mm-drag-handle:hover { background: var(--paper-card-hover); color: var(--ink-primary); opacity: 1; }
+.menu-mgmt-page .mm-drag-handle:active { cursor: grabbing; }
 .menu-mgmt-page .mm-node-name { font-size: 13.5px; color: var(--ink-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu-mgmt-page .mm-node-name.is-hidden { color: var(--ink-muted); text-decoration: line-through; }
 .menu-mgmt-page .mm-child-count { font-size: 11px; color: var(--ink-muted); background: var(--paper-bg-soft); padding: 1px 6px; border-radius: 8px; flex-shrink: 0; line-height: 16px; }

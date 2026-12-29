@@ -35,11 +35,10 @@ function leafIcon(n: any): string {
   return n.raw?.icon || n.icon || 'FileText'
 }
 function rowClick(n: any) {
-  if (n.isGroupSpace) { emit('open', n); return }
-  if (hasKids(n)) {
-    const url = n.raw ? props.menuNodeToUrl(n.raw) : ''
-    if (url) emit('open', n)
-    else emit('toggle', n.key)
+  // 分组行统一负责展开/收起：不论是否绑定跳转地址或是否为空间顶层组，点行都能直接收起；
+  // 分组跳转页可通过悬停显示的「总览」按钮进入，小箭头与行点击共用同一 toggle 入口。
+  if (n.isGroupSpace || hasKids(n)) {
+    emit('toggle', n.key)
     return
   }
   emit('open', n)
