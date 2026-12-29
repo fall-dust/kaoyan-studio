@@ -228,7 +228,7 @@ export const opsApi = {
   clearAvatar: () => apiDelete('/api/profile/avatar'),
 }
 
-// 每日一句：全局共享句库 + 按账号隔离的今日句/换一句/偏好
+// 每日一句：公共句库（uid=''）+ 按用户隔离的个人私有句库与抽句偏好
 export const dailyApi = {
   today: () => apiGet<any>('/api/daily/today'),
   next: () => apiPost<any>('/api/daily/next', {}),
@@ -242,10 +242,12 @@ export const dailyApi = {
   saveLine: (data: any) => apiPost('/api/daily/lines', data),
   batchAddLines: (data: any) => apiPost('/api/daily/lines/batch', data),
   deleteLine: (id: number) => apiDelete(`/api/daily/lines/${id}`),
-  genPreview: (data: { categoryId: number; count?: number; theme?: string }) => apiPost<any>('/api/daily/gen/preview', data),
-  parsePreview: (text: string, categoryId?: number) => apiPost<any>('/api/daily/parse/preview', { text, categoryId }),
+  recommendLine: (id: number, action: 'request' | 'cancel') => apiPost<any>(`/api/daily/lines/${id}/recommend`, { action }),
+  adoptLine: (id: number) => apiPost<any>(`/api/daily/lines/${id}/adopt`, {}),
+  genPreview: (data: { categoryId?: number; count?: number; theme?: string; targetScope?: 'mine' | 'public' }) => apiPost<any>('/api/daily/gen/preview', data),
+  parsePreview: (text: string, categoryId?: number, targetScope?: 'mine' | 'public') => apiPost<any>('/api/daily/parse/preview', { text, categoryId, targetScope }),
   check: (data?: any) => apiPost<any>('/api/daily/check', data || {}),
-  verify: (data: { id: number; verified: boolean; checkNote?: string }) => apiPost<any>('/api/daily/verify', data),
+  verify: (data: { id: number; verified: boolean; checkNote?: string; targetScope?: 'mine' | 'public' }) => apiPost<any>('/api/daily/verify', data),
 }
 
 // 收藏与笔记：个人级、与题目绑定、不属于任何空间（不传 scope / space）

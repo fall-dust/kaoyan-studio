@@ -11,7 +11,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 每日一句 REST 接口（唯一权威入口，旧 OpsController 的 /api/daily/day、单数 /line、/category 等遗产已移除）。
+ * 每日一句 REST 接口（唯一权威入口）。
+ * 权限分层：公共句库与公共分类维护限 content:write；个人私有句库与个人偏好仅需 study:self（AI 调用另需 ai:use）。
  */
 @RestController
 @RequestMapping("/api/daily")
@@ -57,7 +58,7 @@ public class DailyController {
     @GetMapping("/categories")
     @PreAuthorize("hasAuthority('study:self')")
     public ApiResult<List<Map<String, Object>>> categories() {
-        return ApiResult.ok(dailyService.listCategories());
+        return ApiResult.ok(dailyService.listCategories(CurrentUser.uid()));
     }
 
     @PostMapping("/categories")
@@ -69,7 +70,7 @@ public class DailyController {
     @DeleteMapping("/categories/{id}")
     @PreAuthorize("hasAuthority('content:write')")
     public ApiResult<Map<String, Object>> deleteCategory(@PathVariable Long id) {
-        // 非空分类不可删除的具体理由由 UndoService 预览直接返回；仅空分类可删且可撤回
+        // 非空分类（含仍有他人私有句的分类）不可删除的具体理由由 UndoService 预览直接返回；仅空分类可删且可撤回
         return ApiResult.ok(undoService.executeDirect("OPS_DELETE", Map.of("kind", "daily-category", "id", id)));
     }
 
@@ -79,55 +80,78 @@ public class DailyController {
                                                @RequestParam(required = false) String status,
                                                @RequestParam(required = false) String origin,
                                                @RequestParam(required = false) String keyword,
+                                               @RequestParam(required = false, defaultValue = "public") String scope,
                                                @RequestParam(defaultValue = "1") int page,
                                                @RequestParam(defaultValue = "20") int size) {
-        return ApiResult.ok(dailyService.listLines(categoryId, status, origin, keyword, page, size));
+        return ApiResult.ok(dailyService.listLines(categoryId, status, origin, keyword, scope, page, size));
     }
 
     @PostMapping("/lines")
-    @PreAuthorize("hasAuthority('content:write')")
+    @PreAuthorize("hasAuthority('study:self')")
     public ApiResult<Map<String, Object>> saveLine(@RequestBody Map<String, Object> body) {
-        return ApiResult.ok(dailyService.saveLine(body));
+        return ApiResult.ok(dailyService.saveLine(body, strTargetScope(body)));
     }
 
     @PostMapping("/lines/batch")
-    @PreAuthorize("hasAuthority('content:write')")
+    @PreAuthorize("hasAuthority('study:self')")
     public ApiResult<Map<String, Object>> batchAddLines(@RequestBody Map<String, Object> body) {
         return ApiResult.ok(dailyService.batchAddLines(body));
     }
 
     @DeleteMapping("/lines/{id}")
-    @PreAuthorize("hasAuthority('content:write')")
+    @PreAuthorize("hasAuthority('study:self')")
     public ApiResult<Map<String, Object>> deleteLine(@PathVariable Long id) {
+        // 具体归属校验在 UndoService 权限与执行双层强制：公共行需 content:write，私有行须本人
         return ApiResult.ok(undoService.executeDirect("OPS_DELETE", Map.of("kind", "daily-line", "id", id)));
     }
 
+    @PostMapping("/lines/{id}/recommend")
+    @PreAuthorize("hasAuthority('study:self')")
+    public ApiResult<Map<String, Object>> recommendLine(@PathVariable Long id, @RequestBody(required = false) Map<String, Object> body) {
+        String action = body != null && body.get("action") != null ? String.valueOf(body.get("action")) : "request";
+        return ApiResult.ok(dailyService.recommendLine(id, action));
+    }
+
+    @PostMapping("/lines/{id}/adopt")
+    @PreAuthorize("hasAuthority('content:write')")
+    public ApiResult<Map<String, Object>> adoptLine(@PathVariable Long id) {
+        return ApiResult.ok(dailyService.adoptLine(id));
+    }
+
     @PostMapping("/gen/preview")
-    @PreAuthorize("hasAuthority('content:write') and hasAuthority('ai:use')")
+    @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
     public ApiResult<Map<String, Object>> previewGen(@RequestBody Map<String, Object> body) {
-        return ApiResult.ok(dailyService.previewGen(body));
+        return ApiResult.ok(dailyService.previewGen(body, strTargetScope(body)));
     }
 
     @PostMapping("/parse/preview")
-    @PreAuthorize("hasAuthority('content:write') and hasAuthority('ai:use')")
+    @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
     public ApiResult<Map<String, Object>> previewParse(@RequestBody Map<String, Object> body) {
-        return ApiResult.ok(dailyService.previewParse(body));
+        return ApiResult.ok(dailyService.previewParse(body, strTargetScope(body)));
     }
 
     @PostMapping("/check")
-    @PreAuthorize("hasAuthority('content:write') and hasAuthority('ai:use')")
+    @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
     public ApiResult<Map<String, Object>> check(@RequestBody(required = false) Map<String, Object> body) {
         Map<String, Object> r = dailyService.checkLines(body == null ? Map.of() : body, null);
         if (body != null && body.get("ids") instanceof List<?> ids && ids.size() == 1 && inumOf(r.get("checked")) == 0) {
-            throw new BizException("模型未返回该句的核对结论，请重试");
+            throw new BizException("模型未返回该句的核对结论（或无核对这句的权限），请重试");
         }
         return ApiResult.ok(r);
     }
 
     @PostMapping("/verify")
-    @PreAuthorize("hasAuthority('content:write')")
+    @PreAuthorize("hasAuthority('study:self')")
     public ApiResult<Map<String, Object>> verifyManual(@RequestBody Map<String, Object> body) {
-        return ApiResult.ok(dailyService.verifyManual(body));
+        return ApiResult.ok(dailyService.verifyManual(body, strTargetScope(body)));
+    }
+
+    private static String strTargetScope(Map<String, Object> body) {
+        Object v = body.get("targetScope");
+        if (v == null) v = body.get("scope");
+        String s = v == null ? "" : String.valueOf(v).trim();
+        if (s.isEmpty()) return DailyService.hasAuthority("content:write") ? "public" : "mine";
+        return s;
     }
 
     private static int inumOf(Object o) {

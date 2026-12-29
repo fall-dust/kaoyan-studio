@@ -809,6 +809,19 @@ public class UndoService {
             // 我的标签为个人命名空间数据：任何登录用户可操作自己的，下方按 uid 严格校验归属
             return;
         }
+        if ("OPS_DELETE".equals(actionType) && "daily-line".equals(String.valueOf(payload.get("kind")))) {
+            Map<String, Object> row = mustRow("studio_daily_line", requiredLong(payload, "id"));
+            String owner = row.get("uid") == null ? "" : String.valueOf(row.get("uid"));
+            if (owner.isEmpty()) {
+                if (!hasAuth("content:write") && !hasAuth("system:admin")) {
+                    throw new BizException(403, "全站公共句库的句子仅内容管理员可删除");
+                }
+            } else {
+                if (!hasAuth("study:self")) throw new BizException(403, "当前账号缺少学习权限（study:self）");
+                assertOwnUidRow("studio_daily_line", requiredLong(payload, "id"), CurrentUser.uidOrNull(), "私有句子");
+            }
+            return;
+        }
         String curUid = CurrentUser.uidOrNull();
         if ("FAV_UNSTAR".equals(actionType)) {
             if (!hasAuth("study:self") && !hasAuth("content:read") && !hasAuth("content:write")) {
@@ -941,9 +954,14 @@ public class UndoService {
         switch (kind) {
             case "daily-line" -> {
                 Map<String, Object> r = mustRow("studio_daily_line", id);
+                String owner = r.get("uid") == null ? "" : String.valueOf(r.get("uid"));
                 String brief = String.valueOf(r.get("text"));
                 if (brief.length() > 40) brief = brief.substring(0, 40) + "…";
-                return new String[]{"删除句库句子「" + brief + "」", "句子将从共享句库移除（已展示过的历史记录不受影响），可在 30 分钟内通过右上角撤回完整恢复。"};
+                if (owner.isEmpty()) {
+                    return new String[]{"删除公共句库句子「" + brief + "」", "句子将从全站公共句库移除（历史抽句展示引用该句的条目需重新出句），可在 30 分钟内通过右上角撤回完整恢复。"};
+                }
+                assertOwnUidRow("studio_daily_line", id, CurrentUser.uidOrNull(), "私有句子");
+                return new String[]{"删除我的私有句子「" + brief + "」", "只会从你自己的个人私有句库移除，不影响全站公共句库和其他用户；30 分钟内可通过右上角「撤回」完整恢复。"};
             }
             case "daily-category" -> {
                 Map<String, Object> r = mustRow("studio_daily_category", id);
@@ -981,6 +999,13 @@ public class UndoService {
     private void applyOpsDelete(String kind, long id, Map<String, List<Map<String, Object>>> deleted, Map<String, List<Map<String, Object>>> updatedBefore) {
         switch (kind) {
             case "daily-line" -> {
+                Map<String, Object> row = mustRow("studio_daily_line", id);
+                String owner = row.get("uid") == null ? "" : String.valueOf(row.get("uid"));
+                if (owner.isEmpty()) {
+                    if (!hasAuth("content:write") && !hasAuth("system:admin")) throw new BizException(403, "全站公共句库的句子仅内容管理员可删除");
+                } else {
+                    assertOwnUidRow("studio_daily_line", id, CurrentUser.uid(), "私有句子");
+                }
                 snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_daily_line WHERE id=?", id), "studio_daily_line");
                 jdbc.update("DELETE FROM studio_daily_line WHERE id=?", id);
             }

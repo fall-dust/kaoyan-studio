@@ -25,6 +25,7 @@ const line = computed(() => data.value?.line || null)
 const draw = computed(() => data.value?.draw || null)
 const canWrite = computed(() => auth.hasPerm('content:write'))
 const canAi = computed(() => auth.hasPerm('ai:use'))
+const canCheckCurrent = computed(() => canAi.value && !!line.value && !line.value.verified && !!(line.value.isMine || canWrite.value))
 
 async function loadToday(silent = false) {
   if (!silent) initialLoading.value = true
@@ -59,7 +60,7 @@ async function checkCurrent() {
   if (!line.value || checkingCurrent.value) return
   checkingCurrent.value = true
   try {
-    await dailyApi.check({ ids: [line.value.id] })
+    await dailyApi.check({ ids: [line.value.id], scope: line.value.isMine ? 'mine' : 'public' })
     await loadToday(true)
     if (line.value.verified) message.success('出处核对通过，已标为已核')
     else message.warning(line.value.checkNote || '核对后仍有疑点，保留待核')
@@ -91,7 +92,7 @@ onMounted(() => loadToday())
           :loading="switching" :disabled="switching || initialLoading || !line"
           @click="nextLine"
         >换一句</NButton>
-        <NButton size="small" quaternary @click="drawerShow = true">句库与管理</NButton>
+        <NButton size="small" quaternary @click="drawerShow = true">句库与我的句子</NButton>
       </div>
     </div>
 
@@ -102,8 +103,8 @@ onMounted(() => loadToday())
       </NEmpty>
     </div>
     <div v-else-if="!line" class="dq-empty">
-      <NEmpty description="启用分类的句库为空" size="small">
-        <template #extra><NButton size="small" type="primary" @click="drawerShow = true">去句库添加或启用分类</NButton></template>
+      <NEmpty description="当前抽句范围内暂时没有句子" size="small">
+        <template #extra><NButton size="small" type="primary" @click="drawerShow = true">去添加私有句或调整抽句分类</NButton></template>
       </NEmpty>
     </div>
 
@@ -123,6 +124,7 @@ onMounted(() => loadToday())
               </div>
               <div class="dq-tags">
                 <span v-if="line.categoryLabel" class="dq-cat-plain">{{ line.categoryLabel }}</span>
+                <NTag v-if="line.isMine" size="tiny" type="primary" :bordered="false">我的</NTag>
                 <NTag v-if="line.origin === 'ai'" size="tiny" type="info" :bordered="false">AI</NTag>
                 <NTag size="small" :type="line.verified ? 'success' : 'warning'" :bordered="false">
                   {{ line.verified ? '已核' : '待核' }}
@@ -145,7 +147,7 @@ onMounted(() => loadToday())
                 @click="showDetail = !showDetail"
               >{{ showDetail ? '收起原文与背景' : '展开原文与背景' }}</NButton>
             </div>
-            <div v-if="canWrite && canAi && !line.verified" class="dq-foot-right">
+            <div v-if="canCheckCurrent" class="dq-foot-right">
               <NButton text size="tiny" type="warning" :loading="checkingCurrent" :disabled="checkingCurrent" @click="checkCurrent">AI 核对这句</NButton>
             </div>
           </div>

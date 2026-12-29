@@ -54,7 +54,7 @@ public class DailyLibrarySeeder implements ApplicationRunner {
         }
 
         Map<String, Map<String, Object>> byHash = new HashMap<>();
-        for (Map<String, Object> r : jdbc.queryForList("SELECT id, text, text_hash, original_text, tags FROM studio_daily_line")) {
+        for (Map<String, Object> r : jdbc.queryForList("SELECT id, text, text_hash, original_text, tags FROM studio_daily_line WHERE uid=''")) {
             byHash.put(String.valueOf(r.get("text_hash")), r);
         }
 
