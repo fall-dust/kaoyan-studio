@@ -217,7 +217,7 @@ async function save() {
   <NModal :show="show" preset="card" :title="question ? `编辑题目 · ${question.qid}` : '新建题目'" style="width: min(1220px, 96vw)" :bordered="false" @update:show="(v: boolean) => emit('update:show', v)">
     <div class="edit-modal-body">
       <NTabs type="line" animated>
-        <NTabPane name="base" tab="基本信息与选项">
+        <NTabPane key="base" name="base" tab="基本信息与选项">
           <NForm label-placement="top">
             <NGrid :cols="4" :x-gap="14">
               <NGridItem>
@@ -305,20 +305,20 @@ async function save() {
           </NForm>
         </NTabPane>
 
-        <NTabPane name="stem" tab="题干 Markdown">
+        <NTabPane key="stem" name="stem" tab="题干 Markdown">
           <div class="md-hint muted">支持图片按钮上传、直接 Ctrl+V 粘贴截图、拖拽图片/SVG 到任意光标位置，实现多图与多 SVG 任意位置穿插。</div>
           <MdEditor v-model="form.stemMd" height="440px" placeholder="输入题干 Markdown…" />
         </NTabPane>
 
-        <NTabPane name="answer" tab="参考答案 Markdown">
+        <NTabPane key="answer" name="answer" tab="参考答案 Markdown">
           <MdEditor v-model="form.answerMd" height="360px" placeholder="输入标准答案 Markdown（选择题填选项字母如 B）…" />
         </NTabPane>
 
-        <NTabPane name="analysis" tab="解析 Markdown">
+        <NTabPane key="analysis" name="analysis" tab="解析 Markdown">
           <MdEditor v-model="form.analysisMd" height="440px" placeholder="输入详细解析 Markdown…" />
         </NTabPane>
 
-        <NTabPane name="meta" tab="扩展字段 JSON">
+        <NTabPane key="meta" name="meta" tab="扩展字段 JSON">
           <NForm label-placement="top">
             <NFormItem label="个人/元数据 meta（JSON 对象）">
               <NInput v-model:value="form.metaText" type="textarea" rows="4" style="font-family:monospace" />

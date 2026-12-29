@@ -196,7 +196,7 @@ function parseImgs(im: any): string[] {
           </NModal>
 
           <NTabs v-model:value="activeTab" type="line" animated>
-            <NTabPane name="body" tab="题目与答案">
+            <NTabPane key="body" name="body" tab="题目与答案">
               <div class="sec-block">
                 <div class="sec-h">题干</div>
                 <MarkdownView :text="detail.stemMd" />
@@ -243,7 +243,7 @@ function parseImgs(im: any): string[] {
               </div>
             </NTabPane>
 
-            <NTabPane name="records" tab="首刷与复现档案">
+            <NTabPane key="records" name="records" tab="首刷与复现档案">
               <div class="sec-block">
                 <div class="sec-h">首刷判卷档案（只读，二刷绝不覆盖）</div>
                 <template v-if="detail.first?.graded || detail.answerRecord">
@@ -283,7 +283,7 @@ function parseImgs(im: any): string[] {
               </div>
             </NTabPane>
 
-            <NTabPane name="mount" tab="所属题库与挂载视图">
+            <NTabPane key="mount" name="mount" tab="所属题库与挂载视图">
               <div class="sec-block">
                 <div class="sec-h" style="display:flex; align-items:center; justify-content:space-between; gap:8px">
                 <span>所属题库（题目是独立对象，不固定归属单一题库）</span>
@@ -316,7 +316,7 @@ function parseImgs(im: any): string[] {
               </div>
             </NTabPane>
 
-            <NTabPane name="raw" tab="全部原始字段">
+            <NTabPane key="raw" name="raw" tab="全部原始字段">
               <div class="muted-sm" style="margin-bottom:8px">以下展示后端返回的全部字段与值（完整 JSON 结构，一字不漏）。</div>
               <div class="raw-table">
                 <div v-for="[k, v] in allRawEntries" :key="k" class="raw-row">

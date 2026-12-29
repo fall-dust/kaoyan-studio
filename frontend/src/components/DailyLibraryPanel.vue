@@ -724,7 +724,7 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
 
       <NTabs v-model:value="activeTab" type="line">
         <!-- 1. 我的专属句库 -->
-        <NTabPane name="mine" tab="我的专属句库">
+        <NTabPane key="mine" name="mine" tab="我的专属句库">
           <NAlert type="info" :bordered="false" style="margin-bottom: 14px">
             这里的私有句与分类都只属于你本人。<strong>普通用户</strong>可通过「推荐到公共库」投稿给管理员审核；<strong>内容管理员</strong>可直接把私有句「入公共库」（自动同步分类快照，可选立即 AI 核对转已核）。
           </NAlert>
@@ -807,10 +807,10 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
           </div>
 
           <NCard size="small" :bordered="false" style="background: var(--paper-bg-soft); margin: 10px 0 12px">
-            <div class="dl-filter-bar">
-              <NSelect v-model:value="myFilterCat" clearable placeholder="全部分类" :options="myCatOptions" style="width: 150px" size="small" />
-              <NSelect v-model:value="myFilterStatus" size="small" style="width: 118px" :options="[{ label: '全部状态', value: 'all' }, { label: '已核', value: 'verified' }, { label: '待核', value: 'pending' }]" />
-              <NInput v-model:value="myKeyword" size="small" clearable placeholder="搜索句子/作者/出处/标签" style="width: 220px" @keyup.enter="myPage = 1; loadMyLines()" />
+            <div class="dl-filter-bar" key="my-filter-bar">
+              <NSelect key="my-filter-cat" v-model:value="myFilterCat" clearable placeholder="全部分类" :options="myCatOptions" style="width: 150px" size="small" />
+              <NSelect key="my-filter-status" v-model:value="myFilterStatus" size="small" style="width: 118px" :options="[{ label: '全部状态', value: 'all' }, { label: '已核', value: 'verified' }, { label: '待核', value: 'pending' }]" />
+              <NInput key="my-filter-kw" v-model:value="myKeyword" size="small" clearable placeholder="搜索句子/作者/出处/标签" style="width: 220px" @keyup.enter="myPage = 1; loadMyLines()" />
               <NButton size="small" secondary @click="myPage = 1; loadMyLines()">查询</NButton>
               <span class="muted-sm" style="margin-left: auto">一键核对只处理你本人的待核私有句，不会触碰公共库</span>
             </div>
@@ -864,7 +864,7 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
         </NTabPane>
 
         <!-- 2. AI 生成与导入 -->
-        <NTabPane v-if="canAi" name="studio" tab="AI 生成与导入">
+        <NTabPane v-if="canAi" key="studio" name="studio" tab="AI 生成与导入">
           <NCard size="small" :bordered="false" style="background: var(--paper-bg-soft); margin-bottom: 14px">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap">
               <NSpace align="center" :size="10">
@@ -972,7 +972,7 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
         </NTabPane>
 
         <!-- 3. 公共句库 -->
-        <NTabPane name="library" tab="公共句库">
+        <NTabPane key="library" name="library" tab="公共句库">
           <NCard size="small" :bordered="false" style="background: var(--paper-bg-soft); margin-bottom: 12px">
             <div class="dl-section-head" style="margin-bottom: 8px">
               <div>
@@ -1001,11 +1001,11 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
           </div>
 
           <NCard size="small" :bordered="false" style="background: var(--paper-bg-soft); margin-top: 8px">
-            <div class="dl-filter-bar">
-              <NSelect v-model:value="filterCat" clearable placeholder="全部公共分类" :options="pubFilterCatOptions" style="width: 200px" size="small" />
-              <NSelect v-model:value="filterStatus" size="small" style="width: 138px" :options="pubStatusOptions" />
-              <NSelect v-model:value="filterOrigin" size="small" style="width: 132px" :options="[{ label: '全部来源', value: 'all' }, ...Object.entries(ORIGIN_LABELS).map(([value, label]) => ({ label, value }))]" />
-              <NInput v-model:value="keyword" size="small" clearable placeholder="搜索句子/角色/出处/标签" style="width: 210px" @keyup.enter="searchLines" @clear="searchLines" />
+            <div class="dl-filter-bar" key="pub-filter-bar">
+              <NSelect key="pub-filter-cat" v-model:value="filterCat" clearable placeholder="全部公共分类" :options="pubFilterCatOptions" style="width: 200px" size="small" />
+              <NSelect key="pub-filter-status" v-model:value="filterStatus" size="small" style="width: 138px" :options="pubStatusOptions" />
+              <NSelect key="pub-filter-origin" v-model:value="filterOrigin" size="small" style="width: 132px" :options="[{ label: '全部来源', value: 'all' }, ...Object.entries(ORIGIN_LABELS).map(([value, label]) => ({ label, value }))]" />
+              <NInput key="pub-filter-kw" v-model:value="keyword" size="small" clearable placeholder="搜索句子/角色/出处/标签" style="width: 210px" @keyup.enter="searchLines" @clear="searchLines" />
               <NButton size="small" secondary @click="searchLines">查询</NButton>
             </div>
           </NCard>
@@ -1050,7 +1050,7 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
         </NTabPane>
 
         <!-- 4. 投稿收编（仅 content:write） -->
-        <NTabPane v-if="canWrite" name="inbox" tab="投稿收编">
+        <NTabPane v-if="canWrite" key="inbox" name="inbox" tab="投稿收编">
           <NAlert type="info" :bordered="false" style="margin-bottom: 12px">
             这里只显示用户主动「推荐到公共库」的私有句。收编时选择公共分类（默认自动同步作者原分类名到公共库）并可立即 AI 核对，复制为独立公共句，不改动对方私有原句。
           </NAlert>
@@ -1089,7 +1089,7 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
         </NTabPane>
 
         <!-- 5. 偏好与提示词 -->
-        <NTabPane name="prefs" tab="偏好与提示词">
+        <NTabPane key="prefs" name="prefs" tab="偏好与提示词">
           <NCard size="small" title="我的出句偏好（按当前账号隔离保存）">
             <NForm label-placement="top" size="small">
               <NFormItem label="抽句来源（决定换一句从哪里抽）">

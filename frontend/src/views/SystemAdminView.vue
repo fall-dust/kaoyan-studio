@@ -241,7 +241,7 @@ async function onSubsystemsReorder(next: any[]) {
     <NSpin :show="loading">
       <NCard class="paper-card" :bordered="false">
         <NTabs v-model:value="activeTab" type="line" animated>
-          <NTabPane name="users" tab="用户与角色">
+          <NTabPane key="users" name="users" tab="用户与角色">
             <div style="overflow-x:auto">
               <table class="sys-table">
                 <thead><tr><th>用户</th><th>角色</th><th>启用状态</th><th>子系统权限</th><th style="width:320px">操作</th></tr></thead>
@@ -269,7 +269,7 @@ async function onSubsystemsReorder(next: any[]) {
           </NTabPane>
 
           <!-- 角色权限矩阵 -->
-          <NTabPane name="roles" tab="角色权限矩阵">
+          <NTabPane key="roles" name="roles" tab="角色权限矩阵">
             <NAlert type="info" :bordered="false" style="margin-bottom:14px">
               权限矩阵按角色维护权限码（permissionCodes），保存后立即清除旧绑定并按新列表写入。内置核心角色（OWNER 等）建议只读核对，新增自定义角色可用于精细岗位分工。
             </NAlert>
@@ -299,7 +299,7 @@ async function onSubsystemsReorder(next: any[]) {
           </NTabPane>
 
           <!-- 子系统与菜单 -->
-          <NTabPane name="structure" tab="子系统与菜单">
+          <NTabPane key="structure" name="structure" tab="子系统与菜单">
             <div style="display:grid; grid-template-columns: minmax(320px, 1fr) 1.5fr; gap:24px">
               <div>
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px">
@@ -348,7 +348,7 @@ async function onSubsystemsReorder(next: any[]) {
           </NTabPane>
 
           <!-- 审计与运行日志（与 /logs 独立页复用同一组件） -->
-          <NTabPane name="logs" tab="审计与运行日志">
+          <NTabPane key="logs" name="logs" tab="审计与运行日志">
             <OpsLogsPanel initial-tab="audit" />
           </NTabPane>
         </NTabs>

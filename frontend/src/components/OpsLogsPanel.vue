@@ -82,7 +82,7 @@ watch(activeTab, (v) => {
 
 <template>
   <NTabs v-model:value="activeTab" type="line">
-    <NTabPane name="logs" tab="运行日志（后端实时日志文件）">
+    <NTabPane key="logs" name="logs" tab="运行日志（后端实时日志文件）">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px">
         <NSpace size="small" align="center">
           <span class="muted-sm">日志通道：</span>
@@ -97,7 +97,7 @@ watch(activeTab, (v) => {
       </NSpin>
     </NTabPane>
 
-    <NTabPane name="audit" tab="安全审计（支持类型与关键词筛选）">
+    <NTabPane key="audit" name="audit" tab="安全审计（支持类型与关键词筛选）">
       <div style="display:flex; gap:10px; margin-bottom:12px; flex-wrap:wrap; align-items:center">
         <NInput v-model:value="auditAction" size="small" placeholder="操作类型，如 login / role / grade / delete" style="width:260px" clearable @keyup.enter="auditPage = 1; loadAudit()" />
         <NInput v-model:value="auditKeyword" size="small" placeholder="详情或对象关键词" style="width:240px" clearable @keyup.enter="auditPage = 1; loadAudit()" />
