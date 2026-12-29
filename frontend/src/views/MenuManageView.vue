@@ -46,12 +46,22 @@ function canWriteSpace(sid?: number | null): boolean {
   return !!uid && !!s && !!s.uid && String(s.uid) === String(uid)
 }
 const canEditSpace = computed(() => canWriteSpace(activeSubId.value))
+const canUseLibrary = computed(() => auth.hasPerm('library:own') || auth.hasPerm('content:write') || auth.hasPerm('system:admin'))
+function scopeOfMenu(m: any): 'USER' | 'SYSTEM' {
+  return m?.scopeType === 'USER' ? 'USER' : 'SYSTEM'
+}
+function layerRankOf(m: any): number { return scopeOfMenu(m) === 'USER' ? 1 : 0 }
+function canEditMenu(m: any): boolean {
+  if (!m) return false
+  if (scopeOfMenu(m) === 'USER') return canUseLibrary.value && !!auth.user?.uid && String(m.uid || '') === String(auth.user.uid)
+  return canWriteSpace(Number(m.subsystemId ?? activeSubId.value))
+}
 const writableSubsystemOptions = computed(() => app.subsystems.filter((s: any) => canWriteSpace(Number(s.id))).map(s => ({ label: s.name, value: Number(s.id) })))
 
 const spaceMenus = computed(() =>
   allMenus.value
     .filter(m => Number(m.subsystemId) === Number(activeSubId.value))
-    .sort((a, b) => Number(a.sortOrder || 0) - Number(b.sortOrder || 0) || Number(a.id) - Number(b.id)),
+    .sort((a, b) => layerRankOf(a) - layerRankOf(b) || Number(a.sortOrder || 0) - Number(b.sortOrder || 0) || Number(a.id) - Number(b.id)),
 )
 const hiddenCount = computed(() => spaceMenus.value.filter(m => m.hidden).length)
 const activeSpaceName = computed(() => app.subsystems.find((s: any) => Number(s.id) === Number(activeSubId.value))?.name || '未选择空间')
@@ -101,7 +111,7 @@ function otherMountsOfView(v: any, excludeIds?: Set<number>): { id: number; text
 const treeData = computed<TreeOption[]>(() => {
   const map = new Map<number, TreeOption & { raw: any; children?: TreeOption[] }>()
   for (const m of spaceMenus.value) {
-    map.set(Number(m.id), { key: Number(m.id), label: m.title, raw: m, children: [] })
+    map.set(Number(m.id), { key: Number(m.id), label: m.title, raw: m, draggable: canEditMenu(m), children: [] } as any)
   }
   const roots: (TreeOption & { children?: TreeOption[] })[] = []
   for (const node of map.values()) {
@@ -134,17 +144,22 @@ const parentSelectOptions = computed(() => {
       }
     }
   }
-  const opts: any[] = [{ label: '（顶层菜单：直接放在左侧空间下）', value: null }]
-  const walk = (nodes: TreeOption[], depth: number) => {
-    for (const n of nodes as any[]) {
-      if (banned.has(Number(n.key))) continue
-      if (n.raw?.nodeType === 'GROUP') {
-        opts.push({ label: `${depth ? '│  '.repeat(depth - 1) + '└─ ' : ''}${n.label}`, value: Number(n.key) })
-        if (n.children?.length) walk(n.children, depth + 1)
-      }
-    }
+  const editScope = scopeOfMenu(editForm.value || {})
+  const opts: any[] = [{ label: editScope === 'USER' ? '（个人层根级：排在公共菜单之后）' : '（公共骨架根级：直接放在空间左侧下）', value: null }]
+  // 直接从同层扁平分组计算缩进（避免跨层父链导致同层子分组不可达）
+  const sameGroups = spaceMenus.value.filter(m => m.nodeType === 'GROUP' && scopeOfMenu(m) === editScope)
+  const byId = new Map<number, any>(sameGroups.map(m => [Number(m.id), m]))
+  const depthOf = (m: any) => {
+    let d = 0; let p = m.parentId != null ? byId.get(Number(m.parentId)) : null
+    while (p && d < 30) { d++; p = p.parentId != null ? byId.get(Number(p.parentId)) : null }
+    return d
   }
-  walk(treeData.value, 0)
+  const ordered = [...sameGroups].sort((a, b) => depthOf(a) - depthOf(b) || Number(a.sortOrder || 0) - Number(b.sortOrder || 0))
+  for (const g of ordered) {
+    if (banned.has(Number(g.id))) continue
+    const d = depthOf(g)
+    opts.push({ label: `${d ? '│  '.repeat(d - 1) + '└─ ' : ''}${g.title}`, value: Number(g.id) })
+  }
   return opts
 })
 
@@ -180,12 +195,13 @@ function renderLabel(info: { option: TreeOption }): VNodeChild {
     h('span', { class: ['mm-node-name', m.hidden ? 'is-hidden' : ''], title: m.title }, m.title),
     countLeaves(n) ? h('span', { class: 'mm-child-count' }, `${countLeaves(n)} 项`) : null,
     m.hidden ? h(NTag, { size: 'tiny', type: 'default', bordered: false }, { default: () => '隐藏' }) : null,
+    scopeOfMenu(m) === 'USER' ? h(NTag, { size: 'tiny', type: 'success', bordered: false, round: true }, { default: () => '我的' }) : null,
   ])
 }
 
 function renderSuffix(info: { option: TreeOption }): VNodeChild {
   const m = (info.option as any).raw
-  if (!canEditSpace.value) return null
+  if (!canEditMenu(m)) return null
   const sibs = siblingsOf(m)
   const idx = sibs.findIndex(s => Number(s.id) === Number(m.id))
   const stop = (fn: () => void) => (e: Event) => { e.stopPropagation(); fn() }
@@ -215,7 +231,7 @@ function renderSuffix(info: { option: TreeOption }): VNodeChild {
   ]
 
   return h('div', { class: 'mm-row-ops', onClick: (e: Event) => e.stopPropagation() }, [
-    ...(isGroup ? [iconBtn('Plus', '在此分组下新建子菜单项', () => openModal(null, Number(m.id), 'PAGE'))] : []),
+    ...(isGroup ? [iconBtn('Plus', '在此分组下新建同层子菜单项', () => openModal(null, Number(m.id), 'PAGE'))] : []),
     h(NDropdown, {
       trigger: 'click', size: 'small', options: opts, placement: 'bottom-end',
       onSelect: (key: string) => onRowMenuSelect(key, m),
@@ -254,10 +270,27 @@ function onTreeDragStart(info: any) {
   const k = info?.node?.key ?? info?.options?.key
   draggingKey.value = k != null ? Number(k) : null
 }
+function canDropOn(dragRaw: any, pos: string, targetRaw: any): boolean {
+  if (!canEditMenu(dragRaw) || !targetRaw) return false
+  if (scopeOfMenu(dragRaw) !== scopeOfMenu(targetRaw)) return false
+  if (pos === 'inside') {
+    if (targetRaw.nodeType !== 'GROUP') return false
+    if (scopeOfMenu(dragRaw) === 'USER') return String(targetRaw.uid || '') === String(auth.user?.uid || '')
+    return true
+  }
+  const pid = targetRaw.parentId != null ? Number(targetRaw.parentId) : null
+  if (pid == null) return true
+  const parentRaw = spaceMenus.value.find(x => Number(x.id) === pid)
+  if (!parentRaw || scopeOfMenu(parentRaw) !== scopeOfMenu(dragRaw)) return false
+  if (scopeOfMenu(dragRaw) === 'USER') return String(parentRaw.uid || '') === String(auth.user?.uid || '')
+  return true
+}
+
 const onAllowDrop = (info: { dropPosition: 'before' | 'after' | 'inside'; node: TreeOption; phase: 'drag' | 'drop' }) => {
-  if (!canEditSpace.value) return false
   if (info.dropPosition === 'inside' && (info.node as any).raw?.nodeType !== 'GROUP') return false
   if (draggingKey.value == null || isNaN(draggingKey.value)) return true
+  const dragRaw = allMenus.value.find(m => Number(m.id) === Number(draggingKey.value))
+  if (!canDropOn(dragRaw, info.dropPosition, (info.node as any).raw)) return false
   const targetId = Number(info.node.key)
   if (targetId === draggingKey.value || isDescendant(targetId, draggingKey.value)) return false
   // inside 移入时展开目标分组所在的祖先链，避免多级移动后用户找不到节点
@@ -308,13 +341,17 @@ async function reloadMenus(silent = false) {
 function siblingsOf(m: any): any[] {
   const pid = m.parentId != null ? Number(m.parentId) : null
   return spaceMenus.value
-    .filter(x => (x.parentId != null ? Number(x.parentId) : null) === pid)
+    .filter(x => scopeOfMenu(x) === scopeOfMenu(m) && (x.parentId != null ? Number(x.parentId) : null) === pid)
     .sort((a, b) => Number(a.sortOrder || 0) - Number(b.sortOrder || 0) || Number(a.id) - Number(b.id))
 }
 
 // 批量提交排序/父子变更：先本地乐观更新让左侧立即同步，失败自动回滚
 async function commitReorder(items: { id: number; parentId: number | null; sortOrder: number }[]) {
   if (!items.length) return
+  if (!items.every(i => canEditMenu(allMenus.value.find(m => Number(m.id) === Number(i.id))))) {
+    message.warning('只能移动本人可管理的菜单节点')
+    return
+  }
   const prevSnapshot = allMenus.value.map(m => ({ ...m }))
   const byId = new Map(items.map(i => [Number(i.id), i]))
   allMenus.value = allMenus.value.map(m => {
@@ -339,8 +376,8 @@ async function onTreeDrop(info: TreeDropInfo) {
   const dragItem = flat.find(m => Number(m.id) === dragId)
   const targetItem = flat.find(m => Number(m.id) === targetId)
   if (!dragItem || !targetItem || dragId === targetId) return
-  if (pos === 'inside' && targetItem.nodeType !== 'GROUP') {
-    message.warning('视图或页面菜单下不能挂子菜单，只能拖入「分组」目录中部，或放在同级上方/下方调整顺序')
+  if (!canDropOn(dragItem, pos, targetItem)) {
+    message.warning('只能在同一归属层内调整：个人菜单只能在公共菜单之后与同层个人项排序，或移入本人个人分组；公共菜单也不能移入个人分组')
     return
   }
 
@@ -355,10 +392,11 @@ async function onTreeDrop(info: TreeDropInfo) {
   }
 
   const sibKey = (m: any) => (m.parentId != null ? Number(m.parentId) : null)
-  const oldSibs = flat.filter(m => sibKey(m) === oldParentId && Number(m.id) !== dragId).sort((a, b) => Number(a.sortOrder || 0) - Number(b.sortOrder || 0) || Number(a.id) - Number(b.id))
+  const sameLayer = (m: any) => scopeOfMenu(m) === scopeOfMenu(dragItem)
+  const oldSibs = flat.filter(m => sameLayer(m) && sibKey(m) === oldParentId && Number(m.id) !== dragId).sort((a, b) => Number(a.sortOrder || 0) - Number(b.sortOrder || 0) || Number(a.id) - Number(b.id))
   const newSibs = oldParentId === newParentId
     ? oldSibs
-    : flat.filter(m => sibKey(m) === newParentId && Number(m.id) !== dragId).sort((a, b) => Number(a.sortOrder || 0) - Number(b.sortOrder || 0) || Number(a.id) - Number(b.id))
+    : flat.filter(m => sameLayer(m) && sibKey(m) === newParentId && Number(m.id) !== dragId).sort((a, b) => Number(a.sortOrder || 0) - Number(b.sortOrder || 0) || Number(a.id) - Number(b.id))
 
   let insertAt = newSibs.length
   if (pos !== 'inside') {
@@ -390,13 +428,13 @@ async function moveSibling(m: any, dir: number) {
 
 async function moveToTop(m: any) {
   if (m.parentId == null) return
-  const topSibs = siblingsOf({ parentId: null }).filter(x => Number(x.id) !== Number(m.id))
+  const topSibs = siblingsOf({ parentId: null, scopeType: scopeOfMenu(m) }).filter(x => Number(x.id) !== Number(m.id))
   const items = [
-    ...topSibs.map((s, i) => ({ id: Number(s.id), parentId: null as number | null, sortOrder: (i + 1) * 10 })),
-    { id: Number(m.id), parentId: null as number | null, sortOrder: (topSibs.length + 1) * 10 },
+    { id: Number(m.id), parentId: null as number | null, sortOrder: 10 },
+    ...topSibs.map((s, i) => ({ id: Number(s.id), parentId: null as number | null, sortOrder: (i + 2) * 10 })),
   ]
   await commitReorder(items)
-  message.success(`已将「${m.title}」移到顶层，左侧已同步`)
+  message.success(`已将「${m.title}」移到${scopeOfMenu(m) === 'USER' ? '个人菜单区' : '公共菜单'}首位，左侧已同步`)
 }
 
 async function toggleHidden(m: any) {
@@ -404,6 +442,7 @@ async function toggleHidden(m: any) {
     await sysApi.updateMenu(Number(m.id), {
       id: Number(m.id),
       subsystemId: Number(m.subsystemId),
+      scopeType: scopeOfMenu(m),
       parentId: m.parentId != null ? Number(m.parentId) : null,
       title: m.title,
       shortLabel: m.shortLabel || null,
@@ -468,20 +507,29 @@ const mountModalShow = ref(false)
 const mountPresetView = ref<any | null>(null)
 const mountPresetParentId = ref<number | null>(null)
 
-function openModal(m?: any | null, defaultParentId?: number | null, defaultKind?: string) {
-  if (!m && (defaultKind === 'GROUP' || defaultKind === 'PAGE')) {
+function resolveNewMenuScope(defaultParentId?: number | null, explicitScope?: string | null): 'USER' | 'SYSTEM' {
+  if (defaultParentId != null) {
+    const p = allMenus.value.find(x => Number(x.id) === Number(defaultParentId))
+    if (p) return scopeOfMenu(p)
+  }
+  if (explicitScope === 'USER') return canUseLibrary.value ? 'USER' : 'SYSTEM'
+  if (explicitScope === 'SYSTEM') return canWriteSpace(activeSubId.value) ? 'SYSTEM' : 'USER'
+  return canWriteSpace(activeSubId.value) ? 'SYSTEM' : 'USER'
+}
+function normalizeEditParent() {
+  const opts = parentSelectOptions.value.map(o => o.value)
+  if (!opts.includes(editForm.value.parentId ?? null)) editForm.value.parentId = null
+}
+function openModal(m?: any | null, defaultParentId?: number | null, defaultKind?: string, defaultScopeType?: string | null) {
+  if (!m) {
+    const layer = resolveNewMenuScope(defaultParentId, defaultScopeType)
     editRawCfg.value = {}
     editForm.value = {
-      id: undefined, subsystemId: activeSubId.value, parentId: defaultParentId ?? null,
+      id: undefined, subsystemId: activeSubId.value, scopeType: layer, parentId: defaultParentId ?? null,
       title: '', shortLabel: '', icon: defaultKind === 'GROUP' ? 'Folder' : 'FileText',
-      nodeType: defaultKind, hidden: false, targetKind: 'view', viewKey: '', customUrl: '',
+      nodeType: defaultKind || 'PAGE', hidden: false, targetKind: 'view', viewKey: '', customUrl: '',
     }
-    showModal.value = true
-    return
-  }
-  if (!m) {
-    editRawCfg.value = {}
-    editForm.value = { id: undefined, subsystemId: activeSubId.value, parentId: defaultParentId ?? null, title: '', shortLabel: '', icon: 'FileText', nodeType: 'PAGE', hidden: false, targetKind: 'view', viewKey: '', customUrl: '' }
+    normalizeEditParent()
     showModal.value = true
     return
   }
@@ -494,7 +542,7 @@ function openModal(m?: any | null, defaultParentId?: number | null, defaultKind?
   else if (!m?.viewKey) targetKind = 'view'
 
   editForm.value = {
-    id: m.id, subsystemId: Number(m.subsystemId), parentId: m.parentId != null ? Number(m.parentId) : null,
+    id: m.id, subsystemId: Number(m.subsystemId), scopeType: scopeOfMenu(m), parentId: m.parentId != null ? Number(m.parentId) : null,
     title: m.title, shortLabel: m.shortLabel || '', icon: m.icon || 'Circle', nodeType: m.nodeType || 'PAGE', hidden: !!m.hidden,
     targetKind, viewKey: (linkedView?.viewKey || m.viewKey || ''), customUrl: cfg.url || '',
   }
@@ -538,10 +586,14 @@ async function saveModal() {
       cfg.url = u
     }
   }
+  const scopeType = editForm.value.scopeType === 'USER' ? 'USER' : 'SYSTEM'
+  if (scopeType === 'USER' && !canUseLibrary.value) { message.warning('当前账号无个人菜单管理权限'); return }
+  if (scopeType === 'SYSTEM' && !canWriteSpace(editForm.value.subsystemId)) { message.warning('无该空间公共骨架写权限，请改用个人菜单'); return }
   saving.value = true
   try {
     const body: any = {
       subsystemId: Number(editForm.value.subsystemId),
+      scopeType,
       parentId: editForm.value.parentId != null ? Number(editForm.value.parentId) : null,
       title: editForm.value.title.trim(),
       shortLabel: editForm.value.shortLabel?.trim() || null,
@@ -623,8 +675,11 @@ function openMountModal(v?: any | null, parentId?: number | null) {
           <span class="mm-label">管理空间</span>
           <NSelect v-model:value="activeSubId" :options="subsystemOptions" style="width:210px" size="small" />
         </div>
-        <NButton size="small" secondary @click="openMountModal(null)" v-if="canEditSpace">
-          <template #icon><AppIcon name="Layers" :size="14" /></template>挂载视图
+        <NButton size="small" secondary type="primary" ghost @click="openMountModal(null)" v-if="canUseLibrary">
+          <template #icon><AppIcon name="Layers" :size="14" /></template>{{ canEditSpace ? '挂载视图' : '挂载到我的菜单' }}
+        </NButton>
+        <NButton size="small" secondary v-if="canUseLibrary" @click="openModal(null, null, 'GROUP', 'USER')">
+          <template #icon><AppIcon name="FolderPlus" :size="14" /></template>我的分组
         </NButton>
         <NButton size="small" secondary type="primary" v-if="canEditSpace" @click="openModal(null, null, 'GROUP')">
           <template #icon><AppIcon name="FolderPlus" :size="14" /></template>新建分组
@@ -636,7 +691,7 @@ function openMountModal(v?: any | null, parentId?: number | null) {
     </div>
 
     <NAlert v-if="!canEditSpace" type="info" :bordered="false" style="margin-bottom:14px">
-      当前空间为公共空间或他人空间，只有空间所有者或管理员可以修改其菜单；如需自建可自由编辑的菜单体系，可在左侧空间轨底部点击「+」新建自己的空间。
+      当前空间的公共菜单骨架仅空间所有者或管理员可改。你可以点击「挂载到我的菜单」把自己的研习卷挂进本空间（带「我的」标识、仅你可见，排在公共菜单之后），也可用「我的分组」整理并拖拽排序自己的个人菜单。
     </NAlert>
 
     <div class="mm-layout">
@@ -657,7 +712,7 @@ function openMountModal(v?: any | null, parentId?: number | null) {
           <NTree
             v-model:expanded-keys="expandedKeys"
             :data="treeData"
-            :draggable="canEditSpace"
+            :draggable="canEditSpace || canUseLibrary"
             block-line
             block-node
             :expand-on-click="true"
@@ -671,7 +726,7 @@ function openMountModal(v?: any | null, parentId?: number | null) {
           <AppEmpty v-if="!treeData.length && !loading" description="该空间暂无菜单节点，点击右上角「新建分组」或「挂载视图」创建" style="padding:40px 0" />
         </div>
         <div class="mm-tree-foot">
-          拖拽提示：拖到行上方/下方调整顺序，拖到分组中部移入为子级（支持任意多级嵌套，自动防止循环父子）
+          拖拽提示：只能在同一归属层内拖拽排序或移入同层分组（公共骨架在前，「我的」个人菜单在后，互不干扰）
         </div>
       </div>
 
@@ -698,7 +753,7 @@ function openMountModal(v?: any | null, parentId?: number | null) {
             </div>
             <div style="display:flex; flex-direction:column; gap:4px; flex-shrink:0">
               <NButton size="tiny" quaternary type="primary" @click="router.push(`/view/${v.id}`)">打开</NButton>
-              <NButton v-if="canEditSpace" size="tiny" secondary @click="openMountModal(v)">挂载</NButton>
+              <NButton v-if="canUseLibrary" size="tiny" secondary @click="openMountModal(v)">挂载</NButton>
             </div>
           </div>
           <AppEmpty v-if="!filteredUnlinkedViews.length" size="small" :description="uvKeyword ? '没有匹配筛选条件的视图' : '当前可见视图均已挂到菜单'" style="padding:22px 0" />
@@ -711,7 +766,7 @@ function openMountModal(v?: any | null, parentId?: number | null) {
     </div>
 
     <!-- 新建 / 编辑菜单节点（Naive UI 组件） -->
-    <NModal v-model:show="showModal" preset="card" :title="editForm.id ? '编辑菜单节点' : (editForm.nodeType === 'GROUP' ? '新建分组目录' : '新建菜单项')" style="width:min(580px, 94vw)" :bordered="false">
+    <NModal v-model:show="showModal" preset="card" :title="(editForm.id ? '编辑菜单节点' : (editForm.nodeType === 'GROUP' ? '新建分组目录' : '新建菜单项')) + (editForm.scopeType === 'USER' ? '（我的个人菜单）' : '（公共骨架）')" style="width:min(580px, 94vw)" :bordered="false">
       <NForm label-placement="top">
         <div style="display:grid; grid-template-columns: 1.2fr 1fr; gap:12px">
           <NFormItem label="节点类型">
@@ -721,7 +776,7 @@ function openMountModal(v?: any | null, parentId?: number | null) {
             </NRadioGroup>
           </NFormItem>
           <NFormItem label="菜单所属空间" :feedback="editForm.id ? '已有菜单不跨空间迁移，避免子菜单归属错乱' : ''">
-            <NSelect v-model:value="editForm.subsystemId" :options="writableSubsystemOptions" :disabled="!!editForm.id" @update:value="() => { editForm.parentId = null }" />
+            <NSelect v-model:value="editForm.subsystemId" :options="editForm.scopeType === 'USER' ? subsystemOptions : writableSubsystemOptions" :disabled="!!editForm.id" @update:value="() => { editForm.parentId = null }" />
           </NFormItem>
         </div>
         <NFormItem label="上级分组（仅分组目录可作为父级；不选则放在空间根级，视图/页面下不可挂子菜单）">

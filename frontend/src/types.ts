@@ -90,6 +90,8 @@ export interface ViewItem {
 export interface MenuNode {
   id: number
   subsystemId?: number
+  scopeType?: 'SYSTEM' | 'USER' | string
+  uid?: string | null
   parentId?: number | null
   title: string
   shortLabel?: string

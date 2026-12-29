@@ -253,6 +253,12 @@ public class SubsystemService {
         subMapper.deleteById(id);
     }
 
+    private static final String SCOPE_SYSTEM = "SYSTEM";
+    private static final String SCOPE_USER = "USER";
+    private static final com.fasterxml.jackson.databind.ObjectMapper MENU_JSON = new com.fasterxml.jackson.databind.ObjectMapper();
+    private static final java.util.regex.Pattern VIEW_PATH_PATTERN =
+            java.util.regex.Pattern.compile("(?:^|/)(?:view|menu-view)/([^/?#]+)");
+
     public List<Map<String, Object>> menuTree(Long subsystemId, boolean includeHidden) {
         LambdaQueryWrapper<MenuNode> q = new LambdaQueryWrapper<>();
         if (subsystemId != null) q.eq(MenuNode::getSubsystemId, subsystemId);
@@ -263,32 +269,8 @@ public class SubsystemService {
             if (activeIds.isEmpty()) return new ArrayList<>();
             q.in(MenuNode::getSubsystemId, activeIds);
         }
-        if (!includeHidden) q.eq(MenuNode::getHidden, false);
-        q.orderByAsc(MenuNode::getSortOrder, MenuNode::getId);
-        List<MenuNode> all = menuMapper.selectList(q);
-        all = filterOtherPrivateSpaceMenus(all);
-        // 菜单项若指向某用户的私有视图，对非本人不可见（不在导航中泄露他人私有视图入口）
-        String curUid = CurrentUser.uidOrNull();
-        List<String> vks = all.stream().map(MenuNode::getViewKey).filter(k -> k != null && !k.isBlank()).distinct().toList();
-        Set<String> hiddenViewKeys = new HashSet<>();
-        if (curUid != null && !curUid.isBlank() && !vks.isEmpty()) {
-            String in = "(" + String.join(",", vks.stream().map(x -> "?").toList()) + ")";
-            for (Map<String, Object> row : jdbc.queryForList("SELECT view_key, scope_type, uid FROM studio_view_def WHERE view_key IN " + in, vks.toArray())) {
-                if ("USER".equals(String.valueOf(row.get("scope_type"))) && !curUid.equals(String.valueOf(row.get("uid")))) {
-                    hiddenViewKeys.add(String.valueOf(row.get("view_key")));
-                }
-            }
-        }
-        if (hiddenViewKeys.isEmpty()) return buildTree(all);
-        List<MenuNode> visibleNodes = all.stream().filter(n -> n.getViewKey() == null || !hiddenViewKeys.contains(n.getViewKey())).collect(Collectors.toList());
-        // 若某分组原本有子节点但子节点全部因私有视图被过滤，同步隐藏空壳分组
-        Set<Long> childParentIds = all.stream().map(MenuNode::getParentId).filter(Objects::nonNull).collect(Collectors.toSet());
-        Set<Long> remainParentIds = visibleNodes.stream().map(MenuNode::getParentId).filter(Objects::nonNull).collect(Collectors.toSet());
-        Set<Long> emptyGroups = childParentIds.stream().filter(pid -> !remainParentIds.contains(pid)).collect(Collectors.toSet());
-        if (!emptyGroups.isEmpty()) {
-            visibleNodes = visibleNodes.stream().filter(n -> !emptyGroups.contains(n.getId())).collect(Collectors.toList());
-        }
-        return buildTree(visibleNodes);
+        List<MenuNode> all = filterVisibleMenus(menuMapper.selectList(q), includeHidden);
+        return buildTree(all);
     }
 
     private List<MenuNode> filterOtherPrivateSpaceMenus(List<MenuNode> all) {
@@ -302,22 +284,137 @@ public class SubsystemService {
         return all.stream().filter(n -> n.getSubsystemId() == null || !hiddenSubIds.contains(n.getSubsystemId())).collect(Collectors.toList());
     }
 
+    /** 统一读过滤：空间可见 + 个人层仅本人可见 + 隐藏项按可管理范围放行 + 目标私有视图不泄露。树、扁平列表共用。 */
+    private List<MenuNode> filterVisibleMenus(List<MenuNode> raw, boolean includeHidden) {
+        List<MenuNode> all = filterOtherPrivateSpaceMenus(raw);
+        String curUid = CurrentUser.uidOrNull();
+        Map<Long, Subsystem> subMap = new HashMap<>();
+        for (Subsystem s : subMapper.selectList(null)) subMap.put(s.getId(), s);
+
+        List<MenuNode> scopeAndHidden = new ArrayList<>();
+        for (MenuNode n : all) {
+            if (isUserNode(n)) {
+                if (curUid == null || !curUid.equals(n.getUid())) continue;
+            }
+            if (Boolean.TRUE.equals(n.getHidden())) {
+                if (!includeHidden) continue;
+                if (!isUserNode(n) && !canWriteSpaceWith(subMap, n.getSubsystemId(), curUid)) continue;
+            }
+            scopeAndHidden.add(n);
+        }
+
+        Map<Long, Map<String, Object>> viewById = new HashMap<>();
+        Map<String, Map<String, Object>> viewByKey = new HashMap<>();
+        for (Map<String, Object> row : jdbc.queryForList("SELECT id, view_key, scope_type, uid FROM studio_view_def")) {
+            viewById.put(((Number) row.get("id")).longValue(), row);
+            if (row.get("view_key") != null) viewByKey.put(String.valueOf(row.get("view_key")), row);
+        }
+
+        List<MenuNode> visibleNodes = new ArrayList<>();
+        for (MenuNode n : scopeAndHidden) {
+            if (isForeignPrivateViewNode(n, curUid, viewById, viewByKey)) continue;
+            visibleNodes.add(n);
+        }
+        // 若某分组原本有可见子节点但子节点全部因私有目标视图被过滤，同步隐藏空壳分组（只在过滤后集合计算，不泄露他人个人节点存在）
+        Set<Long> childParentIds = scopeAndHidden.stream().map(MenuNode::getParentId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Set<Long> remainParentIds = visibleNodes.stream().map(MenuNode::getParentId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Set<Long> emptyGroups = childParentIds.stream().filter(pid -> !remainParentIds.contains(pid)).collect(Collectors.toSet());
+        if (!emptyGroups.isEmpty()) {
+            visibleNodes = visibleNodes.stream().filter(n -> !emptyGroups.contains(n.getId())).collect(Collectors.toList());
+        }
+        visibleNodes.sort(MenuLayerPolicy.flatDisplayComparator());
+        return visibleNodes;
+    }
+
     public List<MenuNode> menuMapperList(LambdaQueryWrapper<MenuNode> q) {
         List<MenuNode> all = menuMapper.selectList(q);
-        all = filterOtherPrivateSpaceMenus(all);
-        String curUid = CurrentUser.uidOrNull();
-        if (curUid == null || curUid.isBlank() || all.isEmpty()) return all;
-        List<String> vks = all.stream().map(MenuNode::getViewKey).filter(k -> k != null && !k.isBlank()).distinct().toList();
-        if (vks.isEmpty()) return all;
-        Set<String> hiddenViewKeys = new HashSet<>();
-        String in = "(" + String.join(",", vks.stream().map(x -> "?").toList()) + ")";
-        for (Map<String, Object> row : jdbc.queryForList("SELECT view_key, scope_type, uid FROM studio_view_def WHERE view_key IN " + in, vks.toArray())) {
-            if ("USER".equals(String.valueOf(row.get("scope_type"))) && !curUid.equals(String.valueOf(row.get("uid")))) {
-                hiddenViewKeys.add(String.valueOf(row.get("view_key")));
-            }
+        // 扁平列表（菜单管理、挂载选择、AI 清单）保留调用方可管理的隐藏项，由展示层自行跳过 hidden=true
+        return filterVisibleMenus(all, true);
+    }
+
+    /** 供 AI 工作台等内部读取「当前登录用户实际可见的菜单节点」（不含隐藏项与他人个人项）。 */
+    public List<MenuNode> listCurrentUserVisibleMenus() {
+        return menuMapperList(new LambdaQueryWrapper<MenuNode>()).stream()
+                .filter(n -> !Boolean.TRUE.equals(n.getHidden()))
+                .collect(Collectors.toList());
+    }
+
+    private boolean canWriteSpaceWith(Map<Long, Subsystem> subMap, Long subsystemId, String curUid) {
+        if (subsystemId == null) return false;
+        if (guard.isAdmin()) return true;
+        Subsystem s = subMap.get(subsystemId);
+        return s != null && curUid != null && curUid.equals(s.getUid());
+    }
+
+    private boolean isUserNode(MenuNode n) {
+        return MenuLayerPolicy.isUserNode(n);
+    }
+
+    private String scopeOf(MenuNode n) {
+        return isUserNode(n) ? SCOPE_USER : SCOPE_SYSTEM;
+    }
+
+    private boolean isForeignPrivateViewNode(MenuNode n, String curUid,
+                                             Map<Long, Map<String, Object>> viewById,
+                                             Map<String, Map<String, Object>> viewByKey) {
+        if ("GROUP".equals(n.getNodeType())) return false;
+        // 兼容历史按 view_key 过滤私有视图的规则
+        if (n.getViewKey() != null && !n.getViewKey().isBlank()) {
+            Map<String, Object> vkRow = viewByKey.get(n.getViewKey());
+            if (vkRow != null && isOtherUserView(vkRow, curUid)) return true;
         }
-        if (hiddenViewKeys.isEmpty()) return all;
-        return all.stream().filter(n -> n.getViewKey() == null || !hiddenViewKeys.contains(n.getViewKey())).collect(Collectors.toList());
+        Map<String, Object> target = resolveTargetViewMap(n, viewById, viewByKey);
+        return target != null && isOtherUserView(target, curUid);
+    }
+
+    private boolean isOtherUserView(Map<String, Object> v, String curUid) {
+        if (v == null || !SCOPE_USER.equals(String.valueOf(v.get("scope_type")))) return false;
+        String owner = v.get("uid") == null ? "" : String.valueOf(v.get("uid"));
+        return curUid == null || !curUid.equals(owner);
+    }
+
+    /** 与前端 AppShell.menuNodeToUrl 及 UndoService.menuMatchesView 一致：非空 cfg.url 优先，其次 cfg.viewId，最后 view_key。 */
+    private Map<String, Object> resolveTargetViewMap(MenuNode n, Map<Long, Map<String, Object>> byId,
+                                                     Map<String, Map<String, Object>> byKey) {
+        if ("GROUP".equals(n.getNodeType())) return null;
+        Map<String, Object> cfg = cfgMap(n.getConfigJson());
+        Object urlObj = cfg.get("url");
+        String url = urlObj == null ? "" : String.valueOf(urlObj).trim();
+        if (!url.isEmpty()) {
+            String path = url.split("[?#]", 2)[0];
+            java.util.regex.Matcher mt = VIEW_PATH_PATTERN.matcher(path);
+            if (!mt.find()) return null;
+            String token = mt.group(1);
+            if (token.matches("^\\d+$")) return byId.get(Long.valueOf(token));
+            return byKey.get(token);
+        }
+        Object vidObj = cfg.get("viewId");
+        if (vidObj != null && String.valueOf(vidObj).trim().matches("^\\d+(\\.0)?$")) {
+            double d = Double.parseDouble(String.valueOf(vidObj));
+            if (d > 0) return byId.get((long) d);
+        }
+        if (n.getViewKey() != null && !n.getViewKey().isBlank()) {
+            Map<String, Object> row = byKey.get(n.getViewKey());
+            if (row != null) return row;
+            String vk = n.getViewKey().trim();
+            if (vk.matches("^\\d+$")) return byId.get(Long.valueOf(vk));
+        }
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> cfgMap(Object raw) {
+        if (raw instanceof Map<?, ?> m) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> e : m.entrySet()) if (e.getKey() != null) out.put(String.valueOf(e.getKey()), e.getValue());
+            return out;
+        }
+        if (raw instanceof String s && !s.isBlank()) {
+            try {
+                return MENU_JSON.readValue(s, new com.fasterxml.jackson.core.type.TypeReference<LinkedHashMap<String, Object>>() {});
+            } catch (Exception ignored) {}
+        }
+        return new LinkedHashMap<>();
     }
 
     public List<Map<String, Object>> buildTree(List<MenuNode> all) {
@@ -326,6 +423,8 @@ public class SubsystemService {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", n.getId());
             m.put("subsystemId", n.getSubsystemId());
+            m.put("scopeType", scopeOf(n));
+            m.put("uid", isUserNode(n) ? n.getUid() : null);
             m.put("parentId", n.getParentId());
             m.put("title", n.getTitle());
             m.put("shortLabel", n.getShortLabel());
@@ -335,6 +434,7 @@ public class SubsystemService {
             m.put("hidden", n.getHidden());
             m.put("sortOrder", n.getSortOrder());
             m.put("config", n.getConfigJson());
+            m.put("configJson", n.getConfigJson());
             m.put("children", new ArrayList<Map<String, Object>>());
             byId.put(n.getId(), m);
         }
@@ -353,64 +453,211 @@ public class SubsystemService {
         return roots;
     }
 
-    @Transactional
-    public void saveMenuNode(MenuNode node) {
-        if (node.getSubsystemId() == null) throw new BizException("菜单必须指定所属子系统");
-        assertSpaceWritable(node.getSubsystemId());
-        if (node.getId() != null) {
-            MenuNode exist = menuMapper.selectById(node.getId());
-            if (exist == null) throw new BizException(404, "菜单不存在");
-            if (!Objects.equals(exist.getSubsystemId(), node.getSubsystemId())) assertSpaceWritable(exist.getSubsystemId());
+    private void assertPersonalPermission() {
+        String uid = CurrentUser.uid();
+        if (uid.isBlank() || !guard.canUseLibrary()) {
+            throw new BizException(403, "当前账号没有管理个人菜单的权限");
         }
+    }
+
+    private void assertSpaceVisibleForMount(Subsystem s, boolean requireActive) {
+        String uid = CurrentUser.uidOrNull();
+        boolean visible = s != null && (guard.isAdmin()
+                || (uid != null && (Objects.equals(s.getUid(), uid) || "PUBLIC".equals(s.getVisibility()))));
+        if (!visible) throw new BizException(403, "目标空间对你不可见，不能挂载菜单");
+        if (requireActive && !"ACTIVE".equals(s.getStatus())) {
+            throw new BizException(400, "目标空间未处于启用状态，不能挂载个人菜单");
+        }
+    }
+
+    /** 写入口校验目标视图可读性并返回规范化 view_key，保证私人视图权限不被菜单 URL 绕过，且能随删视图精确撤下。 */
+    private String validateAndCanonicalViewKey(String nodeType, String viewKey, Object configJson) {
+        String vk = viewKey != null && !viewKey.isBlank() ? viewKey.trim() : null;
+        if ("GROUP".equals(nodeType)) return vk;
+        MenuNode probe = new MenuNode();
+        probe.setNodeType(nodeType);
+        probe.setViewKey(vk);
+        probe.setConfigJson(configJson);
+        // 用统一优先级解析目标视图 ID（此处只需一次查询，直接按规则查库）
+        Long targetId = resolveTargetViewIdStrict(probe);
+        if (targetId == null) return vk;
+        guard.assertViewReadable(targetId);
+        Map<String, Object> v = guard.viewRow(targetId);
+        return v.get("view_key") != null ? String.valueOf(v.get("view_key")) : String.valueOf(v.get("id"));
+    }
+
+    private Long resolveTargetViewIdStrict(MenuNode n) {
+        Map<String, Object> cfg = cfgMap(n.getConfigJson());
+        Object urlObj = cfg.get("url");
+        String url = urlObj == null ? "" : String.valueOf(urlObj).trim();
+        if (!url.isEmpty()) {
+            String path = url.split("[?#]", 2)[0];
+            java.util.regex.Matcher mt = VIEW_PATH_PATTERN.matcher(path);
+            if (!mt.find()) return null; // 非视图路由的自定义功能链接，由目标页面自身权限保护
+            String token = mt.group(1);
+            if (token.matches("^\\d+$")) return Long.valueOf(token);
+            List<Map<String, Object>> rows = jdbc.queryForList("SELECT id FROM studio_view_def WHERE view_key=?", token);
+            if (rows.isEmpty()) throw new BizException(400, "挂载目标视图不存在：" + token);
+            return ((Number) rows.get(0).get("id")).longValue();
+        }
+        Object vidObj = cfg.get("viewId");
+        if (vidObj != null && !String.valueOf(vidObj).isBlank()) {
+            try {
+                double d = Double.parseDouble(String.valueOf(vidObj));
+                if (d > 0) return (long) d;
+            } catch (NumberFormatException ignored) {}
+            return null;
+        }
+        if (n.getViewKey() != null && !n.getViewKey().isBlank()) {
+            List<Map<String, Object>> rows = jdbc.queryForList("SELECT id FROM studio_view_def WHERE view_key=?", n.getViewKey());
+            if (!rows.isEmpty()) return ((Number) rows.get(0).get("id")).longValue();
+            if (n.getViewKey().trim().matches("^\\d+$")) {
+                Long lid = Long.valueOf(n.getViewKey().trim());
+                List<Map<String, Object>> byId = jdbc.queryForList("SELECT id FROM studio_view_def WHERE id=?", lid);
+                if (!byId.isEmpty()) return lid;
+            }
+        }
+        return null;
+    }
+
+    @Transactional
+    public MenuNode saveMenuNode(MenuNode node) {
+        if (node.getSubsystemId() == null) throw new BizException("菜单必须指定所属空间");
+        Subsystem sub = subMapper.selectById(node.getSubsystemId());
+        if (sub == null) throw new BizException(404, "目标空间不存在");
+
+        MenuNode exist = null;
+        String scopeType;
+        String ownerUid;
+        if (node.getId() != null) {
+            exist = menuMapper.selectById(node.getId());
+            if (exist == null) throw new BizException(404, "菜单不存在");
+            if (!Objects.equals(exist.getSubsystemId(), node.getSubsystemId())) {
+                throw new BizException(403, "菜单所属空间不可变更，请在目标空间重新挂载");
+            }
+            scopeType = scopeOf(exist);
+            ownerUid = exist.getUid();
+            if (node.getScopeType() != null && !node.getScopeType().isBlank()
+                    && !scopeType.equalsIgnoreCase(node.getScopeType().trim())) {
+                throw new BizException(403, "不允许变更菜单的公共/个人归属类型");
+            }
+            if (SCOPE_USER.equals(scopeType)) {
+                assertPersonalPermission();
+                assertSpaceVisibleForMount(sub, false);
+                if (!Objects.equals(exist.getUid(), CurrentUser.uid())) {
+                    throw new BizException(403, "只能修改本人的个人菜单");
+                }
+            } else {
+                assertSpaceWritable(exist.getSubsystemId());
+            }
+        } else {
+            String reqScope = node.getScopeType() == null || node.getScopeType().isBlank()
+                    ? SCOPE_SYSTEM : node.getScopeType().trim().toUpperCase();
+            if (!SCOPE_SYSTEM.equals(reqScope) && !SCOPE_USER.equals(reqScope)) {
+                throw new BizException(400, "菜单归属层只支持 SYSTEM（公共空间骨架）或 USER（个人菜单）");
+            }
+            scopeType = reqScope;
+            if (SCOPE_USER.equals(scopeType)) {
+                assertPersonalPermission();
+                assertSpaceVisibleForMount(sub, true);
+                ownerUid = CurrentUser.uid();
+                if (node.getUid() != null && !node.getUid().isBlank() && !ownerUid.equals(node.getUid())) {
+                    throw new BizException(403, "不能代其他用户创建个人菜单");
+                }
+            } else {
+                assertSpaceWritable(node.getSubsystemId());
+                ownerUid = null;
+            }
+        }
+
         if (node.getTitle() == null || node.getTitle().isBlank()) throw new BizException("菜单标题不能为空");
-        if (node.getNodeType() == null) node.setNodeType("PAGE");
-        if (!List.of("PAGE", "GROUP").contains(node.getNodeType())) throw new BizException("菜单类型只支持 PAGE / GROUP");
-        if (node.getHidden() == null) node.setHidden(false);
-        if (node.getIcon() == null || node.getIcon().isBlank()) node.setIcon("Circle");
-        String vk = node.getViewKey() != null && !node.getViewKey().isBlank() ? node.getViewKey().trim() : null;
-        if (node.getParentId() != null && Objects.equals(node.getParentId(), node.getId())) throw new BizException("父菜单不能是自身");
-        validateParentBelongsSameSubsystem(node.getParentId(), node.getSubsystemId());
-        if ("PAGE".equals(node.getNodeType()) && node.getId() != null) {
+        String nodeType = node.getNodeType() == null || node.getNodeType().isBlank()
+                ? (exist != null ? exist.getNodeType() : "PAGE") : node.getNodeType();
+        if (!List.of("PAGE", "GROUP").contains(nodeType)) throw new BizException("菜单类型只支持 PAGE / GROUP");
+        Boolean hidden = node.getHidden() != null ? node.getHidden() : (exist != null && Boolean.TRUE.equals(exist.getHidden()));
+        String icon = node.getIcon() != null && !node.getIcon().isBlank() ? node.getIcon()
+                : (exist != null && exist.getIcon() != null ? exist.getIcon() : "Circle");
+        String shortLabel = node.getShortLabel() != null ? node.getShortLabel() : (exist != null ? exist.getShortLabel() : null);
+        Object cfgObj = node.getConfigJson() != null ? node.getConfigJson() : (exist != null ? exist.getConfigJson() : null);
+
+        Long parentId = node.getParentId();
+        if (parentId != null && Objects.equals(parentId, node.getId())) throw new BizException("父菜单不能是自身");
+        MenuNode parent = validateParentBelongsSameSubsystem(parentId, node.getSubsystemId());
+        MenuLayerPolicy.validateParentScope(scopeType, ownerUid, parent);
+        assertMenuAcyclicAgainstDb(node.getId(), parentId, node.getSubsystemId(), null);
+
+        if ("PAGE".equals(nodeType) && node.getId() != null) {
             Integer childCnt = jdbc.queryForObject("SELECT COUNT(*) FROM studio_menu_node WHERE parent_id=?", Integer.class, node.getId());
             if (childCnt != null && childCnt > 0) throw new BizException("该分组下仍有 " + childCnt + " 个子菜单，请先移走子菜单后再改为页面菜单");
         }
 
-        if (node.getId() == null) {
-            assertMenuAcyclicAgainstDb(node.getId(), node.getParentId(), node.getSubsystemId(), null);
-            if (node.getSortOrder() == null) {
-                Integer max = jdbc.queryForObject("SELECT MAX(sort_order) FROM studio_menu_node WHERE subsystem_id=? AND parent_id <=> ?",
-                        Integer.class, node.getSubsystemId(), node.getParentId());
-                node.setSortOrder((max == null ? 0 : max) + 10);
+        String canonicalVk = validateAndCanonicalViewKey(nodeType, node.getViewKey(), cfgObj);
+        String cfgJsonStr = cfgObj == null ? null : (cfgObj instanceof String cs ? cs : toJson(cfgObj));
+
+        // 个人挂载幂等：同一挂载请求号重复提交返回已存在节点，不产生重复菜单
+        if (node.getId() == null && SCOPE_USER.equals(scopeType)) {
+            Object ridObj = cfgMap(cfgObj).get("mountRequestId");
+            String rid = ridObj == null ? "" : String.valueOf(ridObj).trim();
+            if (!rid.isEmpty()) {
+                List<Long> dup = jdbc.queryForList(
+                        "SELECT id FROM studio_menu_node WHERE scope_type='USER' AND uid=? AND subsystem_id=? " +
+                                "AND JSON_UNQUOTE(JSON_EXTRACT(config_json, '$.mountRequestId'))=? LIMIT 1",
+                        Long.class, ownerUid, node.getSubsystemId(), rid.substring(0, Math.min(64, rid.length())));
+                if (!dup.isEmpty()) {
+                    node.setId(dup.get(0));
+                    return menuMapper.selectById(dup.get(0));
+                }
             }
-            node.setViewKey(vk);
-            menuMapper.insert(node);
-        } else {
-            MenuNode cur = menuMapper.selectById(node.getId());
-            if (cur == null) throw new BizException(404, "菜单不存在");
-            assertMenuAcyclicAgainstDb(cur.getId(), node.getParentId(), node.getSubsystemId(), null);
-            cur.setTitle(node.getTitle());
-            if (node.getShortLabel() != null) cur.setShortLabel(node.getShortLabel());
-            if (node.getIcon() != null) cur.setIcon(node.getIcon());
-            if (node.getNodeType() != null) cur.setNodeType(node.getNodeType());
-            if (node.getHidden() != null) cur.setHidden(node.getHidden());
-            if (node.getSubsystemId() != null) cur.setSubsystemId(node.getSubsystemId());
-            if (node.getSortOrder() != null) cur.setSortOrder(node.getSortOrder());
-            if (node.getConfigJson() != null) cur.setConfigJson(node.getConfigJson());
-            menuMapper.updateById(cur);
-            // parent_id 与 view_key 允许显式置 NULL，必须走 JdbcTemplate 直写
-            jdbc.update("UPDATE studio_menu_node SET parent_id=?, view_key=?, short_label=? WHERE id=?",
-                    node.getParentId(), vk, node.getShortLabel() != null ? node.getShortLabel() : cur.getShortLabel(), cur.getId());
-            node.setId(cur.getId());
         }
+
+        Integer sortOrder;
+        if (SCOPE_USER.equals(scopeType)) {
+            if (exist != null) {
+                sortOrder = node.getSortOrder() != null ? node.getSortOrder() : exist.getSortOrder();
+            } else {
+                // 个人层独立顺序：不取公共空间 sort_order 作基准
+                Integer max = jdbc.queryForObject(
+                        "SELECT MAX(sort_order) FROM studio_menu_node WHERE scope_type='USER' AND uid=? AND subsystem_id=? AND parent_id <=> ?",
+                        Integer.class, ownerUid, node.getSubsystemId(), parentId);
+                sortOrder = (max == null ? 0 : max) + 10;
+            }
+        } else {
+            if (node.getSortOrder() != null) sortOrder = node.getSortOrder();
+            else {
+                Integer max = jdbc.queryForObject(
+                        "SELECT MAX(sort_order) FROM studio_menu_node WHERE scope_type='SYSTEM' AND subsystem_id=? AND parent_id <=> ?",
+                        Integer.class, node.getSubsystemId(), parentId);
+                sortOrder = (max == null ? 0 : max) + 10;
+            }
+        }
+
+        if (node.getId() == null) {
+            jdbc.update("INSERT INTO studio_menu_node(subsystem_id, scope_type, uid, parent_id, title, short_label, icon, view_key, node_type, hidden, sort_order, config_json) " +
+                            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    node.getSubsystemId(), scopeType, ownerUid, parentId, node.getTitle().trim(), shortLabel, icon, canonicalVk, nodeType, hidden, sortOrder, cfgJsonStr);
+            Long newId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+            node.setId(newId);
+        } else {
+            // scope_type、uid、subsystem_id 一律不写更新语句；WHERE 再带 scope 防并发越界
+            jdbc.update("UPDATE studio_menu_node SET parent_id=?, title=?, short_label=?, icon=?, view_key=?, node_type=?, hidden=?, sort_order=?, config_json=? " +
+                            "WHERE id=? AND scope_type=?",
+                    parentId, node.getTitle().trim(), shortLabel, icon, canonicalVk, nodeType, hidden, sortOrder, cfgJsonStr, exist.getId(), scopeType);
+        }
+        node.setScopeType(scopeType);
+        node.setUid(ownerUid);
+        node.setParentId(parentId);
+        node.setViewKey(canonicalVk);
+        node.setSortOrder(sortOrder);
+        return menuMapper.selectById(node.getId());
     }
 
-    private void validateParentBelongsSameSubsystem(Long parentId, Long subsystemId) {
-        if (parentId == null) return;
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT subsystem_id, node_type FROM studio_menu_node WHERE id=?", parentId);
-        if (rows.isEmpty()) throw new BizException("父级菜单不存在：" + parentId);
-        Long pSub = rows.get(0).get("subsystem_id") != null ? ((Number) rows.get(0).get("subsystem_id")).longValue() : null;
-        if (!Objects.equals(pSub, subsystemId)) throw new BizException("父级菜单必须属于同一空间");
-        if (!"GROUP".equals(rows.get(0).get("node_type"))) throw new BizException("视图或页面菜单下不能挂子菜单，请选择「分组」目录作为父级（或挂在空间根级）");
+    private MenuNode validateParentBelongsSameSubsystem(Long parentId, Long subsystemId) {
+        if (parentId == null) return null;
+        MenuNode p = menuMapper.selectById(parentId);
+        if (p == null) throw new BizException("父级菜单不存在：" + parentId);
+        if (!Objects.equals(p.getSubsystemId(), subsystemId)) throw new BizException("父级菜单必须属于同一空间");
+        if (!"GROUP".equals(p.getNodeType())) throw new BizException("视图或页面菜单下不能挂子菜单，请选择「分组」目录作为父级（或挂在空间根级）");
+        return p;
     }
 
     private void assertMenuAcyclicAgainstDb(Long movingId, Long parentId, Long subsystemId, Map<Long, Long> overrides) {
@@ -423,7 +670,6 @@ public class SubsystemService {
             parentMap.put(id, pid == null ? null : ((Number) pid).longValue());
             subMap.put(id, ((Number) r.get("subsystem_id")).longValue());
         }
-        subMap.putIfAbsent(subsystemId < 0 ? Long.MIN_VALUE : subsystemId, subsystemId);
         Map<Long, Long> ov = overrides != null ? overrides : Map.of();
         if (movingId != null) {
             subMap.put(movingId, subsystemId);
@@ -433,7 +679,6 @@ public class SubsystemService {
                 throw new BizException(e.getMessage());
             }
         } else {
-            // 新建节点尚未入库，只需确认从 parentId 向上不会绕回自身（自环已由父级存在检查排除，父级链自身若有环一并拦截）
             Long cur = parentId;
             Set<Long> seen = new HashSet<>();
             while (cur != null && seen.add(cur)) cur = parentMap.get(cur);
@@ -444,71 +689,192 @@ public class SubsystemService {
         }
     }
 
+    /** 公共排序接口只改 SYSTEM 公共骨架顺序，不碰任何个人挂载节点。 */
     @Transactional
     public void reorderMenus(Long subsystemId, List<Long> orderedIds) {
         assertSpaceWritable(subsystemId);
+        if (orderedIds == null || orderedIds.isEmpty()) return;
+        List<Long> ids = orderedIds.stream().distinct().toList();
+        for (Long id : ids) {
+            Map<String, Object> row = loadMenuScopeRow(id);
+            if (row == null || !SCOPE_SYSTEM.equals(String.valueOf(row.get("scope_type")))
+                    || !subsystemId.equals(((Number) row.get("subsystem_id")).longValue())) {
+                throw new BizException(403, "公共菜单排序只能提交当前空间下的公共菜单节点");
+            }
+        }
         int ord = 10;
-        for (Long mid : orderedIds) {
-            jdbc.update("UPDATE studio_menu_node SET sort_order=? WHERE id=? AND subsystem_id=?", ord, mid, subsystemId);
+        for (Long mid : ids) {
+            jdbc.update("UPDATE studio_menu_node SET sort_order=? WHERE id=? AND subsystem_id=? AND scope_type='SYSTEM'", ord, mid, subsystemId);
             ord += 10;
         }
     }
 
-    /** 菜单树拖拽落点批量持久化：同时更新 parent_id 与同级 sort_order（含移到根级 parent_id=NULL），事务内防环与跨空间保护。 */
+    /**
+     * 拖拽/上下移持久化：USER 个人节点只认本人且只动个人层，SYSTEM 公共节点需空间写权限且只动公共层。
+     * 先全量校验再统一写入，任何越权项都整批拒绝，不留半提交。
+     */
     @Transactional
     public void moveMenuItems(List<Map<String, Object>> items) {
         if (items == null || items.isEmpty()) return;
+        List<MenuNode> all = menuMapper.selectList(null);
+        Map<Long, MenuNode> byId = new HashMap<>();
         Map<Long, Long> parentMap = new HashMap<>();
         Map<Long, Long> subMap = new HashMap<>();
-        Map<Long, String> typeMap = new HashMap<>();
-        for (Map<String, Object> r : jdbc.queryForList("SELECT id, parent_id, subsystem_id, node_type FROM studio_menu_node")) {
-            Long id = ((Number) r.get("id")).longValue();
-            Object pid = r.get("parent_id");
-            parentMap.put(id, pid == null ? null : ((Number) pid).longValue());
-            subMap.put(id, ((Number) r.get("subsystem_id")).longValue());
-            typeMap.put(id, String.valueOf(r.get("node_type")));
+        for (MenuNode n : all) {
+            byId.put(n.getId(), n);
+            parentMap.put(n.getId(), n.getParentId());
+            subMap.put(n.getId(), n.getSubsystemId());
         }
-        Set<Long> touchedSubs = new HashSet<>();
+        String curUid = CurrentUser.uid();
+
+        Set<Long> seenIds = new HashSet<>();
         for (Map<String, Object> it : items) {
+            if (it == null || it.get("id") == null) throw new BizException(400, "移动项缺少菜单 id");
             Long id = Long.valueOf(String.valueOf(it.get("id")));
-            if (subMap.containsKey(id)) touchedSubs.add(subMap.get(id));
+            if (!seenIds.add(id)) throw new BizException(400, "同一菜单不能在一次移动中重复提交：" + id);
+            MenuNode row = byId.get(id);
+            if (row == null) throw new BizException(404, "菜单不存在：" + id);
+            if (SCOPE_USER.equals(scopeOf(row))) {
+                assertPersonalPermission();
+                if (!curUid.equals(row.getUid())) throw new BizException(403, "只能移动本人的个人菜单");
+            } else {
+                assertSpaceWritable(row.getSubsystemId());
+            }
         }
-        for (Long sid : touchedSubs) assertSpaceWritable(sid);
+
         Map<Long, Long> overrides = MenuTreeOrder.mergeOverrides(items);
         for (Map<String, Object> it : items) {
             Long id = Long.valueOf(String.valueOf(it.get("id")));
+            MenuNode row = byId.get(id);
             Long pid = overrides.get(id);
-            if (pid != null && !"GROUP".equals(typeMap.get(pid))) {
-                throw new BizException("视图或页面菜单下不能挂子菜单，只能移到「分组」目录内或同级位置");
-            }
             try {
                 MenuTreeOrder.validateMove(id, pid, subMap, parentMap, overrides);
             } catch (IllegalArgumentException e) {
                 throw new BizException(e.getMessage());
             }
-            Integer so = it.get("sortOrder") != null ? Integer.valueOf(String.valueOf(it.get("sortOrder"))) : 0;
-            jdbc.update("UPDATE studio_menu_node SET parent_id=?, sort_order=? WHERE id=?", pid, so, id);
+            MenuNode parent = pid == null ? null : byId.get(pid);
+            if (pid != null && (parent == null || !"GROUP".equals(parent.getNodeType()))) {
+                throw new BizException("视图或页面菜单下不能挂子菜单，只能移到「分组」目录内或同级位置");
+            }
+            if (SCOPE_USER.equals(scopeOf(row))) {
+                MenuLayerPolicy.validateParentScope(SCOPE_USER, curUid, parent);
+            } else {
+                MenuLayerPolicy.validateParentScope(SCOPE_SYSTEM, null, parent);
+            }
         }
+
+        // 先落所有移动项的 parent_id（仍按层加 SQL WHERE 保护），再按目标父级分组重排该层个人/公共顺序
+        for (Map<String, Object> it : items) {
+            Long id = Long.valueOf(String.valueOf(it.get("id")));
+            Long pid = overrides.get(id);
+            jdbc.update("UPDATE studio_menu_node SET parent_id=? WHERE id=? AND scope_type=?",
+                    pid, id, scopeOf(byId.get(id)));
+        }
+
+        // 按 (scopeType, subsystemId, targetParentId) 分组整理顺序，补齐未在 payload 中的同层兄弟保持原有相对位置排后
+        record GroupKey(String scope, Long subId, Long pid, String uid) {}
+        Map<GroupKey, List<Long>> orderedPayload = new LinkedHashMap<>();
+        for (Map<String, Object> it : items) {
+            Long id = Long.valueOf(String.valueOf(it.get("id")));
+            MenuNode row = byId.get(id);
+            Long pid = overrides.get(id);
+            GroupKey gk = new GroupKey(scopeOf(row), row.getSubsystemId(), pid, isUserNode(row) ? row.getUid() : null);
+            orderedPayload.computeIfAbsent(gk, k -> new ArrayList<>()).add(id);
+        }
+        for (Map.Entry<GroupKey, List<Long>> e : orderedPayload.entrySet()) {
+            GroupKey gk = e.getKey();
+            List<Long> idsInOrder = new ArrayList<>(e.getValue());
+            // 同组内按提交 sortOrder 排序（无 sortOrder 保持 payload 相对顺序）
+            Map<Long, Integer> sortHint = new HashMap<>();
+            for (Map<String, Object> it : items) {
+                Long id = Long.valueOf(String.valueOf(it.get("id")));
+                sortHint.put(id, it.get("sortOrder") != null ? Integer.valueOf(String.valueOf(it.get("sortOrder"))) : 0);
+            }
+            idsInOrder.sort(Comparator.comparingInt(id -> sortHint.getOrDefault(id, 0)));
+            // 追加目标父级下未出现在本批 payload 的现有同层兄弟，防止部分提交覆盖顺序时出现重复序号
+            Set<Long> inBatch = new HashSet<>(idsInOrder);
+            List<MenuNode> unmentioned = new ArrayList<>();
+            for (MenuNode n : all) {
+                if (inBatch.contains(n.getId())) continue;
+                if (!gk.scope().equals(scopeOf(n)) || !Objects.equals(gk.subId(), n.getSubsystemId())) continue;
+                if (SCOPE_USER.equals(gk.scope()) && !Objects.equals(gk.uid(), n.getUid())) continue;
+                Long effPid = overrides.containsKey(n.getId()) ? overrides.get(n.getId()) : n.getParentId();
+                if (!Objects.equals(effPid, gk.pid())) continue;
+                unmentioned.add(n);
+            }
+            unmentioned.sort(Comparator.comparing((MenuNode n) -> n.getSortOrder() == null ? 0 : n.getSortOrder()).thenComparing(MenuNode::getId));
+            for (MenuNode n : unmentioned) idsInOrder.add(n.getId());
+
+            int ord = 10;
+            for (Long id : idsInOrder) {
+                if (SCOPE_USER.equals(gk.scope())) {
+                    jdbc.update("UPDATE studio_menu_node SET sort_order=? WHERE id=? AND scope_type='USER' AND uid=?", ord, id, gk.uid());
+                } else {
+                    jdbc.update("UPDATE studio_menu_node SET sort_order=? WHERE id=? AND scope_type='SYSTEM'", ord, id);
+                }
+                ord += 10;
+            }
+        }
+    }
+
+    private Map<String, Object> loadMenuScopeRow(Long id) {
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT id, subsystem_id, scope_type, uid FROM studio_menu_node WHERE id=?", id);
+        return rows.isEmpty() ? null : rows.get(0);
     }
 
     @Transactional
     public void deleteMenuNode(Long id) {
         MenuNode target = menuMapper.selectById(id);
         if (target == null) return;
-        assertSpaceWritable(target.getSubsystemId());
+        String curUid = CurrentUser.uid();
+        boolean userNode = isUserNode(target);
+        if (userNode) {
+            assertPersonalPermission();
+            if (!curUid.equals(target.getUid())) throw new BizException(403, "只能删除本人的个人菜单");
+        } else {
+            assertSpaceWritable(target.getSubsystemId());
+        }
+
         List<MenuNode> all = menuMapper.selectList(new LambdaQueryWrapper<MenuNode>().eq(MenuNode::getSubsystemId, target.getSubsystemId()));
-        Set<Long> toDelete = new HashSet<>();
-        toDelete.add(id);
+        Set<Long> candidateIds = new HashSet<>();
+        candidateIds.add(id);
         boolean changed = true;
         while (changed) {
             changed = false;
             for (MenuNode n : all) {
-                if (n.getParentId() != null && toDelete.contains(n.getParentId()) && !toDelete.contains(n.getId())) {
-                    toDelete.add(n.getId());
+                if (n.getParentId() != null && candidateIds.contains(n.getParentId()) && !candidateIds.contains(n.getId())) {
+                    candidateIds.add(n.getId());
                     changed = true;
                 }
             }
         }
-        for (Long mid : toDelete) menuMapper.deleteById(mid);
+
+        List<Long> toDelete = new ArrayList<>();
+        List<Long> nonOwnedSurvivors = new ArrayList<>();
+        for (MenuNode n : all) {
+            if (!candidateIds.contains(n.getId())) continue;
+            if (userNode) {
+                // 个人分组按契约只含本人个人节点；若发现历史异常跨归属子节点，绝不越权删除，提升到被删节点父级
+                if (isUserNode(n) && curUid.equals(n.getUid())) toDelete.add(n.getId());
+                else nonOwnedSurvivors.add(n.getId());
+            } else {
+                // 删除公共分组只清理 SYSTEM 公共节点；异常挂在下面的 USER 个人节点保留并提升，不误伤他人
+                if (!isUserNode(n)) toDelete.add(n.getId());
+                else nonOwnedSurvivors.add(n.getId());
+            }
+        }
+        if (!nonOwnedSurvivors.isEmpty()) {
+            String marks = String.join(",", Collections.nCopies(nonOwnedSurvivors.size(), "?"));
+            List<Object> args = new ArrayList<>();
+            args.add(null);
+            args.addAll(nonOwnedSurvivors);
+            jdbc.update("UPDATE studio_menu_node SET parent_id=? WHERE id IN (" + marks + ")", args.toArray());
+        }
+        for (Long mid : toDelete) {
+            if (userNode) jdbc.update("DELETE FROM studio_menu_node WHERE id=? AND scope_type='USER' AND uid=?", mid, curUid);
+            else jdbc.update("DELETE FROM studio_menu_node WHERE id=? AND scope_type='SYSTEM'", mid);
+        }
     }
 }
+
+

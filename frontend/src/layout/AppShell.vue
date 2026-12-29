@@ -261,7 +261,15 @@ function menuNodeToUrl(m: any): string {
   if (!base) return ''
   // 空间变量作为兜底默认值注入；菜单 URL 自带参数优先，cfg.query 最高优先级
   const u = new URL(base, window.location.origin)
+  // 显式绑定研习卷的菜单（cfg.viewId、数字 viewKey 或 /view/... 路径）不被空间 env.viewId 劫持；scope 等其它空间变量仍兜底注入
+  const bindsFixedView = (m.nodeType !== 'GROUP') && (
+    (cfg.viewId != null && Number(cfg.viewId) > 0)
+    || /^\/menu-view\/[^/]/.test(u.pathname)
+    || /^\/view\/[^/]/.test(u.pathname)
+    || /^\d+$/.test(String(m.viewKey || ''))
+  )
   for (const [k, v] of Object.entries(env)) {
+    if (k === 'viewId' && bindsFixedView) continue
     if (k && v !== '' && v != null && !u.searchParams.has(k)) u.searchParams.set(k, String(v))
   }
   if (cfg.query && typeof cfg.query === 'object') {
@@ -307,6 +315,10 @@ function isRailActive(to: string) {
 function compareMenuSibling(a: any, b: any): number {
   const ra = a.raw || a
   const rb = b.raw || b
+  // 公共骨架（SYSTEM）在前，本人个人挂载（USER）成块在后；各层内部再按 sortOrder、id 排
+  const la = ra.scopeType === 'USER' ? 1 : 0
+  const lb = rb.scopeType === 'USER' ? 1 : 0
+  if (la !== lb) return la - lb
   const so = Number(ra.sortOrder || 0) - Number(rb.sortOrder || 0)
   if (so !== 0) return so
   return Number(ra.id || 0) - Number(rb.id || 0)
@@ -468,6 +480,7 @@ function canWriteSpaceObj(s: any): boolean {
   return !!uid && !!s.uid && String(s.uid) === String(uid)
 }
 const canWriteActiveSpace = computed(() => canWriteSpaceObj(activeSubObj.value))
+const canUseLibrary = computed(() => auth.hasPerm('library:own') || auth.hasPerm('content:write') || auth.hasPerm('system:admin'))
 
 /* ================= 空间自建与空间变量（入口：空间轨 + / 菜单面板空间设置） ================= */
 const spaceModalShow = ref(false)
@@ -482,6 +495,7 @@ const spaceCtxOptions = computed(() => {
   const s = spaceCtxSpace.value
   if (!s) return []
   return [
+    ...(canUseLibrary.value ? [{ label: '挂载视图到我的菜单…', key: 'mount-personal' }] : []),
     { label: '隐藏空间（仅对自己）', key: 'hide' },
     { label: canWriteSpaceObj(s) ? '空间设置' : '查看空间设置（只读）', key: 'settings' },
   ]
@@ -516,6 +530,7 @@ function onSpaceContextSelect(key: string) {
   spaceCtxShow.value = false
   if (!s) return
   if (key === 'hide') setSpaceHiddenLocal(s, true)
+  else if (key === 'mount-personal') { mountSubId.value = Number(s.id); mountMenuShow.value = true }
   else if (key === 'settings') { editingSpace.value = s; spaceModalShow.value = true }
 }
 const mountMenuShow = ref(false)
@@ -802,6 +817,14 @@ function doSearch() {
           </template>
           {{ canWriteActiveSpace ? '空间设置（名称 / 可见范围 / 空间变量）' : '查看空间设置（只读：名称 / 可见范围 / 空间变量）' }}
         </NTooltip>
+        <NTooltip v-if="activeSubObj && canUseLibrary" placement="bottom">
+          <template #trigger>
+            <NButton quaternary size="tiny" circle class="mp-head-btn" aria-label="挂载视图到我的菜单" data-testid="header-mount-view-btn" @click="openMountForActiveSpace">
+              <template #icon><AppIcon name="Layers" :size="14" /></template>
+            </NButton>
+          </template>
+          {{ canWriteActiveSpace ? '挂载视图到当前空间（可选公共骨架或个人菜单）' : '挂载视图到我的菜单（挂在当前空间左侧，仅你可见）' }}
+        </NTooltip>
         <NTooltip placement="bottom">
           <template #trigger>
             <NButton quaternary size="tiny" circle class="mp-head-btn" aria-label="收起菜单面板" @click="togglePanel">
@@ -829,14 +852,13 @@ function doSearch() {
           <div v-else class="mp-empty">
             <AppIcon name="Inbox" :size="28" style="color:var(--ink-muted);margin-bottom:10px" />
             <div style="font-size:13px;color:var(--ink-secondary);margin-bottom:6px">当前空间暂未配置菜单</div>
-            <div style="font-size:11.5px;color:var(--ink-muted);line-height:1.6;margin-bottom:14px">可在菜单管理中新建多级分组，或从视图池挂载视图</div>
-            <template v-if="canWriteActiveSpace">
+            <div style="font-size:11.5px;color:var(--ink-muted);line-height:1.6;margin-bottom:14px">可在菜单管理中整理个人菜单，或把自己的研习卷挂载到当前空间（仅你可见）</div>
+            <template v-if="canUseLibrary">
               <NSpace :size="6" justify="center">
                 <NButton size="tiny" type="primary" secondary data-testid="empty-mount-view-btn" @click="openMountForActiveSpace">挂载视图</NButton>
                 <NButton size="tiny" secondary @click="router.push('/menus')">去菜单管理</NButton>
               </NSpace>
             </template>
-            <NButton v-else-if="auth.hasPerm('system:admin')" size="tiny" type="primary" secondary @click="router.push('/menus')">去菜单管理配置</NButton>
             <NButton v-else size="tiny" secondary @click="router.push('/views')">前往视图库</NButton>
           </div>
         </NScrollbar>

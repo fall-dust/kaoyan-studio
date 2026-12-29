@@ -98,17 +98,16 @@ public class SubsystemController {
 
     @PreAuthorize("isAuthenticated()")
     @PostMapping("/api/menus")
-    public ApiResult<Void> saveMenu(@RequestBody MenuNode body) {
-        service.saveMenuNode(body);
-        auditService.record("menu.save", "menu", String.valueOf(body.getId()), Map.of("title", body.getTitle()));
-        return ApiResult.ok();
+    public ApiResult<MenuNode> saveMenu(@RequestBody MenuNode body) {
+        MenuNode saved = service.saveMenuNode(body);
+        auditService.record("menu.save", "menu", String.valueOf(saved.getId()), Map.of("title", saved.getTitle(), "scopeType", saved.getScopeType() == null ? "SYSTEM" : saved.getScopeType()));
+        return ApiResult.ok(saved);
     }
 
     @PreAuthorize("isAuthenticated()")
     @PutMapping("/api/menus")
-    public ApiResult<Void> updateMenu(@RequestBody MenuNode body) {
-        service.saveMenuNode(body);
-        return ApiResult.ok();
+    public ApiResult<MenuNode> updateMenu(@RequestBody MenuNode body) {
+        return ApiResult.ok(service.saveMenuNode(body));
     }
 
     @PreAuthorize("isAuthenticated()")

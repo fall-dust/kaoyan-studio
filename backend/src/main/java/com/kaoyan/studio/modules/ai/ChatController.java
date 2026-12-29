@@ -22,6 +22,7 @@ class ChatService {
     private final AiService aiService;
     private final PromptService promptService;
     private final ViewService viewService;
+    private final com.kaoyan.studio.modules.subsystem.SubsystemService subsystemService;
     private final Map<Long, AtomicBoolean> cancelFlags = new ConcurrentHashMap<>();
     private final java.util.Set<Long> activeStreamSessions = ConcurrentHashMap.newKeySet();
 
@@ -34,12 +35,14 @@ class ChatService {
         activeStreamSessions.remove(sessionId);
     }
 
-    public ChatService(JdbcTemplate jdbc, AiEngine engine, AiService aiService, PromptService promptService, ViewService viewService) {
+    public ChatService(JdbcTemplate jdbc, AiEngine engine, AiService aiService, PromptService promptService, ViewService viewService,
+                       com.kaoyan.studio.modules.subsystem.SubsystemService subsystemService) {
         this.jdbc = jdbc;
         this.engine = engine;
         this.aiService = aiService;
         this.promptService = promptService;
         this.viewService = viewService;
+        this.subsystemService = subsystemService;
     }
 
     public List<Map<String, Object>> sessions() {
@@ -174,11 +177,15 @@ class ChatService {
     }
 
     private String buildSystemPrompt(long sessionId) {
-        // 注入系统全部菜单与页面清单，确保 AI 工作台能准确读取系统页面与菜单
-        List<Map<String, Object>> menus = jdbc.queryForList("SELECT title, view_key, node_type FROM studio_menu_node WHERE hidden = 0 ORDER BY subsystem_id, sort_order");
-        StringBuilder menuSb = new StringBuilder("【当前系统页面与菜单清单（来自数据库实时读取，共 ").append(menus.size()).append(" 项）】\n");
-        for (Map<String, Object> m : menus) {
-            menuSb.append("- ").append(m.get("title")).append("（viewKey: ").append(m.get("view_key")).append("）\n");
+        // 注入当前用户实际可见的菜单清单（公共骨架 + 本人个人菜单，不混入他人个人挂载或私有视图入口）
+        List<com.kaoyan.studio.modules.subsystem.entity.MenuNode> menus = subsystemService.listCurrentUserVisibleMenus();
+        Map<Long, String> subNames = new HashMap<>();
+        for (var s : subsystemService.listVisible(CurrentUser.uidOrNull())) subNames.put(s.getId(), s.getName());
+        StringBuilder menuSb = new StringBuilder("【当前系统页面与菜单清单（当前账号可见，实时读取，共 ").append(menus.size()).append(" 项）】\n");
+        for (var m : menus) {
+            menuSb.append("- ").append(m.getTitle())
+                    .append("（所在空间: ").append(subNames.getOrDefault(m.getSubsystemId(), "空间#" + m.getSubsystemId()))
+                    .append("，viewKey: ").append(m.getViewKey()).append("）\n");
         }
         StringBuilder sb = new StringBuilder("你能读取并引用以下系统真实页面与菜单清单，用户问起系统有哪些页面或菜单位置时直接依据此清单回答，不要声称读不到。\n");
         sb.append(menuSb);

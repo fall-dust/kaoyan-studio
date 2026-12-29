@@ -69,9 +69,11 @@ public class ViewService {
         }
         // 菜单只是指向视图的快捷方式：汇总每个视图当前被多少菜单项引用（跨空间、可多处挂载）
         Map<String, List<Map<String, Object>>> menuRefsByTarget = new HashMap<>();
+        String curUid = CurrentUser.uidOrNull() == null ? "" : CurrentUser.uidOrNull();
         for (Map<String, Object> m : jdbc.queryForList(
                 "SELECT m.id, m.title, m.view_key, s.name AS subsystem_name FROM studio_menu_node m " +
-                        "LEFT JOIN studio_subsystem s ON s.id=m.subsystem_id WHERE m.view_key IS NOT NULL AND m.view_key <> ''")) {
+                        "LEFT JOIN studio_subsystem s ON s.id=m.subsystem_id " +
+                        "WHERE (m.scope_type='SYSTEM' OR m.uid=?) AND m.view_key IS NOT NULL AND m.view_key <> ''", curUid)) {
             String vk = String.valueOf(m.get("view_key"));
             menuRefsByTarget.computeIfAbsent(vk, k -> new ArrayList<>()).add(m);
         }

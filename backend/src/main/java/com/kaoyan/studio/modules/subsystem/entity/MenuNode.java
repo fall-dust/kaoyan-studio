@@ -12,6 +12,10 @@ public class MenuNode {
     @TableId(type = IdType.AUTO)
     private Long id;
     private Long subsystemId;
+    /** SYSTEM=空间公共骨架菜单；USER=个人菜单层（仅 uid 本人可见、可管理） */
+    private String scopeType;
+    /** USER 个人菜单归属人；SYSTEM 公共菜单固定为 null */
+    private String uid;
     private Long parentId;
     private String title;
     private String shortLabel;
