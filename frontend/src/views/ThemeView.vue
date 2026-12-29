@@ -13,7 +13,7 @@ function palOf(p: SkinPreset) {
 }
 
 const sections = [
-  { key: 'light', title: '明色主题', hint: '纸墨暖调，适合日间与明亮环境', items: LIGHT_PRESETS },
+  { key: 'light', title: '明色主题', hint: '清雅纸感，适合日间与明亮环境；每套拥有独立的纸面、墨色、边框与空间轨高光', items: LIGHT_PRESETS },
   { key: 'dark', title: '暗夜主题', hint: '低眩光深底与高可读前景，适合夜间长时刷题；每套暗夜主题拥有独立的底色、卡片层次、点缀色与轨道色', items: DARK_PRESETS },
 ]
 

@@ -695,7 +695,7 @@ function onPasswordKey(e: KeyboardEvent) {
 .skin-popover { padding: 2px 0; }
 .skin-popover-title { font-size: 12.5px; font-weight: 600; color: var(--ink-primary); padding: 2px 8px 3px; }
 .skin-popover-sub { font-size: 11px; color: var(--ink-muted); padding: 0 8px 8px; border-bottom: 1px solid var(--border-soft); margin-bottom: 2px; }
-.skin-scroll { max-height: 424px; overflow-y: auto; padding-right: 2px; }
+.skin-scroll { max-height: 486px; overflow-y: auto; padding-right: 2px; }
 .skin-group-title { font-size: 11px; font-weight: 600; color: var(--ink-muted); letter-spacing: .4px; padding: 7px 8px 4px; }
 .skin-scroll .skin-group-title:not(:first-child) { margin-top: 4px; border-top: 1px dashed var(--border-soft); padding-top: 9px; }
 .skin-desc { font-size: 10.5px; color: var(--ink-muted); flex-shrink: 0; }
