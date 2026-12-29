@@ -1,20 +1,21 @@
 ﻿param(
-    [int]$Port = 8788,
-    [string]$WebRoot = "E:\0\考研\智能体工作空间\kaoyan-studio\frontend\dist"
+    [int]$Port = 8788
 )
 $ErrorActionPreference = "Stop"
-$root = Split-Path -Parent $PSScriptRoot
-$env:JAVA_HOME = "E:\0\考研\智能体工作空间\考研真题系统\java\jdk-21"
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$workspaceRoot = Split-Path -Parent $projectRoot
+$dataRoot = Join-Path $workspaceRoot '运行数据\kaoyan-studio'
+$env:JAVA_HOME = Join-Path $workspaceRoot '考研真题系统\java\jdk-21'
 $dbPwd = [Environment]::GetEnvironmentVariable('KAOYAN_DB_PASSWORD','User')
 if (-not $dbPwd) { $dbPwd = $env:KAOYAN_DB_PASSWORD }
 $env:KAOYAN_DB_PASSWORD = $dbPwd
 $env:KAOYAN_STUDIO_PORT = "$Port"
-$env:KAOYAN_STUDIO_DATA_DIR = "$root\runtime\data"
-$env:KAOYAN_STUDIO_UPLOAD_DIR = "$root\runtime\data\uploads"
-$env:KAOYAN_STUDIO_REPORT_DIR = "$root\runtime\报告"
-$env:KAOYAN_STUDIO_REPORT_ENG_DIR = "$root\runtime\报告\考研英语"
-if (Test-Path $WebRoot) { $env:KAOYAN_STUDIO_WEB_ROOT = $WebRoot }
+$env:KAOYAN_STUDIO_DATA_DIR = "$dataRoot\data"
+$env:KAOYAN_STUDIO_UPLOAD_DIR = "$dataRoot\data\uploads"
+$env:KAOYAN_STUDIO_REPORT_DIR = "$dataRoot\报告"
+$env:KAOYAN_STUDIO_REPORT_ENG_DIR = "$dataRoot\报告\考研英语"
 
+# 后端只提供 API 与上传/报告文件，不再托管前端静态页面（前端由 start-frontend.ps1 独立提供）
 # 只停本工程（kaoyan-studio-backend）的实例，绝不动旧系统 kaoyan-backend.jar
 # 同一时刻只运行一个新系统实例，避免多端口并发写同一套 studio_ 表
 Get-CimInstance Win32_Process -Filter "Name='java.exe'" -ErrorAction SilentlyContinue |
@@ -22,14 +23,15 @@ Get-CimInstance Win32_Process -Filter "Name='java.exe'" -ErrorAction SilentlyCon
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Seconds 2
 
-$pidFile = "$root\runtime\studio-$Port.pid"
-New-Item -ItemType Directory -Force -Path "$root\runtime\tmp", "$root\runtime\logs" | Out-Null
-$jar = "$root\backend\build\kaoyan-studio-backend-exec.jar"
-$argLine = "-Djava.io.tmpdir=`"$root\runtime\tmp`" -Duser.dir=`"$root\runtime`" -jar `"$jar`" --server.port=$Port --server.tomcat.basedir=`"$root\runtime\tmp\tomcat-$Port`""
+$pidFile = "$dataRoot\studio-$Port.pid"
+New-Item -ItemType Directory -Force -Path "$dataRoot\tmp", "$dataRoot\logs", "$dataRoot\data\uploads", "$dataRoot\报告" | Out-Null
+$jar = "$projectRoot\backend\build\kaoyan-studio-backend-exec.jar"
+if (-not (Test-Path -LiteralPath $jar)) { throw "后端 jar 不存在：$jar（先打包后端）" }
+$argLine = "-Djava.io.tmpdir=`"$dataRoot\tmp`" -Duser.dir=`"$dataRoot`" -jar `"$jar`" --server.port=$Port --server.tomcat.basedir=`"$dataRoot\tmp\tomcat-$Port`""
 $proc = Start-Process -FilePath "$env:JAVA_HOME\bin\java.exe" `
     -ArgumentList $argLine `
-    -WorkingDirectory "$root\runtime" -WindowStyle Hidden `
-    -RedirectStandardOutput "$root\runtime\logs\backend-$Port.out.log" `
-    -RedirectStandardError "$root\runtime\logs\backend-$Port.err.log" -PassThru
+    -WorkingDirectory "$dataRoot" -WindowStyle Hidden `
+    -RedirectStandardOutput "$dataRoot\logs\backend-$Port.out.log" `
+    -RedirectStandardError "$dataRoot\logs\backend-$Port.err.log" -PassThru
 $proc.Id | Set-Content $pidFile
-Write-Output "Started kaoyan-studio-backend PID=$($proc.Id) on port $Port"
+Write-Output "Started backend API PID=$($proc.Id) on http://127.0.0.1:$Port (data: $dataRoot)"

@@ -1,5 +1,5 @@
 server:
-  port: ${KAOYAN_STUDIO_PORT:8789}
+  port: ${KAOYAN_STUDIO_PORT:8788}
   servlet:
     session:
       timeout: 12h
@@ -59,7 +59,6 @@ kaoyan:
   upload-dir: ${KAOYAN_STUDIO_UPLOAD_DIR:data/uploads}
   report-dir: ${KAOYAN_STUDIO_REPORT_DIR:报告}
   report-eng-dir: ${KAOYAN_STUDIO_REPORT_ENG_DIR:报告/考研英语}
-  web-root: ${KAOYAN_STUDIO_WEB_ROOT:}
   ai:
     # 用于对称加密存储 AI API Key 的本机密钥（生产环境用 KAOYAN_AI_SECRET 注入；留空时自动生成持久化随机密钥文件，绝不使用公开默认密钥加密）
     secret: ${KAOYAN_AI_SECRET:}

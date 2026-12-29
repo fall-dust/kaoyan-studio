@@ -63,7 +63,7 @@ public class SecurityConfig {
                     "/api/auth/login", "/api/auth/register", "/api/auth/username-availability",
                     "/api/auth/csrf", "/api/auth/me",
                     "/api/health", "/actuator/health",
-                    "/uploads/**", "/favicon.svg", "/assets/**", "/", "/index.html"
+                    "/uploads/**"
                 ).permitAll()
                 .requestMatchers("/api/**", "/reports/**").authenticated()
                 .anyRequest().permitAll()

@@ -1,10 +1,33 @@
 # 考研书斋 · Kaoyan Studio
 
-全新独立前后端工程，题库与视图在数据结构上彻底解耦，正式端口 **8788**。
+全新独立前后端工程，题库与视图在数据结构上彻底解耦。**前后端运行分离**：后端 8788 只提供 API 与上传/报告文件，前端由独立静态服务 5180 提供并代理 API。
+
+## 目录边界
+
+`kaoyan-studio/` 内只放项目文件：
+
+```
+kaoyan-studio/
+├── backend/    Spring Boot 后端源码与 pom.xml
+├── frontend/   Vue 3 + TypeScript + Vite 前端源码、dist 与依赖
+├── docs/       架构与设计文档
+├── tools/      启动、构建、回滚、备份等运维脚本
+├── .gitignore
+└── README.md
+```
+
+运行期数据不在项目目录内，统一放在工作区级目录 `..\运行数据\kaoyan-studio\`：
+
+- `data/`：`uploads/` 上传文件、`.ai-master-secret` 本机 AI 密钥
+- `报告/`：后端生成的批改报告
+- `m2-repo/`：Maven 本地仓库缓存
+- `backups/`：运行期回滚快照
+- `logs/`：`backend-8788.*`、`frontend-5180.*`、`launcher.log`
+- `tmp/`、`tmp-fe/`：后端/前端构建临时目录
 
 ## 技术栈
-- 后端：Spring Boot 4.2 + Spring Security 7 + MyBatis-Plus + Flyway + Spring AI（自包含 fat jar）
-- 前端：Vue 3 + TypeScript + Vite + Pinia + Vue Router + Naive UI + md-editor-v3
+- 后端：Spring Boot 4.2 + Spring Security 7 + MyBatis-Plus + Flyway + Spring AI（自包含 fat jar，端口 8788）
+- 前端：Vue 3 + TypeScript + Vite + Pinia + Vue Router + Naive UI + md-editor-v3（静态服务 5180；开发服务 5188）
 - 数据库：MySQL `kaoyan` 库内独立的 `studio_` 前缀表（旧系统无前缀 48 张表完全独立、互不影响）
 
 ## 核心设计原则
@@ -18,11 +41,14 @@
 ## 常用运维命令
 在 `tools/` 目录下（PowerShell 7）：
 
-- 启动新系统（默认正式端口 8788）：`./start-backend.ps1 -Port 8788`
+- 一键启动前端 + 后端：`./启动考研书斋.ps1`（默认打开 `http://127.0.0.1:5180/`；加 `-Restart` 强制重启两端）
+- 只启动/重启后端 API（8788）：`./start-backend.ps1 -Port 8788`
+- 只启动/重启前端静态服务（5180）：`./start-frontend.ps1 -Port 5180 -ApiPort 8788`
+- 本地前端热更新开发：在 `frontend/` 执行 `npm run dev`（5188，代理 `/api` `/uploads` `/reports` 到 8788）
 - 打包后端：在 `backend/` 下执行 Maven `package`，产出 `build/kaoyan-studio-backend-exec.jar`
-- 构建前端：在 `frontend/` 下 `npm run build`（纯前端改动构建到 `dist` 后即刻生效，无需重启后端）
-- 一键切到新系统正式入口（停旧起新，已实测）：`./switch-to-studio.ps1`
-- **一键回滚到旧系统**（停新系统、调用旧工程官方 `spring.ps1 start -Port 8788` 拉起旧 jar，已实测可用）：`./rollback-to-legacy.ps1`
+- 构建前端：在 `frontend/` 下 `npm run build`（`TEMP`/`TMP` 建议指向 `..\运行数据\kaoyan-studio\tmp-fe`；构建到 `dist` 后刷新 5180 页面即可，无需重启后端）
+- 一键切到新系统（停旧起新，后端 8788 + 前端 5180）：`./switch-to-studio.ps1`
+- **一键回滚到旧系统**（停新系统两端、调用旧工程官方 `spring.ps1 start -Port 8788` 拉起旧 jar；旧系统自带页面与 API，统一走 8788）：`./rollback-to-legacy.ps1`
 
 ## 回滚基线
 - 旧系统代码 Git tag：`baseline/pre-full-rewrite-20261225`

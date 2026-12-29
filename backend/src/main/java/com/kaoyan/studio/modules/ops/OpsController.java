@@ -114,7 +114,7 @@ public class OpsController implements ApplicationRunner {
                                                        @RequestParam(defaultValue = "200") int lines) throws Exception {
         int limit = Math.max(1, Math.min(1000, lines));
         String name = "err".equalsIgnoreCase(type) ? "backend-8788.err.log" : "backend-8788.out.log";
-        File dir = new File("E:/0/考研/智能体工作空间/kaoyan-studio/runtime/logs");
+        File dir = new File(System.getProperty("user.dir"), "logs");
         File f = new File(dir, name);
         if (!f.exists()) {
             // 兜底：在运行目录下找任何 backend-*.err.log / out.log

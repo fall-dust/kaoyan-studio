@@ -98,7 +98,7 @@ async function loginSession() {
       failures.push({ url: u, error: String(e.message || e) })
     }
   }
-  const reportDir = path.resolve(__dirname, '../runtime/tmp/audit')
+  const reportDir = path.resolve(__dirname, '../../运行数据/kaoyan-studio/tmp/audit')
   fs.mkdirSync(reportDir, { recursive: true })
   const report = { checkedAt: new Date().toISOString(), total: urls.length, ok: urls.length - failures.length, failed: failures.length, failures }
   fs.writeFileSync(path.join(reportDir, 'fig-gate-latest.json'), JSON.stringify(report, null, 2))

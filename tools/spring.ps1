@@ -1,27 +1,34 @@
-param(
+﻿param(
   [Parameter(Position = 0)]
   [ValidateSet('build', 'start', 'stop', 'restart', 'status')]
   [string]$Action = 'start',
-  [int]$Port = 8789
+  [int]$Port = 8788
 )
 
+# 开发/运维便捷入口：统一复用 start-backend.ps1 与工作区级运行数据目录
 $ErrorActionPreference = 'Stop'
 $studioRoot = Split-Path -Parent $PSScriptRoot
-$oldRoot = 'E:\0\考研\智能体工作空间\考研真题系统'
+$workspaceRoot = Split-Path -Parent $studioRoot
+$oldRoot = Join-Path $workspaceRoot '考研真题系统'
 $backend = Join-Path $studioRoot 'backend'
+$dataRoot = Join-Path $workspaceRoot '运行数据\kaoyan-studio'
 $java = Join-Path $oldRoot 'java\jdk-21\bin\java.exe'
 $mvn = Join-Path $oldRoot 'maven\bin\mvn.cmd'
-$repo = (Join-Path $oldRoot 'backend\.m2repo') -replace '\\', '/'
-$jar = Join-Path $backend 'target\kaoyan-studio-backend.jar'
+$repo = (Join-Path $dataRoot 'm2-repo') -replace '\\', '/'
+$jar = Join-Path $backend 'build\kaoyan-studio-backend-exec.jar'
 
 function Get-StudioProc {
   Get-CimInstance Win32_Process -Filter "Name='java.exe'" |
-    Where-Object { $_.CommandLine -like '*kaoyan-studio-backend.jar*' }
+    Where-Object { $_.CommandLine -like '*kaoyan-studio-backend*' }
 }
 
 function Build-Jar {
   $env:JAVA_HOME = Join-Path $oldRoot 'java\jdk-21'
-  $env:MAVEN_OPTS = "-Daether.syncContext.named.factory=noop -Dmaven.repo.local=$repo -Dfile.encoding=UTF-8"
+  $buildTmp = Join-Path $dataRoot 'tmp\build-tmp'
+  New-Item -ItemType Directory -Force -Path $buildTmp | Out-Null
+  $env:TEMP = $buildTmp; $env:TMP = $buildTmp
+  $buildTmpSlash = $buildTmp -replace '\\', '/'
+  $env:MAVEN_OPTS = "-Daether.syncContext.named.factory=noop -Dmaven.repo.local=$repo -Djava.io.tmpdir=$buildTmpSlash -Dfile.encoding=UTF-8"
   Push-Location $backend
   try {
     & $mvn -q -DskipTests package
@@ -49,17 +56,7 @@ if ($Action -eq 'stop' -or $Action -eq 'restart') {
 }
 
 if ($Action -eq 'start' -or $Action -eq 'restart') {
-  if (-not (Test-Path $jar)) { Build-Jar }
-  $pwdVal = $env:KAOYAN_DB_PASSWORD
-  if (-not $pwdVal) { $pwdVal = [Environment]::GetEnvironmentVariable('KAOYAN_DB_PASSWORD', 'User') }
-  if (-not $pwdVal) { $pwdVal = [Environment]::GetEnvironmentVariable('KAOYAN_DB_PASSWORD', 'Machine') }
-  $env:KAOYAN_DB_PASSWORD = $pwdVal
-  $env:KAOYAN_STUDIO_PORT = [string]$Port
-  New-Item -ItemType Directory -Force (Join-Path $backend 'tmp') | Out-Null
-  Push-Location $backend
-  Start-Process -FilePath $java -ArgumentList "-jar `"$jar`"" -WorkingDirectory $backend -WindowStyle Hidden `
-    -RedirectStandardOutput (Join-Path $backend 'tmp\studio-out.log') `
-    -RedirectStandardError (Join-Path $backend 'tmp\studio-err.log')
-  Pop-Location
-  Write-Output "Started on port $Port"
+  if (-not (Test-Path -LiteralPath $jar)) { Build-Jar }
+  & (Join-Path $PSScriptRoot 'start-backend.ps1') -Port $Port
+  Write-Output "Backend API started on port $Port; run start-frontend.ps1 for the web UI (default 5180)"
 }

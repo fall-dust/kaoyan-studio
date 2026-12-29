@@ -1,5 +1,6 @@
 ﻿param(
     [int]$Port = 8788,
+    [int]$FrontendPort = 5180,
     [switch]$NoBrowser,
     [switch]$Restart
 )
@@ -7,10 +8,13 @@
 # 兼容 Windows PowerShell 5.1 与 PowerShell 7；桌面快捷方式默认隐藏窗口运行，失败通过弹窗提示
 $ErrorActionPreference = 'Stop'
 $studioRoot = Split-Path -Parent $PSScriptRoot
-$oldRoot = 'E:\0\考研\智能体工作空间\考研真题系统'
-$logDir = Join-Path $studioRoot 'runtime\logs'
+$workspaceRoot = Split-Path -Parent $studioRoot
+$dataRoot = Join-Path $workspaceRoot '运行数据\kaoyan-studio'
+$oldRoot = Join-Path $workspaceRoot '考研真题系统'
+$logDir = Join-Path $dataRoot 'logs'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $launcherLog = Join-Path $logDir 'launcher.log'
+$frontendUrl = "http://127.0.0.1:$FrontendPort/"
 
 function Write-Log([string]$msg) {
     $line = "[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $msg
@@ -53,9 +57,19 @@ function Test-BackendReady {
     }
 }
 
+function Test-FrontendReady {
+    param([int]$P)
+    try {
+        $r = Invoke-WebRequest -Uri "http://127.0.0.1:$P/" -UseBasicParsing -TimeoutSec 2
+        return ($r.StatusCode -eq 200 -and $r.Content -match '<div id="app"')
+    } catch {
+        return $false
+    }
+}
+
 # 防止双击重复并发启动：若已有另一个启动器在跑，直接等它就绪后开页面
 $mutexCreated = $false
-$mutex = New-Object System.Threading.Mutex($false, "Local\KaoYanStudioLauncher-$Port", [ref]$mutexCreated)
+$mutex = New-Object System.Threading.Mutex($false, "Local\KaoYanStudioLauncher-$FrontendPort", [ref]$mutexCreated)
 $hasLock = $false
 try { $hasLock = $mutex.WaitOne(0) } catch {}
 
@@ -83,20 +97,24 @@ try {
     }
     if ($mysqlSvc -and $mysqlSvc.Status -ne 'Running') { throw "MySQL80 服务当前状态为 $($mysqlSvc.Status)，未能启动。" }
 
-    # 3. 已健康运行且未要求强制重启时，直接复用（秒开）
-    if (-not $Restart -and (Test-BackendReady -P $Port)) {
-        Write-Log "后端 $Port 已在健康运行，直接打开页面（不重复启动）。"
-        if (-not $NoBrowser) { Start-Process "http://127.0.0.1:$Port/" }
+    # 3. 后端与前端都已健康且未要求强制重启时，直接复用（秒开）
+    if (-not $Restart -and (Test-BackendReady -P $Port) -and (Test-FrontendReady -P $FrontendPort)) {
+        Write-Log "后端 $Port 与前端 $FrontendPort 已在健康运行，直接打开页面（不重复启动）。"
+        if (-not $NoBrowser) { Start-Process $frontendUrl }
         exit 0
     }
 
-    # 4. 启动后端（调用工程内标准脚本，仅重启 kaoyan-studio-backend 进程，不动旧系统）
+    # 4. 启动后端（只负责 8788 API；调用工程内标准脚本，仅重启 kaoyan-studio-backend 进程）
     $jar = Join-Path $studioRoot 'backend\build\kaoyan-studio-backend-exec.jar'
     if (-not (Test-Path -LiteralPath $jar)) {
         Write-Log "后端 jar 不存在，尝试 Maven 打包…"
         $env:JAVA_HOME = Join-Path $oldRoot 'java\jdk-21'
-        $repo = ((Join-Path $oldRoot 'backend\.m2repo') -replace '\\', '/')
-        $env:MAVEN_OPTS = "-Daether.syncContext.named.factory=noop -Dmaven.repo.local=$repo -Dfile.encoding=UTF-8"
+        $repo = ((Join-Path $dataRoot 'm2-repo') -replace '\\', '/')
+        $buildTmp = Join-Path $dataRoot 'tmp\build-tmp'
+        New-Item -ItemType Directory -Force -Path $buildTmp | Out-Null
+        $env:TEMP = $buildTmp; $env:TMP = $buildTmp
+        $buildTmpSlash = $buildTmp -replace '\\', '/'
+        $env:MAVEN_OPTS = "-Daether.syncContext.named.factory=noop -Dmaven.repo.local=$repo -Djava.io.tmpdir=$buildTmpSlash -Dfile.encoding=UTF-8"
         $mvn = Join-Path $oldRoot 'maven\bin\mvn.cmd'
         Push-Location (Join-Path $studioRoot 'backend')
         try { & $mvn -q -DskipTests package; if ($LASTEXITCODE -ne 0) { throw "Maven 打包失败（exit $LASTEXITCODE）" } }
@@ -104,33 +122,42 @@ try {
     }
     if (-not (Test-Path -LiteralPath $jar)) { throw "打包后仍未找到后端 jar：$jar" }
 
-    Write-Log "调用 start-backend.ps1 启动后端端口 $Port…"
-    $startScript = Join-Path $PSScriptRoot 'start-backend.ps1'
-    # 用子进程执行 start-backend.ps1，避免脚本内部 exit/参数差异影响主流程，同时保证环境变量完整传递
-    $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    & $psExe -NoProfile -ExecutionPolicy Bypass -File $startScript -Port $Port
-    if ($LASTEXITCODE -ne 0) {
-        throw "start-backend.ps1 启动进程失败（退出码 $LASTEXITCODE），请查看 $logDir\backend-$Port.err.log"
+    if ($Restart -or -not (Test-BackendReady -P $Port)) {
+        Write-Log "调用 start-backend.ps1 启动后端 API 端口 $Port…"
+        $startBackend = Join-Path $PSScriptRoot 'start-backend.ps1'
+        & $startBackend -Port $Port
+        $ready = $false
+        for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep -Milliseconds 1000
+            if (Test-BackendReady -P $Port) { $ready = $true; Write-Log "后端就绪（耗时约 $($i + 1) 秒）。"; break }
+        }
+        if (-not $ready) {
+            $errLog = Join-Path $logDir "backend-$Port.err.log"
+            $outLog = Join-Path $logDir "backend-$Port.out.log"
+            $tail = ''
+            if (Test-Path -LiteralPath $outLog) { $tail = (Get-Content -LiteralPath $outLog -Tail 8 -ErrorAction SilentlyContinue) -join "`n" }
+            throw "等待 60 秒后后端仍未就绪。`n`n最近日志：`n$tail`n`n（完整日志见 $errLog / $outLog）"
+        }
     }
 
-    # 5. 轮询等待就绪（最多 60 秒）
-    $ready = $false
-    for ($i = 0; $i -lt 60; $i++) {
-        Start-Sleep -Milliseconds 1000
-        if (Test-BackendReady -P $Port) { $ready = $true; Write-Log "后端就绪（耗时约 $($i + 1) 秒）。"; break }
-    }
-    if (-not $ready) {
-        $errLog = Join-Path $logDir "backend-$Port.err.log"
-        $outLog = Join-Path $logDir "backend-$Port.out.log"
-        $tail = ''
-        if (Test-Path -LiteralPath $outLog) { $tail = (Get-Content -LiteralPath $outLog -Tail 8 -ErrorAction SilentlyContinue) -join "`n" }
-        throw "等待 60 秒后后端仍未就绪。`n`n最近日志：`n$tail`n`n（完整日志见 $errLog / $outLog）"
+    # 5. 启动独立前端静态服务（默认 5180，代理 /api /uploads /reports 到后端 8788）
+    if ($Restart -or -not (Test-FrontendReady -P $FrontendPort)) {
+        Write-Log "调用 start-frontend.ps1 启动前端静态服务端口 $FrontendPort…"
+        $startFrontend = Join-Path $PSScriptRoot 'start-frontend.ps1'
+        if ($Restart) { & $startFrontend -Port $FrontendPort -ApiPort $Port -Restart }
+        else { & $startFrontend -Port $FrontendPort -ApiPort $Port }
+        $ready = $false
+        for ($i = 0; $i -lt 20; $i++) {
+            Start-Sleep -Milliseconds 500
+            if (Test-FrontendReady -P $FrontendPort) { $ready = $true; break }
+        }
+        if (-not $ready) { throw "前端静态服务端口 $FrontendPort 未就绪，请查看 $logDir\frontend-$FrontendPort.err.log" }
     }
 
-    # 6. 打开浏览器
+    # 6. 打开浏览器（独立前端入口）
     if (-not $NoBrowser) {
-        Start-Process "http://127.0.0.1:$Port/"
-        Write-Log "已在默认浏览器打开 http://127.0.0.1:$Port/"
+        Start-Process $frontendUrl
+        Write-Log "已在默认浏览器打开 $frontendUrl（后端 API 端口 $Port）"
     }
     exit 0
 } catch {

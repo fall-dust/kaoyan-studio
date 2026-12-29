@@ -1,5 +1,7 @@
 # 考研书斋（kaoyan-studio）全量重写架构与迁移总纲
 
+> **现行运行拓扑（2026-12-29 更新）**：前后端运行分离——后端 8788 只提供 API、`/uploads/**` 与 `/reports/**`，不再托管前端页面；前端由独立静态服务 5180（`tools/start-frontend.ps1`，Vite preview 代理 `/api` `/uploads` `/reports` → 8788）提供。运行期数据在 `..\运行数据\kaoyan-studio\`，项目目录只保留源码与工具。下文中 8789/5188 为早期开发阶段记录，仅作历史背景。
+
 > 基线锚点：旧工程 Git `aa2eace` / tag `baseline/pre-full-rewrite-20261225`；
 > 旧库备份 `pre_full_rewrite_20261225-170454.sql`（48 表全量导出，只读源库 `kaoyan` 全程不写入）。
 > 新工程目录：`E:\0\考研\智能体工作空间\kaoyan-studio`（独立 Git 仓库）。
