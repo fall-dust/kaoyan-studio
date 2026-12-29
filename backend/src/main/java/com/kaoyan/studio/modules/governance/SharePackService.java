@@ -96,7 +96,8 @@ public class SharePackService {
             String like = "%" + keyword.trim() + "%";
             // 包名 / 简介 / 包标签 / 包内题干内容 全文式模糊匹配，包名不叫关键词也能搜到包里的题
             where.append(" AND (p.title LIKE ? OR p.description LIKE ?")
-                    .append(" OR EXISTS (SELECT 1 FROM JSON_TABLE(p.labels_json, '$[*]' COLUMNS (lname VARCHAR(30) PATH '$.name')) jt WHERE jt.lname LIKE ?)")
+                    // 包标签是 JSON 数组，用 JSON_SEARCH 匹配名字；不要用相关子查询 JSON_TABLE(p.labels_json,...)：MySQL 8 对依赖外层列的内联表直接返回空（筛选恒为 0 条）
+                    .append(" OR JSON_SEARCH(JSON_EXTRACT(p.labels_json, '$[*].name'), 'one', ?) IS NOT NULL")
                     .append(" OR EXISTS (SELECT 1 FROM studio_share_pack_item si WHERE si.pack_id=p.id AND JSON_UNQUOTE(JSON_EXTRACT(si.body_json, '$.stemMd')) LIKE ?))");
             args.add(like); args.add(like); args.add(like); args.add(like);
         }
@@ -105,7 +106,7 @@ public class SharePackService {
             args.add(subjectName.trim());
         }
         if (label != null && !label.isBlank()) {
-            where.append(" AND EXISTS (SELECT 1 FROM JSON_TABLE(p.labels_json, '$[*]' COLUMNS (lname VARCHAR(30) PATH '$.name')) jt WHERE jt.lname = ?)");
+            where.append(" AND JSON_CONTAINS(JSON_EXTRACT(p.labels_json, '$[*].name'), JSON_QUOTE(?))");
             args.add(label.trim());
         }
         if (hideImported) {

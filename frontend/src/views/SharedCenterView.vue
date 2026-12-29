@@ -1119,7 +1119,8 @@ onMounted(() => {
 .label-filter-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-top: 8px; border-top: 1px dashed rgba(128,128,128,.18); }
 .clickable-label { cursor: pointer; }
 .clickable-label:hover { opacity: 0.85; }
-.pack-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 380px)); gap: 14px; justify-content: start; align-items: stretch; }
+.pack-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; align-items: stretch; }
+@media (max-width: 660px) { .pack-grid { grid-template-columns: 1fr; } }
 .pack-card { display: flex; flex-direction: column; width: 100%; }
 .pack-card :deep(.n-card__content) { flex: 1 1 auto; }
 .pack-body { display: flex; flex-direction: column; gap: 10px; }

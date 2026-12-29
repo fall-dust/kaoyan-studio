@@ -411,10 +411,14 @@ class SharingClosedLoopMySqlTest {
         assertEquals(1, ((Number) byStem.get("total")).intValue());
         assertEquals(p1Uid, ((Map<String, Object>) ((List<?>) byStem.get("list")).get(0)).get("packUid"));
 
-        // 2. 标签精确筛选 + 科目下拉精确匹配（部分名称不匹配）
+        // 2. 标签精确筛选 + 关键词命中包标签 + 科目下拉精确匹配（部分名称不匹配）
         Map<String, Object> byLabel = packs.market(null, null, "基础巩固" + suffix, false, "latest", 1, 20);
+        assertEquals(1, ((Number) byLabel.get("total")).intValue(), "按包标签精确筛选应命中 1 个包（不能静默返回 0 条）");
         assertTrue(((List<Map<String, Object>>) byLabel.get("list")).stream().anyMatch(p -> p2Uid.equals(p.get("packUid"))));
         assertTrue(((List<Map<String, Object>>) byLabel.get("list")).stream().noneMatch(p -> p1Uid.equals(p.get("packUid"))));
+        Map<String, Object> byLabelKeyword = packs.market("基础巩固" + suffix, null, null, false, "latest", 1, 20);
+        assertEquals(1, ((Number) byLabelKeyword.get("total")).intValue(), "关键词应能搜到包标签");
+        assertEquals(p2Uid, ((Map<String, Object>) ((List<?>) byLabelKeyword.get("list")).get(0)).get("packUid"));
         assertEquals(2, ((Number) packs.market(null, subjName, null, false, "latest", 1, 20).get("total")).intValue());
         assertEquals(0, ((Number) packs.market(null, "链式专项科目", null, false, "latest", 1, 20).get("total")).intValue());
 
