@@ -467,7 +467,7 @@ defineExpose({
               <div class="ssw-qfoot">
                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap" v-if="canWrite">
                   <span class="muted-sm">手动核定分</span>
-                  <NInputNumber :value="manualMap[it.questionId]" :min="0" :max="Number(it.maxScore || 0)" size="tiny" style="width:110px" placeholder="分数" @update:value="(v: number | null) => { manualMap[it.questionId] = v }" />
+                  <NInputNumber :value="manualMap[it.questionId]" :min="0" :max="Number(it.maxScore || 0)" :show-button="false" size="tiny" style="width:110px" placeholder="分数" @update:value="(v: number | null) => { manualMap[it.questionId] = v }" />
                   <NButton size="tiny" tertiary type="primary" @click="manualGrade(it)">核定本题</NButton>
                   <NButton v-if="!isChoiceType(it.qType) && it.qType !== 'fill'" size="tiny" quaternary @click="gradeAiBatch([Number(it.questionId)])">AI 判本题</NButton>
                 </div>

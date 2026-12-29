@@ -277,7 +277,7 @@ function onClose(v: boolean) {
                 </div>
                 <div style="display:flex; flex-direction:column; gap:2px">
                   <span class="muted-sm" style="font-size:11px">满分覆盖</span>
-                  <NInputNumber :value="it.maxScoreOverride" :min="0" :max="1000" size="tiny" placeholder="默认" style="width:98px" @update:value="(v: number | null) => { it.maxScoreOverride = v }" @change="(v: number | null) => onMaxScoreChange(it, v)" />
+                  <NInputNumber :value="it.maxScoreOverride" :min="0" :max="1000" :show-button="false" size="tiny" placeholder="默认" style="width:98px" @update:value="(v: number | null) => { it.maxScoreOverride = v }" @change="(v: number | null) => onMaxScoreChange(it, v)" />
                 </div>
                 <div style="display:flex; flex-direction:column; align-items:center; justify-content:flex-end; padding-bottom:2px; min-width:54px">
                   <span v-if="savingRow === Number(it.questionId)" class="muted-sm" style="font-size:11px">保存中</span>

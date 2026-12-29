@@ -513,7 +513,7 @@ const quickLinks = computed(() => {
               <NFormItem label="考试日期与天数（支持多日）">
                 <div style="display:flex;gap:8px;width:100%;align-items:center">
                   <NDatePicker v-model:value="form.examDate" type="date" value-format="yyyy-MM-dd" clearable style="flex:1;min-width:0" placeholder="开始日期" :input-props="{ autocomplete: 'off' }" />
-                  <NInputNumber v-model:value="form.examDays" :min="1" :max="30" :precision="0" style="width:104px;flex-shrink:0" placeholder="天数">
+                  <NInputNumber v-model:value="form.examDays" :min="1" :max="30" :precision="0" style="width:136px;flex-shrink:0" placeholder="天数">
                     <template #suffix>天</template>
                   </NInputNumber>
                 </div>
