@@ -941,7 +941,18 @@ public class UndoService {
         switch (kind) {
             case "daily-line" -> {
                 Map<String, Object> r = mustRow("studio_daily_line", id);
-                return new String[]{"删除每日一句「" + r.get("text") + "」", "句子将从句库移除，可在 30 分钟内撤回恢复。"};
+                String brief = String.valueOf(r.get("text"));
+                if (brief.length() > 40) brief = brief.substring(0, 40) + "…";
+                return new String[]{"删除句库句子「" + brief + "」", "句子将从共享句库移除（已展示过的历史记录不受影响），可在 30 分钟内通过右上角撤回完整恢复。"};
+            }
+            case "daily-category" -> {
+                Map<String, Object> r = mustRow("studio_daily_category", id);
+                Integer lineCnt = jdbc.queryForObject("SELECT COUNT(*) FROM studio_daily_line WHERE category_id=?", Integer.class, id);
+                int cnt = lineCnt == null ? 0 : lineCnt;
+                if (cnt > 0) {
+                    throw new BizException("分类「" + r.get("label") + "」下还有 " + cnt + " 句，不能直接删除；可改为停用该分类，或先移出/清空其中句子。");
+                }
+                return new String[]{"删除空分类「" + r.get("label") + "」", "该分类当前 0 句，删除后可在 30 分钟内通过右上角撤回完整恢复。"};
             }
             case "tag" -> {
                 Map<String, Object> r = mustRow("studio_tag", id);
@@ -972,6 +983,13 @@ public class UndoService {
             case "daily-line" -> {
                 snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_daily_line WHERE id=?", id), "studio_daily_line");
                 jdbc.update("DELETE FROM studio_daily_line WHERE id=?", id);
+            }
+            case "daily-category" -> {
+                Map<String, Object> r = mustRow("studio_daily_category", id);
+                Integer cnt = jdbc.queryForObject("SELECT COUNT(*) FROM studio_daily_line WHERE category_id=?", Integer.class, id);
+                if (cnt != null && cnt > 0) throw new BizException("分类下仍有 " + cnt + " 句，不能删除非空分类");
+                snapshots.merge(deleted, List.of(r), "studio_daily_category");
+                jdbc.update("DELETE FROM studio_daily_category WHERE id=?", id);
             }
             case "tag" -> {
                 assertOwnUidRow("studio_tag", id, CurrentUser.uid(), "标签");

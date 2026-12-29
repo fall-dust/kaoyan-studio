@@ -192,17 +192,8 @@ export const sysApi = {
   reorderMenu: (data: any) => apiPost('/api/menus/reorder', data),
 }
 
-// 运维与内容（每日一句、文件、统计、RBAC、审计）
+// 运维与内容（文件、统计、RBAC、审计；每日一句走独立 dailyApi）
 export const opsApi = {
-  daily: () => apiGet<any>('/api/daily'),
-  dailyToday: () => apiGet<any>('/api/daily/today'),
-  saveDailyCategory: (data: any) => apiPost('/api/daily/category', data),
-  saveDailyLine: (data: any) => apiPost('/api/daily/line', data),
-  updateDailyLine: (id: number, data: any) => apiPost('/api/daily/line', { ...data, id }),
-  deleteDailyLine: (id: number) => apiDelete<any>(`/api/daily/line/${id}`),
-  dailyParse: (text: string, categoryId?: number) => apiPost<any>('/api/daily/parse', { text, categoryId }),
-  dailyGen: (data: { categoryId?: number; theme?: string; count?: number; save?: boolean }) => apiPost<any>('/api/daily/gen', data),
-  dailyVerify: (text: string, source?: string, characterName?: string) => apiPost<any>('/api/daily/verify', { text, source, characterName }),
   upload: (file: File, subDir?: string) => {
     const fd = new FormData()
     fd.append('file', file)
@@ -226,8 +217,6 @@ export const opsApi = {
   deleteRole: (id: number) => apiDelete(`/api/rbac/roles/${id}`),
   audit: (params?: any) => apiGet<any>('/api/audit', params),
   opsLogs: (type: 'out' | 'err' = 'out', lines = 200) => apiGet<any>('/api/ops/logs', { type, lines }),
-  userKvGet: (key: string) => apiGet<any>(`/api/user-kv/${encodeURIComponent(key)}`),
-  userKvPut: (key: string, value: any) => apiPut(`/api/user-kv/${encodeURIComponent(key)}`, { value }),
   profile: () => apiGet<any>('/api/profile'),
   profileCenter: () => apiGet<any>('/api/profile/center'),
   saveProfile: (data: any) => apiPut('/api/profile', data),
@@ -237,6 +226,26 @@ export const opsApi = {
     return apiPost<{ avatarUrl: string }>('/api/profile/avatar', fd)
   },
   clearAvatar: () => apiDelete('/api/profile/avatar'),
+}
+
+// 每日一句：全局共享句库 + 按账号隔离的今日句/换一句/偏好
+export const dailyApi = {
+  today: () => apiGet<any>('/api/daily/today'),
+  next: () => apiPost<any>('/api/daily/next', {}),
+  prefs: () => apiGet<any>('/api/daily/prefs'),
+  savePrefs: (data: any) => apiPut<any>('/api/daily/prefs', data),
+  prompts: () => apiGet<any[]>('/api/daily/prompts'),
+  categories: () => apiGet<any[]>('/api/daily/categories'),
+  saveCategory: (data: any) => apiPost('/api/daily/categories', data),
+  deleteCategory: (id: number) => apiDelete(`/api/daily/categories/${id}`),
+  lines: (params?: any) => apiGet<any>('/api/daily/lines', params),
+  saveLine: (data: any) => apiPost('/api/daily/lines', data),
+  batchAddLines: (data: any) => apiPost('/api/daily/lines/batch', data),
+  deleteLine: (id: number) => apiDelete(`/api/daily/lines/${id}`),
+  genPreview: (data: { categoryId: number; count?: number; theme?: string }) => apiPost<any>('/api/daily/gen/preview', data),
+  parsePreview: (text: string, categoryId?: number) => apiPost<any>('/api/daily/parse/preview', { text, categoryId }),
+  check: (data?: any) => apiPost<any>('/api/daily/check', data || {}),
+  verify: (data: { id: number; verified: boolean; checkNote?: string }) => apiPost<any>('/api/daily/verify', data),
 }
 
 // 收藏与笔记：个人级、与题目绑定、不属于任何空间（不传 scope / space）

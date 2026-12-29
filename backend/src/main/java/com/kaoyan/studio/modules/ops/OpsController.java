@@ -1,10 +1,8 @@
 package com.kaoyan.studio.modules.ops;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kaoyan.studio.common.ApiResult;
 import com.kaoyan.studio.common.BizException;
 import com.kaoyan.studio.common.CurrentUser;
-import com.kaoyan.studio.modules.ai.AiEngine;
 import com.kaoyan.studio.modules.undo.UndoService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
@@ -26,18 +24,14 @@ import java.util.*;
 @RestController
 public class OpsController implements ApplicationRunner {
     private final JdbcTemplate jdbc;
-    private final ObjectMapper objectMapper;
     private final String uploadDir;
     private final UndoService undoService;
-    private final AiEngine aiEngine;
 
-    public OpsController(JdbcTemplate jdbc, ObjectMapper objectMapper, @Value("${kaoyan.upload-dir}") String uploadDir,
-                         UndoService undoService, AiEngine aiEngine) {
+    public OpsController(JdbcTemplate jdbc, @Value("${kaoyan.upload-dir}") String uploadDir,
+                         UndoService undoService) {
         this.jdbc = jdbc;
-        this.objectMapper = objectMapper;
         this.uploadDir = uploadDir;
         this.undoService = undoService;
-        this.aiEngine = aiEngine;
     }
 
     // ==================== 初始化种子数据 ====================
@@ -78,71 +72,7 @@ public class OpsController implements ApplicationRunner {
         }
     }
 
-    // ==================== 每日一句（分类 / 句子 / 每日安排 全部 CRUD） ====================
-
-    @PreAuthorize("hasAnyAuthority('content:read','study:self')")
-    @GetMapping("/api/daily")
-    public ApiResult<Map<String, Object>> dailyAll() {
-        return ApiResult.ok(Map.of(
-                "categories", jdbc.queryForList("SELECT * FROM studio_daily_category ORDER BY sort_order, id"),
-                "lines", jdbc.queryForList("SELECT * FROM studio_daily_line ORDER BY id DESC LIMIT 500"),
-                "days", jdbc.queryForList("SELECT * FROM studio_daily_quote_day ORDER BY day_date DESC LIMIT 90")
-        ));
-    }
-
-    @PreAuthorize("hasAnyAuthority('content:read','study:self')")
-    @GetMapping("/api/daily/today")
-    public ApiResult<Object> todayLine() {
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT d.*, c.label AS category_label FROM studio_daily_quote_day d JOIN studio_daily_category c ON c.id=d.category_id WHERE d.day_date=?", LocalDate.now());
-        if (!rows.isEmpty()) return ApiResult.ok(rows.get(0));
-        List<Map<String, Object>> lines = jdbc.queryForList("SELECT * FROM studio_daily_line ORDER BY RAND() LIMIT 1");
-        return ApiResult.ok(lines.isEmpty() ? null : lines.get(0));
-    }
-
-    @PreAuthorize("hasAuthority('content:write')")
-    @PostMapping("/api/daily/category")
-    public ApiResult<Void> saveDailyCategory(@RequestBody Map<String, Object> body) {
-        String code = String.valueOf(body.getOrDefault("code", "cat-" + System.currentTimeMillis()));
-        String label = String.valueOf(body.getOrDefault("label", "名句"));
-        if (body.get("id") != null) {
-            jdbc.update("UPDATE studio_daily_category SET label=?, enabled=?, comment=? WHERE id=?", label, toBool(body.getOrDefault("enabled", true)) ? 1 : 0, String.valueOf(body.getOrDefault("comment", "")), body.get("id"));
-        } else {
-            jdbc.update("INSERT INTO studio_daily_category(code, label) VALUES(?,?)", code, label);
-        }
-        return ApiResult.ok();
-    }
-
-    @PreAuthorize("hasAuthority('content:write')")
-    @PostMapping("/api/daily/line")
-    public ApiResult<Void> saveDailyLine(@RequestBody Map<String, Object> body) {
-        long catId = Long.parseLong(String.valueOf(body.get("categoryId")));
-        String text = String.valueOf(body.getOrDefault("text", ""));
-        if (text.isBlank()) throw new BizException("句子正文不能为空");
-        if (body.get("id") != null) {
-            jdbc.update("UPDATE studio_daily_line SET category_id=?, text=?, character_name=?, source=?, note=? WHERE id=?",
-                    catId, text, String.valueOf(body.getOrDefault("characterName", "")), String.valueOf(body.getOrDefault("source", "")), String.valueOf(body.getOrDefault("note", "")), body.get("id"));
-        } else {
-            jdbc.update("INSERT INTO studio_daily_line(category_id, text, character_name, source, note) VALUES(?,?,?,?,?)",
-                    catId, text, String.valueOf(body.getOrDefault("characterName", "")), String.valueOf(body.getOrDefault("source", "")), String.valueOf(body.getOrDefault("note", "")));
-        }
-        return ApiResult.ok();
-    }
-
-    @PreAuthorize("hasAuthority('content:write')")
-    @DeleteMapping("/api/daily/line/{id}")
-    public ApiResult<Map<String, Object>> deleteDailyLine(@PathVariable Long id) {
-        return ApiResult.ok(undoService.executeDirect("OPS_DELETE", Map.of("kind", "daily-line", "id", id)));
-    }
-
-    @PreAuthorize("hasAuthority('content:write')")
-    @PostMapping("/api/daily/day")
-    public ApiResult<Void> saveDailyDay(@RequestBody Map<String, Object> body) {
-        String day = String.valueOf(body.getOrDefault("dayDate", LocalDate.now().format(DateTimeFormatter.ISO_DATE)));
-        long catId = Long.parseLong(String.valueOf(body.get("categoryId")));
-        jdbc.update("INSERT INTO studio_daily_quote_day(day_date, category_id, text, comment, verified) VALUES(?,?,?,?,?) ON DUPLICATE KEY UPDATE text=VALUES(text), comment=VALUES(comment), verified=VALUES(verified)",
-                java.sql.Date.valueOf(day), catId, String.valueOf(body.getOrDefault("text", "")), String.valueOf(body.getOrDefault("comment", "")), toBool(body.getOrDefault("verified", true)) ? 1 : 0);
-        return ApiResult.ok();
-    }
+    // 每日一句已迁移至独立模块 com.kaoyan.studio.modules.daily（旧排期/单数分类接口/内存游标接口已移除）
 
     // ==================== 图片/文件上传（题干插图、复现作答图） ====================
 
@@ -178,89 +108,6 @@ public class OpsController implements ApplicationRunner {
         return ApiResult.ok(undoService.executeDirect("OPS_DELETE", Map.of("kind", "file", "id", id)));
     }
 
-    // ==================== 每日一句 AI 解析 / 生成 / 校验（P2-4） ====================
-
-    @PostMapping("/api/daily/parse")
-    @PreAuthorize("hasAuthority('content:write')")
-    public ApiResult<Map<String, Object>> parseDailyText(@RequestBody Map<String, Object> body) {
-        String raw = String.valueOf(body.getOrDefault("text", ""));
-        long catId = body.get("categoryId") != null ? Long.parseLong(String.valueOf(body.get("categoryId"))) : defaultDailyCategoryId();
-        if (raw.isBlank()) throw new BizException("请提供要解析的文本内容");
-        List<Map<String, Object>> items = new ArrayList<>();
-        try {
-            String out = aiEngine.callText(
-                "你是名句解析助手。从用户文本中抽取适合考研每日一句的佳句（名言、哲理句、激励句），输出纯 JSON 数组，每项字段：text(句子正文), characterName(人物/出处人物，可空), source(出处书名，可空), note(简短赏析，可空)。不要输出多余解释。",
-                raw.length() > 6000 ? raw.substring(0, 6000) : raw, 3000);
-            String json = extractJsonArray(out);
-            if (json != null) {
-                for (Object o : objectMapper.readValue(json, List.class)) {
-                    if (o instanceof Map<?, ?> m) items.add(normalizeDailyItem(m, catId));
-                }
-            }
-        } catch (Exception ignored) {}
-        if (items.isEmpty()) {
-            // AI 不可用或返回非 JSON 时的确定性规则兜底：按标点/换行拆分非空句段
-            for (String part : raw.split("[\r\n]+|[。！？]\s*")) {
-                String s = part.trim();
-                if (s.length() >= 6 && s.length() <= 160) items.add(Map.of("categoryId", catId, "text", s, "characterName", "", "source", "", "note", ""));
-            }
-        }
-        return ApiResult.ok(Map.of("items", items, "count", items.size()));
-    }
-
-    @PostMapping("/api/daily/gen")
-    @PreAuthorize("hasAuthority('content:write')")
-    public ApiResult<Map<String, Object>> genDailyLines(@RequestBody Map<String, Object> body) {
-        long catId = body.get("categoryId") != null ? Long.parseLong(String.valueOf(body.get("categoryId"))) : defaultDailyCategoryId();
-        String label = jdbc.queryForObject("SELECT label FROM studio_daily_category WHERE id=?", String.class, catId);
-        int count = body.get("count") != null ? Math.max(1, Math.min(20, Integer.parseInt(String.valueOf(body.get("count"))))) : 5;
-        String theme = String.valueOf(body.getOrDefault("theme", label != null ? label : "考研励志"));
-        String out = aiEngine.callText(
-            "你是考研每日一句编辑。生成 " + count + " 条不同出处、真实可信、适合「" + theme + "」主题的佳句，严禁编造名人名言出处。输出纯 JSON 数组，每项字段：text(句子正文), characterName(作者/人物), source(出处，无确切出处则写“谚语”或留空，不要虚构书名), note(30字内赏析)。不要输出多余解释。",
-            "请生成 " + count + " 条关于「" + theme + "」的佳句", 3000);
-        List<Map<String, Object>> items = new ArrayList<>();
-        String json = extractJsonArray(out);
-        if (json != null) {
-            try {
-                for (Object o : objectMapper.readValue(json, List.class)) {
-                    if (o instanceof Map<?, ?> m) items.add(normalizeDailyItem(m, catId));
-                }
-            } catch (Exception e) { throw new BizException("生成结果解析失败：" + e.getMessage()); }
-        }
-        if (items.isEmpty()) throw new BizException("AI 未返回可用的佳句，请重试");
-        int saved = 0;
-        if (Boolean.parseBoolean(String.valueOf(body.getOrDefault("save", false)))) {
-            for (Map<String, Object> it : items) {
-                jdbc.update("INSERT INTO studio_daily_line(category_id, text, character_name, source, note) VALUES(?,?,?,?,?)",
-                        catId, it.get("text"), it.get("characterName"), it.get("source"), it.get("note"));
-                saved++;
-            }
-        }
-        return ApiResult.ok(Map.of("items", items, "count", items.size(), "saved", saved));
-    }
-
-    @PostMapping("/api/daily/verify")
-    @PreAuthorize("hasAuthority('content:write')")
-    public ApiResult<Map<String, Object>> verifyDailyLine(@RequestBody Map<String, Object> body) {
-        String text = String.valueOf(body.getOrDefault("text", ""));
-        if (text.isBlank()) throw new BizException("请提供要核查的句子");
-        String source = String.valueOf(body.getOrDefault("source", ""));
-        String author = String.valueOf(body.getOrDefault("characterName", ""));
-        String out = aiEngine.callText(
-            "你是严谨的名言出处核查助手。核查给定句子、作者与出处是否匹配可信，不确定时明确说明不确定，严禁编造。输出纯 JSON 对象：{verdict: '可信'|'存疑'|'不建议采用', note: '30字内说明'}。",
-            "句子：" + text + "\n作者：" + author + "\n出处：" + source, 800);
-        String note = out, verdict = "存疑";
-        try {
-            int s = out.indexOf('{'), e = out.lastIndexOf('}');
-            if (s >= 0 && e > s) {
-                Map<?, ?> m = objectMapper.readValue(out.substring(s, e + 1), Map.class);
-                verdict = String.valueOf( (m.get("verdict") != null ? m.get("verdict") : verdict) );
-                note = String.valueOf( (m.get("note") != null ? m.get("note") : out) );
-            }
-        } catch (Exception ignored) {}
-        return ApiResult.ok(Map.of("verdict", verdict, "note", note));
-    }
-
     @GetMapping("/api/ops/logs")
     @PreAuthorize("hasAuthority('ops:system') or hasAuthority('audit:read') or hasAuthority('system:admin')")
     public ApiResult<Map<String, Object>> runtimeLogs(@RequestParam(defaultValue = "out") String type,
@@ -281,30 +128,6 @@ public class OpsController implements ApplicationRunner {
             tail = all.subList(from, all.size());
         }
         return ApiResult.ok(Map.of("file", f.getName(), "exists", f.exists(), "lines", tail, "count", tail.size()));
-    }
-
-    private long defaultDailyCategoryId() {
-        List<Long> ids = jdbc.queryForList("SELECT id FROM studio_daily_category ORDER BY sort_order, id LIMIT 1", Long.class);
-        if (!ids.isEmpty()) return ids.get(0);
-        jdbc.update("INSERT INTO studio_daily_category(code, label) VALUES('default','名句')");
-        return jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-    }
-
-    private String extractJsonArray(String s) {
-        if (s == null) return null;
-        int a = s.indexOf('['), b = s.lastIndexOf(']');
-        return a >= 0 && b > a ? s.substring(a, b + 1) : null;
-    }
-
-    private Map<String, Object> normalizeDailyItem(Map<?, ?> m, long catId) {
-        String text = String.valueOf( (m.get("text") != null ? m.get("text") : "") ).trim();
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("categoryId", catId);
-        out.put("text", text);
-        out.put("characterName", String.valueOf( (m.get("characterName") != null ? m.get("characterName") : "") ));
-        out.put("source", String.valueOf( (m.get("source") != null ? m.get("source") : "") ));
-        out.put("note", String.valueOf( (m.get("note") != null ? m.get("note") : "") ));
-        return out;
     }
 
     // ==================== 运行时统计看板（数据全部来自真实业务表实时聚合） ====================
@@ -335,20 +158,5 @@ public class OpsController implements ApplicationRunner {
         out.put("drillDist", jdbc.queryForList("SELECT state, COUNT(*) AS count FROM studio_drill_state WHERE uid=? GROUP BY state", uid));
         out.put("recentReports", jdbc.queryForList("SELECT id, title, created_at FROM studio_report_file WHERE uid=? ORDER BY id DESC LIMIT 6", uid));
         return ApiResult.ok(out);
-    }
-
-    private boolean toBool(Object o) {
-        if (o == null) return false;
-        if (o instanceof Boolean b) return b;
-        if (o instanceof Number n) return n.intValue() != 0;
-        return "true".equalsIgnoreCase(String.valueOf(o)) || "1".equals(String.valueOf(o));
-    }
-
-    private String writeJson(Object o) {
-        try { return objectMapper.writeValueAsString(o); } catch (Exception e) { return "{}"; }
-    }
-
-    private Map<String, Object> readMap(String s) {
-        try { return objectMapper.readValue(s, Map.class); } catch (Exception e) { return Map.of(); }
     }
 }

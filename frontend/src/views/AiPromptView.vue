@@ -21,6 +21,16 @@ const SLOT_LABELS: Record<string, string> = {
   grade_english: '英语主观题档次判分',
   drill_vision: '复现看图判题',
   chat: 'AI 工作台对话',
+  daily_generate: '每日一句 · 台词生成',
+  daily_check: '每日一句 · 出处核对',
+  daily_comment: '每日一句 · 短评',
+  daily_parse: '每日一句 · 原文拆条',
+}
+const SLOT_USAGE: Record<string, string> = {
+  daily_generate: '消费方：首页「换一句」（每 N 次触发并直接入库标 AI 待核）、句库「AI 补句候选」预览。作为 system 原文调用；user 消息传入目标分类、分类说明、本次条数（1–3）、本次补充要求（仅填写时）、已有角色与条数（升序）、最近刚写过的角色、本类最近 500 句队列。',
+  daily_check: '消费方：首页「AI 核对这句」、每日首次后台自动核对、句库「AI 核对 / 复核 / 批量 AI 核对」。作为 system 原文调用；user 消息传入待核对清单 JSON（id/text/character/source），未返回 id 的条目不更新状态。',
+  daily_comment: '消费方：首页「每日一句」出句时的 AI 短评（可在抽屉「偏好与提示词」开关）。作为 system 原文调用；user 消息传入台词原文、角色/作者、出处，结果按当次出句缓存。',
+  daily_parse: '消费方：句库「AI 补句与导入 → 原文拆条导入」预览。作为 system 原文调用；user 消息直接传入粘贴的原文全文（上限 12000 字），只预览不落库，采纳时才批量入库。',
 }
 function slotKeyOf(p: any) { return p.slotKey || p.slot_key || p.code || '' }
 function slotTitle(p: any) { return SLOT_LABELS[slotKeyOf(p)] || p.title || slotKeyOf(p) }
@@ -131,6 +141,8 @@ onMounted(() => { if (canManage.value) loadPrompts() })
               <NButton size="small" type="primary" @click="editPrompt(current)">编辑并另存新版本</NButton>
             </div>
 
+            <div v-if="SLOT_USAGE[slotKeyOf(current)]" class="muted-sm prompt-usage-note">{{ SLOT_USAGE[slotKeyOf(current)] }}</div>
+
             <div class="muted-sm" style="margin-bottom:6px">当前生效正文</div>
             <pre class="prompt-pre prompt-pre-full">{{ current.content || '' }}</pre>
 
@@ -175,6 +187,7 @@ onMounted(() => { if (canManage.value) loadPrompts() })
 .slot-list { display: flex; flex-direction: column; gap: 8px; }
 .slot-item { padding: 12px 14px; cursor: pointer; }
 .slot-item.on { border-color: var(--brand); }
+.prompt-usage-note { margin: -4px 0 14px; padding: 10px 12px; background: var(--brand-soft); border-radius: 8px; line-height: 1.65; }
 .prompt-pre { white-space: pre-wrap; word-break: break-word; font-size: 12.5px; line-height: 1.65; background: var(--paper-bg-soft); padding: 12px 14px; border-radius: 8px; margin: 0; color: var(--ink-secondary); }
 .prompt-pre-full { max-height: 40vh; overflow-y: auto; }
 .ver-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border-soft); border-radius: 8px; font-size: 12.5px; }
