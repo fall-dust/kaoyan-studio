@@ -54,6 +54,8 @@ public class SnapshotStore {
         PK_MAP.put("studio_menu_node", List.of("id"));
         PK_MAP.put("studio_daily_category", List.of("id"));
         PK_MAP.put("studio_daily_line", List.of("id"));
+        PK_MAP.put("studio_daily_line_feedback", List.of("id"));
+        PK_MAP.put("studio_daily_draw", List.of("id"));
         PK_MAP.put("studio_sys_file", List.of("id"));
         PK_MAP.put("studio_fav_folder", List.of("id"));
         PK_MAP.put("studio_fav_item", List.of("id"));

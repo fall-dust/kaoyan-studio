@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -38,6 +39,8 @@ class ReferenceIntegrityMySqlTest {
     private final List<Long> viewIds = new ArrayList<>();
     private final List<Long> bankIds = new ArrayList<>();
     private final List<Long> packIds = new ArrayList<>();
+    private final List<Long> dailyLineIds = new ArrayList<>();
+    private final List<Long> dailyDrawIds = new ArrayList<>();
     private final List<String> batchCodes = new ArrayList<>();
 
     @BeforeEach
@@ -60,6 +63,8 @@ class ReferenceIntegrityMySqlTest {
         for (Long id : bankIds) jdbc.update("DELETE FROM studio_bank WHERE id=?", id);
         for (Long id : viewIds) jdbc.update("DELETE FROM studio_view_def WHERE id=?", id);
         for (Long id : packIds) jdbc.update("DELETE FROM studio_share_pack WHERE id=?", id);
+        for (Long id : dailyDrawIds) jdbc.update("DELETE FROM studio_daily_draw WHERE id=?", id);
+        for (Long id : dailyLineIds) jdbc.update("DELETE FROM studio_daily_line WHERE id=?", id);
         SecurityContextHolder.clearContext();
     }
 
@@ -222,6 +227,98 @@ class ReferenceIntegrityMySqlTest {
         assertEquals(1, count("SELECT COUNT(*) FROM studio_view_def WHERE id=?", viewId));
         assertEquals(1, count("SELECT COUNT(*) FROM studio_study_session WHERE id=? AND view_id=?", sessionId, viewId));
         assertEquals(1, count("SELECT COUNT(*) FROM studio_study_session_item WHERE session_id=?", sessionId));
+    }
+
+    @Test
+    void drillStateAndAttemptParticipateInQuestionSnapshotUndoAndDirectSqlCascade() {
+        long q = insertQuestion("drill-fk", uid);
+        long attemptId = insertAttempt(q);
+        jdbc.update("INSERT INTO studio_drill_state(uid, question_id, state, last_attempt_id, record_count) VALUES(?,?,'WRONG',?,1)",
+                uid, q, attemptId);
+
+        Map<String, Object> preview = undoService.preview("QUESTION_DELETE", Map.of("questionIds", List.of(q)));
+        String batchCode = String.valueOf(preview.get("batchCode"));
+        batchCodes.add(batchCode);
+        undoService.execute(batchCode);
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_drill_state WHERE question_id=?", q));
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_practice_attempt WHERE question_id=?", q));
+
+        undoService.undo(batchCode);
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_drill_state WHERE question_id=? AND last_attempt_id=?", q, attemptId));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_practice_attempt WHERE id=? AND question_id=?", attemptId, q));
+
+        // 绕过服务直写 SQL 时，新增外键同样清理两张活跃表
+        jdbc.update("DELETE FROM studio_question WHERE id=?", q);
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_drill_state WHERE question_id=?", q));
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_practice_attempt WHERE question_id=?", q));
+    }
+
+    @Test
+    void dailyLineDeleteDetachesDrawPreservesCommentAndRestoresFeedbackOnUndo() {
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_daily_draw WHERE id=122 AND line_id IS NULL"),
+                "迁移应将原孤儿抽取解除关联但保留记录本体");
+
+        jdbc.update("INSERT INTO studio_daily_line(uid, category_code, category_label, text, tags) VALUES(?,?,?,?,?)",
+                uid, "test", "测试分类", "撤回完整性测试每日一句", "");
+        long lineId = lastId();
+        dailyLineIds.add(lineId);
+        jdbc.update("INSERT INTO studio_daily_draw(uid, draw_date, seq, tick, line_id, comment, comment_tried) " +
+                        "VALUES(?,CURDATE(),910001,? ,?,'保留的AI评语',1)", uid, System.currentTimeMillis(), lineId);
+        long drawId = lastId();
+        dailyDrawIds.add(drawId);
+        jdbc.update("INSERT INTO studio_daily_line_feedback(line_id, uid, verdict, note, status, handle_note, created_at, updated_at) " +
+                        "VALUES(?,?, 'ISSUE', '测试疑点', 'open', '', NOW(3), NOW(3))", lineId, "other" + suffix);
+
+        Map<String, Object> preview = undoService.preview("OPS_DELETE", Map.of("kind", "daily-line", "id", lineId));
+        String warning = String.valueOf(preview.get("warning"));
+        assertTrue(warning.contains("1 条历史抽取记录") && warning.contains("1 条核对意见"), "预演须写明具体关联影响：" + warning);
+        String batchCode = String.valueOf(preview.get("batchCode"));
+        batchCodes.add(batchCode);
+        undoService.execute(batchCode);
+
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_daily_line WHERE id=?", lineId));
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_daily_line_feedback WHERE line_id=?", lineId));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_daily_draw WHERE id=? AND line_id IS NULL AND comment='保留的AI评语'", drawId));
+
+        undoService.undo(batchCode);
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_daily_line WHERE id=?", lineId));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_daily_line_feedback WHERE line_id=? AND note='测试疑点'", lineId));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_daily_draw WHERE id=? AND line_id=?", drawId, lineId));
+
+        // 直写 SQL 删除句子同样保留抽取行并置空关联
+        jdbc.update("DELETE FROM studio_daily_line WHERE id=?", lineId);
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_daily_draw WHERE id=? AND line_id IS NULL", drawId));
+    }
+
+    @Test
+    void coreCheckConstraintsRejectOutOfRangeValues() {
+        long q = insertQuestion("check", uid);
+        long sessionId = insertSession("check-session", 0, "IN_PROGRESS", 1);
+        insertSessionItem(sessionId, q, 1, "A", 1);
+
+        assertCheckRejected(() -> jdbc.update("UPDATE studio_question SET max_score=-1 WHERE id=?", q));
+        assertCheckRejected(() -> jdbc.update("UPDATE studio_study_session SET total_score=-1 WHERE id=?", sessionId));
+        assertCheckRejected(() -> jdbc.update("UPDATE studio_study_session SET total_score=5 WHERE id=?", sessionId));
+        assertCheckRejected(() -> jdbc.update("UPDATE studio_study_session SET graded_count=2 WHERE id=?", sessionId));
+        assertCheckRejected(() -> jdbc.update("UPDATE studio_study_session_item SET got_score=3 WHERE session_id=?", sessionId));
+        assertCheckRejected(() -> jdbc.update("INSERT INTO studio_daily_draw(uid, draw_date, seq, tick, line_id, comment_tried) " +
+                "VALUES(?,CURDATE(),-1,1,NULL,0)", uid));
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_daily_draw WHERE uid=? AND seq=-1", uid));
+    }
+
+    private void assertCheckRejected(Runnable action) {
+        DataAccessException error = assertThrows(DataAccessException.class, action::run);
+        boolean mysqlCheck3819 = false;
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof java.sql.SQLException se && se.getErrorCode() == 3819) mysqlCheck3819 = true;
+        }
+        assertTrue(mysqlCheck3819, "预期 MySQL CHECK 违规（错误码 3819），实际为：" + error);
+    }
+
+    private long insertAttempt(long questionId) {
+        jdbc.update("INSERT INTO studio_practice_attempt(uid, question_id, scene, content_md, verdict, score) " +
+                "VALUES(?,?,'DRILL','作答','WRONG',1.00)", uid, questionId);
+        return lastId();
     }
 
     private long insertQuestion(String tag, String owner) {

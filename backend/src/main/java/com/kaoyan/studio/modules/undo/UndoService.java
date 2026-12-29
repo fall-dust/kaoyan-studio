@@ -1015,11 +1015,19 @@ public class UndoService {
                 String owner = r.get("uid") == null ? "" : String.valueOf(r.get("uid"));
                 String brief = String.valueOf(r.get("text"));
                 if (brief.length() > 40) brief = brief.substring(0, 40) + "…";
+                Long dc = jdbc.queryForObject("SELECT COUNT(*) FROM studio_daily_draw WHERE line_id=?", Long.class, id);
+                Long fc = jdbc.queryForObject("SELECT COUNT(*) FROM studio_daily_line_feedback WHERE line_id=?", Long.class, id);
+                int drawCnt = dc == null ? 0 : dc.intValue();
+                int feedbackCnt = fc == null ? 0 : fc.intValue();
+                impact.put("drawCount", drawCnt);
+                impact.put("feedbackCount", feedbackCnt);
+                String detail = "引用它的 " + drawCnt + " 条历史抽取记录会解除句子关联并在页面重新出句（保留抽取次数与评语），"
+                        + feedbackCnt + " 条核对意见会一并移除；30 分钟内撤回可完整恢复句子、抽取关联和核对意见。";
                 if (owner.isEmpty()) {
-                    return new String[]{"删除公共句库句子「" + brief + "」", "句子将从全站公共句库移除（历史抽句展示引用该句的条目需重新出句），可在 30 分钟内通过右上角撤回完整恢复。"};
+                    return new String[]{"删除公共句库句子「" + brief + "」", "句子将从全站公共句库移除。" + detail};
                 }
                 assertOwnUidRow("studio_daily_line", id, CurrentUser.uidOrNull(), "私有句子");
-                return new String[]{"删除我的私有句子「" + brief + "」", "只会从你自己的个人私有句库移除，不影响全站公共句库和其他用户；30 分钟内可通过右上角「撤回」完整恢复。"};
+                return new String[]{"删除我的私有句子「" + brief + "」", "只会从你的个人私有句库移除，不影响公共句库和其他人。" + detail};
             }
             case "daily-category" -> {
                 Map<String, Object> r = mustRow("studio_daily_category", id);
@@ -1067,6 +1075,10 @@ public class UndoService {
                 } else {
                     assertOwnUidRow("studio_daily_line", id, CurrentUser.uid(), "私有句子");
                 }
+                // 抽取记录由外键 SET NULL 解除关联但保留历史，修改前 line_id 必须进快照；核对意见显式快照清理。
+                snapshots.merge(updatedBefore, jdbc.queryForList("SELECT * FROM studio_daily_draw WHERE line_id=?", id), "studio_daily_draw");
+                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_daily_line_feedback WHERE line_id=?", id), "studio_daily_line_feedback");
+                jdbc.update("DELETE FROM studio_daily_line_feedback WHERE line_id=?", id);
                 snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_daily_line WHERE id=?", id), "studio_daily_line");
                 jdbc.update("DELETE FROM studio_daily_line WHERE id=?", id);
             }
