@@ -130,7 +130,7 @@ public class UndoService {
                 impact.put("recordCount", recordCount);
                 String qDelBrief = briefQuestions(qids, 2, 18);
                 summary = "彻底删除 " + qids.size() + " 道题目" + (qDelBrief.isEmpty() ? "本体" : "：" + qDelBrief);
-                warning = "这是彻底删除：题目题干、解析、全部题库成员关系、视图题单中的对应行、AI 版本以及最近判分摘要都会一并删除（已封存批次的自包含快照保留）。仅限确认弃用的题目使用，可在 30 分钟内完整撤回。";
+                warning = "这是彻底删除：题目题干、解析、题库/视图成员关系、收藏归夹与笔记关联、AI 精讲版本/运行/步骤、引入映射及最近判分摘要都会一并删除；未封存批次会移出该题并调整汇总，已封存批次的自包含快照保留。可在 30 分钟内完整撤回（包括上述关联与未封存批次汇总）。";
             }
             case "MOUNT_REMOVE" -> {
                 Long viewId = requiredLong(payload, "viewId");
@@ -214,7 +214,7 @@ public class UndoService {
                 String vIn = inSql(vids);
                 Object[] vArgs = vids.toArray();
                 Long sessionCount = jdbc.queryForObject("SELECT COUNT(*) FROM studio_study_session WHERE view_id IN " + vIn, Long.class, vArgs);
-                Long drillCount = jdbc.queryForObject("SELECT COUNT(*) FROM studio_drill_round WHERE view_id IN " + vIn, Long.class, vArgs);
+                Long drillCount = jdbc.queryForObject("SELECT COUNT(*) FROM studio_drill_progress WHERE view_id IN " + vIn, Long.class, vArgs);
                 impact.put("sessionCount", sessionCount == null ? 0L : sessionCount);
                 impact.put("drillProgressCount", drillCount == null ? 0L : drillCount);
                 List<String> delViewNames = jdbc.queryForList("SELECT name FROM studio_view_def WHERE id IN " + vIn, String.class, vArgs);
@@ -362,18 +362,68 @@ public class UndoService {
             case "QUESTION_DELETE" -> {
                 List<Long> qids = toLongList(payload.get("questionIds"));
                 String in = inSql(qids);
-                String inArgs = qids.toArray().length > 0 ? "IN " + in : "";
+                Object[] qArgs = qids.toArray();
+
+                // 1) 未封存批次是可写集合：移除该题并保存批次原汇总与条目快照；封存批次快照完全不动。
+                List<Map<String, Object>> openItems = jdbc.queryForList(
+                        "SELECT si.* FROM studio_study_session_item si JOIN studio_study_session s ON s.id=si.session_id " +
+                                "WHERE s.sealed=0 AND si.question_id IN " + in, qArgs);
+                if (!openItems.isEmpty()) {
+                    snapshots.merge(deleted, openItems, "studio_study_session_item");
+                    Set<Long> sessionIds = new LinkedHashSet<>();
+                    List<Object> openItemIds = new ArrayList<>();
+                    for (Map<String, Object> it : openItems) {
+                        sessionIds.add(((Number) it.get("session_id")).longValue());
+                        openItemIds.add(it.get("id"));
+                    }
+                    String sIn = inSql(new ArrayList<>(sessionIds));
+                    List<Object> sIdArgs = new ArrayList<>(sessionIds);
+                    snapshots.merge(updatedBefore,
+                            jdbc.queryForList("SELECT * FROM studio_study_session WHERE id IN " + sIn, sIdArgs.toArray()),
+                            "studio_study_session");
+                    String oiIn = "(" + placeholders(openItemIds.size()) + ")";
+                    jdbc.update("DELETE FROM studio_study_session_item WHERE id IN " + oiIn, openItemIds.toArray());
+                    for (Long sessionId : sessionIds) {
+                        Map<String, Object> agg = jdbc.queryForMap(
+                                "SELECT COALESCE(SUM(got_score),0) AS got, COALESCE(SUM(max_score),0) AS mx, " +
+                                        "COUNT(got_score) AS gc, COUNT(*) AS cnt FROM studio_study_session_item WHERE session_id=?",
+                                sessionId);
+                        jdbc.update("UPDATE studio_study_session SET total_score=?, max_score=?, graded_count=?, item_count=? WHERE id=?",
+                                agg.get("got"), agg.get("mx"), agg.get("gc"), agg.get("cnt"), sessionId);
+                    }
+                }
+
+                // 2) AI 精讲：文档、运行与其步骤都按原样快照；先删子后删父。
+                List<Long> tutorRunIds = jdbc.queryForList(
+                        "SELECT id FROM studio_tutor_run WHERE question_id IN " + in, Long.class, qArgs);
+                if (!tutorRunIds.isEmpty()) {
+                    String rIn = inSql(tutorRunIds);
+                    Object[] rArgs = tutorRunIds.toArray();
+                    List<Object> docArgs = new ArrayList<>(qids);
+                    docArgs.addAll(tutorRunIds);
+                    String docWhere = "(question_id IN " + in + " OR run_id IN " + rIn + ")";
+                    Object[] allDocArgs = docArgs.toArray();
+                    snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_tutor_step WHERE run_id IN " + rIn, rArgs), "studio_tutor_step");
+                    snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_tutor_doc WHERE " + docWhere, allDocArgs), "studio_tutor_doc");
+                    snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_tutor_run WHERE id IN " + rIn, rArgs), "studio_tutor_run");
+                    jdbc.update("DELETE FROM studio_tutor_step WHERE run_id IN " + rIn, rArgs);
+                    jdbc.update("DELETE FROM studio_tutor_doc WHERE " + docWhere, allDocArgs);
+                    jdbc.update("DELETE FROM studio_tutor_run WHERE id IN " + rIn, rArgs);
+                }
+
+                // 3) 活跃外键关系：显式清理并快照，不能只靠外键级联（否则撤回无法还原）。
                 String[] childTables = {
                         "studio_bank_item", "studio_view_item", "studio_question_tag", "studio_question_user_meta",
-                        "studio_wrong_pool_item", "studio_drill_round_item",
+                        "studio_wrong_pool_item", "studio_drill_round_item", "studio_fav_item", "studio_note_question",
+                        "studio_share_pack_import_item",
                         "studio_answer_record", "studio_practice_attempt", "studio_drill_state"
                 };
                 for (String t : childTables) {
-                    deleted.put(t, jdbc.queryForList("SELECT * FROM " + t + " WHERE question_id IN " + in, qids.toArray()));
-                    jdbc.update("DELETE FROM " + t + " WHERE question_id IN " + in, qids.toArray());
+                    snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM " + t + " WHERE question_id IN " + in, qArgs), t);
+                    jdbc.update("DELETE FROM " + t + " WHERE question_id IN " + in, qArgs);
                 }
-                deleted.put("studio_question", jdbc.queryForList("SELECT * FROM studio_question WHERE id IN " + in, qids.toArray()));
-                jdbc.update("DELETE FROM studio_question WHERE id IN " + in, qids.toArray());
+                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_question WHERE id IN " + in, qArgs), "studio_question");
+                jdbc.update("DELETE FROM studio_question WHERE id IN " + in, qArgs);
             }
             case "MOUNT_REMOVE" -> {
                 Long viewId = requiredLong(payload, "viewId");

@@ -335,6 +335,11 @@ public class StudySessionService {
         BigDecimal manualScore = body.get("score") != null && !String.valueOf(body.get("score")).isBlank()
                 ? new BigDecimal(String.valueOf(body.get("score"))) : null;
 
+        // 防御历史直写/并发窗口留下的已删题条目：未封存批次只清理快照明细，绝不写回不存在题目的判分投影或错题池。
+        jdbc.update("DELETE si FROM studio_study_session_item si LEFT JOIN studio_question q ON q.id=si.question_id " +
+                "WHERE si.session_id=? AND q.id IS NULL", sessionId);
+        refreshSessionAggregates(sessionId);
+
         List<Long> qidsFilter = UndoListHelperSafe.longs(body.get("questionIds"));
         List<Object> args = new ArrayList<>();
         args.add(sessionId);
@@ -585,10 +590,10 @@ public class StudySessionService {
 
     @Transactional
     public void ensureSingleItem(long sessionId, long questionId) {
-        Integer exists = jdbc.queryForObject("SELECT COUNT(*) FROM studio_study_session_item WHERE session_id=? AND question_id=?", Integer.class, sessionId, questionId);
-        if (exists != null && exists > 0) return;
         Question q = questionMapper.selectById(questionId);
         if (q == null) throw new BizException(404, "题目不存在");
+        Integer exists = jdbc.queryForObject("SELECT COUNT(*) FROM studio_study_session_item WHERE session_id=? AND question_id=?", Integer.class, sessionId, questionId);
+        if (exists != null && exists > 0) return;
         Integer maxSeq = jdbc.queryForObject("SELECT COALESCE(MAX(seq_no),0) FROM studio_study_session_item WHERE session_id=?", Integer.class, sessionId);
         jdbc.update("INSERT INTO studio_study_session_item(session_id, question_id, seq_no, label, max_score, user_answer, qid_text, q_type, sub_no, stem_md, opts_json, answer_md) " +
                         "VALUES(?,?,?,?,?,'',?,?,?,?,?,?)", sessionId, questionId, (maxSeq == null ? 0 : maxSeq) + 1,

@@ -107,7 +107,10 @@ public class SharePackService {
         if (hideImported) {
             if (uid == null) where.append(" AND 1=0");
             else {
-                where.append(" AND NOT EXISTS (SELECT 1 FROM studio_share_pack_import imp WHERE imp.pack_id=p.id AND imp.uid=?)");
+                where.append(" AND NOT EXISTS (SELECT 1 FROM studio_share_pack_import imp " +
+                        "JOIN studio_share_pack_import_item impi ON impi.import_id=imp.id " +
+                        "JOIN studio_question q ON q.id=impi.question_id " +
+                        "WHERE imp.pack_id=p.id AND imp.uid=? AND q.uid=imp.uid AND q.scope_type='USER' AND " + LIVE_LOCAL_Q_SQL + ")");
                 args.add(uid);
             }
         }
@@ -192,10 +195,13 @@ public class SharePackService {
         out.put("withdrawnAt", p.get("withdrawn_at"));
         out.put("items", itemViews);
         List<Map<String, Object>> myImports = jdbc.queryForList(
-                "SELECT i.local_bank_id AS bankId, COALESCE(b.name, CONCAT('题库#', i.local_bank_id)) AS bankName, COUNT(ii.id) AS copiedCount " +
-                        "FROM studio_share_pack_import i LEFT JOIN studio_bank b ON b.id=i.local_bank_id " +
-                        "LEFT JOIN studio_share_pack_import_item ii ON ii.import_id=i.id " +
-                        "WHERE i.uid=? AND i.pack_id=? GROUP BY i.id, i.local_bank_id, b.name ORDER BY MAX(i.id) DESC", uid, packId);
+                "SELECT i.local_bank_id AS bankId, COALESCE(b.name, '原题库已删除') AS bankName, COUNT(ii.id) AS copiedCount " +
+                        "FROM studio_share_pack_import i " +
+                        "JOIN studio_share_pack_import_item ii ON ii.import_id=i.id " +
+                        "JOIN studio_question q ON q.id=ii.question_id AND q.uid=i.uid AND q.scope_type='USER' " +
+                        "LEFT JOIN studio_bank b ON b.id=i.local_bank_id " +
+                        "WHERE i.uid=? AND i.pack_id=? AND " + LIVE_LOCAL_Q_SQL + " " +
+                        "GROUP BY i.id, i.local_bank_id, b.name ORDER BY MAX(i.id) DESC", uid, packId);
         out.put("myImports", myImports);
         return out;
     }
@@ -203,6 +209,17 @@ public class SharePackService {
     // 用户「现存本地题」口径：题目属于本人，且仍是本人至少一个现存题库的成员（排除删除题库后保留给撤回用的孤儿题本体）
     private static final String LIVE_LOCAL_Q_SQL =
             "EXISTS (SELECT 1 FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE bi.question_id=q.id AND b.uid=q.uid)";
+
+    /** 是否存在仍指向“本人现存题库中的本地 USER 题”的有效引入；与隐藏已引入、我的引入计数同一口径。 */
+    private boolean hasLiveImport(String uid, long packId) {
+        Integer n = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM studio_share_pack_import i " +
+                        "JOIN studio_share_pack_import_item ii ON ii.import_id=i.id " +
+                        "JOIN studio_question q ON q.id=ii.question_id " +
+                        "WHERE i.uid=? AND i.pack_id=? AND q.uid=i.uid AND q.scope_type='USER' AND " + LIVE_LOCAL_Q_SQL,
+                Integer.class, uid, packId);
+        return n != null && n > 0;
+    }
 
     /** 发布选题辅助：默认列我的本地题目；指定 bankId 时列该可读题库内题目。 */
     public List<Map<String, Object>> selectableQuestions(Long bankId, String keyword, String subjectCode) {
@@ -271,8 +288,7 @@ public class SharePackService {
         List<String> subjectNames = jdbc.queryForList("SELECT DISTINCT subject_name FROM studio_share_pack_item WHERE pack_id=? ORDER BY subject_name", String.class, packId);
         m.put("subjectNames", subjectNames);
         if (viewerUid != null) {
-            Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM studio_share_pack_import WHERE uid=? AND pack_id=?", Integer.class, viewerUid, packId);
-            m.put("imported", n != null && n > 0);
+            m.put("imported", hasLiveImport(viewerUid, packId));
         } else {
             m.put("imported", false);
         }

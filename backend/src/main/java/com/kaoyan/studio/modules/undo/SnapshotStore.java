@@ -27,6 +27,10 @@ public class SnapshotStore {
         PK_MAP.put("studio_view_group", List.of("id"));
         PK_MAP.put("studio_bank", List.of("id"));
         PK_MAP.put("studio_question", List.of("id"));
+        // AI 精讲：题目 -> 运行 -> 文档/步骤（撤回插回顺序必须满足外键）
+        PK_MAP.put("studio_tutor_run", List.of("id"));
+        PK_MAP.put("studio_tutor_doc", List.of("id"));
+        PK_MAP.put("studio_tutor_step", List.of("id"));
         PK_MAP.put("studio_bank_item", List.of("id"));
         PK_MAP.put("studio_view_def", List.of("id"));
         PK_MAP.put("studio_view_source", List.of("view_id", "bank_id"));
@@ -54,6 +58,7 @@ public class SnapshotStore {
         PK_MAP.put("studio_fav_item", List.of("id"));
         PK_MAP.put("studio_note", List.of("id"));
         PK_MAP.put("studio_note_question", List.of("id"));
+        PK_MAP.put("studio_share_pack_import_item", List.of("id"));
     }
 
     public record Changes(Map<String, List<Map<String, Object>>> deleted,

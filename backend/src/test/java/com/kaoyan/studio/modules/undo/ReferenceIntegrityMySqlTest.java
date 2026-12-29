@@ -1,0 +1,253 @@
+package com.kaoyan.studio.modules.undo;
+
+import com.kaoyan.studio.common.BizException;
+import com.kaoyan.studio.modules.governance.SharePackService;
+import com.kaoyan.studio.modules.study.StudySessionService;
+import com.kaoyan.studio.security.StudioPrincipal;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+
+import java.util.*;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * V57 活跃引用完整性（KAOYAN_RUN_DB_TESTS=true 时运行）。
+ */
+@SpringBootTest
+@EnabledIfEnvironmentVariable(named = "KAOYAN_RUN_DB_TESTS", matches = "true")
+class ReferenceIntegrityMySqlTest {
+    @Autowired private JdbcTemplate jdbc;
+    @Autowired private UndoService undoService;
+    @Autowired private StudySessionService studySessionService;
+    @Autowired private SharePackService sharePackService;
+
+    private final String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+    private final String uid = "ric" + suffix;
+    private final List<Long> qids = new ArrayList<>();
+    private final List<Long> sessionIds = new ArrayList<>();
+    private final List<Long> folderIds = new ArrayList<>();
+    private final List<Long> noteIds = new ArrayList<>();
+    private final List<Long> viewIds = new ArrayList<>();
+    private final List<Long> bankIds = new ArrayList<>();
+    private final List<Long> packIds = new ArrayList<>();
+    private final List<String> batchCodes = new ArrayList<>();
+
+    @BeforeEach
+    void login() {
+        StudioPrincipal principal = new StudioPrincipal(uid, uid, uid, "", true,
+                List.of("study:self", "content:read", "content:write", "system:admin"));
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()));
+    }
+
+    @AfterEach
+    void cleanup() {
+        for (String batchCode : batchCodes) {
+            jdbc.update("DELETE FROM studio_undo_batch WHERE batch_code=?", batchCode);
+        }
+        for (Long id : sessionIds) jdbc.update("DELETE FROM studio_study_session WHERE id=?", id);
+        for (Long id : noteIds) jdbc.update("DELETE FROM studio_note WHERE id=?", id);
+        for (Long id : folderIds) jdbc.update("DELETE FROM studio_fav_folder WHERE id=?", id);
+        for (Long id : qids) jdbc.update("DELETE FROM studio_question WHERE id=?", id);
+        for (Long id : bankIds) jdbc.update("DELETE FROM studio_bank WHERE id=?", id);
+        for (Long id : viewIds) jdbc.update("DELETE FROM studio_view_def WHERE id=?", id);
+        for (Long id : packIds) jdbc.update("DELETE FROM studio_share_pack WHERE id=?", id);
+        SecurityContextHolder.clearContext();
+    }
+
+    @Test
+    void questionDeleteSnapshotsAndRestoresActiveLinksUnsealedSessionAndTutor() {
+        long q = insertQuestion("main", uid);
+        long qOther = insertQuestion("other", uid);
+        long bankId = insertBank("b1", uid);
+        jdbc.update("INSERT INTO studio_bank_item(bank_id, question_id) VALUES(?,?)", bankId, q);
+
+        jdbc.update("INSERT INTO studio_fav_folder(uid, name) VALUES(?,?)", uid, "外键测试收藏夹");
+        long folderId = lastId();
+        folderIds.add(folderId);
+        jdbc.update("INSERT INTO studio_fav_item(folder_id, question_id) VALUES(?,?)", folderId, q);
+
+        jdbc.update("INSERT INTO studio_note(uid, title, content_md) VALUES(?,?,?)", uid, "外键测试笔记", "正文");
+        long noteId = lastId();
+        noteIds.add(noteId);
+        jdbc.update("INSERT INTO studio_note_question(note_id, question_id) VALUES(?,?)", noteId, q);
+
+        long viewId = insertView("v1");
+        jdbc.update("INSERT INTO studio_view_item(view_id, question_id) VALUES(?,?)", viewId, q);
+
+        long sealedSession = insertSession("sealed", 1, "GRADED", 1);
+        insertSessionItem(sealedSession, q, 1, "A", 2);
+        long openSession = insertSession("open", 0, "IN_PROGRESS", 2);
+        insertSessionItem(openSession, q, 1, "A", 2);
+        insertSessionItem(openSession, qOther, 2, null, null);
+        jdbc.update("UPDATE studio_study_session SET graded_count=1,total_score=2,max_score=4 WHERE id=?", openSession);
+
+        jdbc.update("INSERT INTO studio_answer_record(uid, question_id, got_score, max_score, is_ok) VALUES(?,?,?,?,?)", uid, q, 2, 2, 1);
+        jdbc.update("INSERT INTO studio_tutor_run(question_id, uid) VALUES(?,?)", q, uid);
+        long runId = lastId();
+        jdbc.update("INSERT INTO studio_tutor_doc(question_id, version_no, run_id, doc_json) VALUES(?,1,?,'{}')", q, runId);
+        jdbc.update("INSERT INTO studio_tutor_step(run_id, step_key, title, step_order) VALUES(?,?,?,1)", runId, "plan", "规划");
+
+        String packUid = "pk" + suffix + "a";
+        long[] packIdsAndItem = insertPackMapping(packUid, bankId, q);
+        packIds.add(packIdsAndItem[0]);
+
+        Map<String, Object> preview = undoService.preview("QUESTION_DELETE", Map.of("questionIds", List.of(q)));
+        String batchCode = String.valueOf(preview.get("batchCode"));
+        batchCodes.add(batchCode);
+        undoService.execute(batchCode);
+
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_question WHERE id=?", q));
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_fav_item WHERE question_id=?", q));
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_note_question WHERE question_id=?", q));
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_share_pack_import_item WHERE question_id=?", q));
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_answer_record WHERE question_id=?", q));
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_tutor_doc WHERE question_id=?", q));
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_tutor_run WHERE id=?", runId));
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_tutor_step WHERE run_id=?", runId));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_study_session_item WHERE session_id=? AND question_id=?", sealedSession, q), "封存快照必须保留");
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_study_session_item WHERE session_id=? AND question_id=?", openSession, q), "未封存批次应移出该题");
+        assertEquals(1, intVal(openSession, "item_count"), "未封存批次 item_count 应重算");
+        assertEquals(0, intVal(openSession, "graded_count"));
+
+        undoService.undo(batchCode);
+
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_question WHERE id=?", q));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_fav_item WHERE folder_id=? AND question_id=?", folderId, q));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=? AND question_id=?", noteId, q));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_share_pack_import_item WHERE question_id=?", q));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_answer_record WHERE question_id=?", q));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_tutor_doc WHERE question_id=? AND run_id=?", q, runId));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_tutor_run WHERE id=?", runId));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_tutor_step WHERE run_id=?", runId));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_study_session_item WHERE session_id=? AND question_id=?", sealedSession, q));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_study_session_item WHERE session_id=? AND question_id=?", openSession, q));
+        assertEquals(2, intVal(openSession, "item_count"));
+        assertEquals(1, intVal(openSession, "graded_count"));
+        assertEquals(2, intVal(openSession, "total_score").intValue());
+    }
+
+    @Test
+    void legacyOrphanInOpenSessionCannotWriteBackOrphanAnswerRecord() {
+        long qMissing = insertQuestion("gone", uid);
+        long qLive = insertQuestion("live", uid);
+        long sessionId = insertSession("legacy-open", 0, "IN_PROGRESS", 2);
+        insertSessionItem(sessionId, qMissing, 1, "B", null);
+        insertSessionItem(sessionId, qLive, 2, "A", null);
+
+        // 模拟 V57 前的直写/历史残留：session_item 自包含明细还在，但题目本体已不存在。
+        jdbc.update("DELETE FROM studio_question WHERE id=?", qMissing);
+
+        Map<String, Object> result = studySessionService.grade(sessionId, Map.of("useAi", false, "finish", false));
+        assertNotNull(result);
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_study_session_item WHERE session_id=? AND question_id=?", sessionId, qMissing));
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_answer_record WHERE question_id=?", qMissing));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_answer_record WHERE question_id=?", qLive), "存活题正常判分");
+        assertEquals(1, intVal(sessionId, "item_count"));
+        assertThrows(BizException.class, () -> studySessionService.ensureSingleItem(sessionId, qMissing));
+    }
+
+    @Test
+    void directSqlQuestionDeleteCascadesMappingsAndShareImportStateUsesLiveQuestions() {
+        long q = insertQuestion("imported", uid);
+        long bankId = insertBank("imp-bank", uid);
+        jdbc.update("INSERT INTO studio_bank_item(bank_id, question_id) VALUES(?,?)", bankId, q);
+        String packUid = "pk" + suffix + "s";
+        long[] ids = insertPackMapping(packUid, bankId, q);
+        long packId = ids[0];
+        packIds.add(packId);
+
+        Map<String, Object> before = sharePackService.detail(packUid);
+        assertEquals(Boolean.TRUE, before.get("imported"));
+        assertEquals(1, ((List<?>) before.get("myImports")).size());
+        assertFalse(marketPackUids(true).contains(packUid), "有存活引入题时，隐藏已引入应隐藏该包");
+
+        // 绕过 QUESTION_DELETE，直接删主表：FK 级联清映射，页面口径按存活题自动变回未引入。
+        jdbc.update("DELETE FROM studio_question WHERE id=?", q);
+        Map<String, Object> after = sharePackService.detail(packUid);
+        assertEquals(Boolean.FALSE, after.get("imported"));
+        assertEquals(List.of(), after.get("myImports"));
+        assertTrue(marketPackUids(true).contains(packUid), "本地副本全删后，隐藏已引入不应再隐藏该包");
+
+        jdbc.update("DELETE FROM studio_bank WHERE id=?", bankId);
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_share_pack_import WHERE pack_id=? AND local_bank_id IS NULL", packId));
+    }
+
+    private long insertQuestion(String tag, String owner) {
+        String code = "QRI" + suffix + tag;
+        jdbc.update("INSERT INTO studio_question(qid, q_type, stem_md, answer_md, subject_code, max_score, scope_type, uid, created_by) " +
+                        "VALUES(?, 'choice', ?, 'A', '408', 2, 'USER', ?, ?)", code, "测试题干-" + tag, owner, owner);
+        long id = jdbc.queryForObject("SELECT id FROM studio_question WHERE qid=?", Long.class, code);
+        qids.add(id);
+        return id;
+    }
+
+    private long insertBank(String tag, String owner) {
+        jdbc.update("INSERT INTO studio_bank(code, name, kind, scope_type, uid) VALUES(?,?,'CUSTOM','USER',?)",
+                "B" + suffix + tag, "测试题库-" + tag, owner);
+        long id = lastId();
+        bankIds.add(id);
+        return id;
+    }
+
+    private long insertView(String tag) {
+        jdbc.update("INSERT INTO studio_view_def(view_key, name, scope_type, uid) VALUES(?,?,'USER',?)",
+                "view-ri-" + suffix + "-" + tag, "测试视图", uid);
+        long id = lastId();
+        viewIds.add(id);
+        return id;
+    }
+
+    private long insertSession(String title, int sealed, String status, int itemCount) {
+        jdbc.update("INSERT INTO studio_study_session(uid, view_id, title, kind, status, sealed, item_count, max_score) " +
+                "VALUES(?,NULL,?,'STUDY',?,?,?,4)", uid, title, status, sealed, itemCount);
+        long id = lastId();
+        sessionIds.add(id);
+        return id;
+    }
+
+    private void insertSessionItem(long sessionId, long questionId, int seq, String answer, Integer got) {
+        jdbc.update("INSERT INTO studio_study_session_item(session_id, question_id, seq_no, qid_text, q_type, stem_md, answer_md, max_score, user_answer, got_score) " +
+                        "VALUES(?,?,?,?,?,?,?,2,?,?)", sessionId, questionId, seq, "Q" + questionId, "choice", "题干", "A", answer, got);
+    }
+
+    private long[] insertPackMapping(String packUid, long bankId, long questionId) {
+        jdbc.update("INSERT INTO studio_share_pack(pack_uid, author_uid, title, status) VALUES(?,?,?,'PUBLISHED')", packUid, "author" + suffix, "测试共享包");
+        long packId = lastId();
+        jdbc.update("INSERT INTO studio_share_pack_item(pack_id, sort_order, q_type, body_json) VALUES(?,1,'choice','{\"stemMd\":\"题干\"}')", packId);
+        long packItemId = lastId();
+        jdbc.update("INSERT INTO studio_share_pack_import(uid, pack_id, local_bank_id) VALUES(?,?,?)", uid, packId, bankId);
+        long importId = lastId();
+        jdbc.update("INSERT INTO studio_share_pack_import_item(import_id, pack_item_id, question_id) VALUES(?,?,?)", importId, packItemId, questionId);
+        return new long[]{packId, packItemId};
+    }
+
+    private List<String> marketPackUids(boolean hideImported) {
+        Map<String, Object> market = sharePackService.market(null, null, null, hideImported, "latest", 1, 100);
+        List<String> out = new ArrayList<>();
+        for (Map<String, Object> row : (List<Map<String, Object>>) market.get("list")) out.add(String.valueOf(row.get("packUid")));
+        return out;
+    }
+
+    private int count(String sql, Object... args) {
+        Integer value = jdbc.queryForObject(sql, Integer.class, args);
+        return value == null ? 0 : value;
+    }
+
+    private Integer intVal(long sessionId, String column) {
+        return jdbc.queryForObject("SELECT " + column + " FROM studio_study_session WHERE id=?", Integer.class, sessionId);
+    }
+
+    private long lastId() {
+        Long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+        return id == null ? 0 : id;
+    }
+}
