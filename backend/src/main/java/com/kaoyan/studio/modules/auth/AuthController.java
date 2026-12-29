@@ -228,7 +228,4 @@ public class AuthController {
         return out;
     }
 
-    private String displayNameOf(StudioPrincipal p) {
-        return p.getDisplayName() == null || p.getDisplayName().isBlank() ? p.getUsername() : p.getDisplayName();
     }
-}

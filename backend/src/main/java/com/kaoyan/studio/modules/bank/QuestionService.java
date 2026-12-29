@@ -301,19 +301,6 @@ private final QuestionUserMetaMapper metaMapper;
         return out;
     }
 
-    @SuppressWarnings("unchecked")
-
-private boolean isInPoolEffective(Map<String, Object> row, String uid) {
-        if (uid == null) return false;
-        Long qid = row.get("id") instanceof Number n ? n.longValue() : Long.valueOf(String.valueOf(row.get("id")));
-        Map<String, Object> pinfo = poolService.poolInfo(uid, qid);
-        if (pinfo.get("poolStatus") != null) return Boolean.TRUE.equals(pinfo.get("inPool"));
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> bankRefs = (List<Map<String, Object>>) row.get("bankRefs");
-        if (bankRefs != null) for (Map<String, Object> br : bankRefs) if ("WRONG".equals(br.get("kind"))) return true;
-        return false;
-    }
-
     /** 题目全量详情：所有字段 + 标签 + 个人备注 + 首刷档案 + 复现状态 + AI 版本 + 所属题库 + 被挂载视图 */
     public Map<String, Object> detail(long id) {
         guard.assertQuestionReadable(id);
@@ -565,11 +552,5 @@ private boolean isInPoolEffective(Map<String, Object> row, String uid) {
             default -> throw new BizException("不支持的错题池动作：" + action);
         }
     }
-    private static String firstStr(Object... vals) {
-        for (Object v : vals) {
-            if (v != null && !String.valueOf(v).trim().isEmpty() && !"null".equalsIgnoreCase(String.valueOf(v))) return String.valueOf(v);
-        }
-        return "";
     }
-}
 

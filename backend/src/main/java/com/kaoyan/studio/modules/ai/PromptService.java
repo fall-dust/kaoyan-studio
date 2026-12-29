@@ -819,11 +819,6 @@ public class PromptService implements ApplicationRunner {
         return saveVersion(id, content, null, null, note, activate);
     }
 
-    private Long currentVersionIdOf(long id) {
-        Object o = jdbc.queryForObject("SELECT current_version_id FROM studio_ai_prompt WHERE id=?", Object.class, id);
-        return o == null ? null : ((Number) o).longValue();
-    }
-
     @Transactional
     public void activateVersion(long versionId) {
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM studio_ai_prompt_version WHERE id=?", versionId);

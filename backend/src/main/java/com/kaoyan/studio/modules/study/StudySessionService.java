@@ -773,10 +773,6 @@ public class StudySessionService {
                 agg.get("got"), agg.get("mx"), agg.get("gc"), agg.get("cnt"), sessionId);
     }
 
-    private void upsertWrongPool(String uid, long questionId) {
-        poolService.markWrong(uid, questionId, "STUDY_WRONG", null);
-    }
-
     private String trimNum(double d) {
         return BigDecimal.valueOf(d).stripTrailingZeros().toPlainString();
     }

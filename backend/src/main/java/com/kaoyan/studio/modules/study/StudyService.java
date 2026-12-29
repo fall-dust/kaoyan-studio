@@ -270,11 +270,6 @@ public class StudyService {
         return out.isEmpty() ? List.of(clean) : out;
     }
 
-    private double clampScore(double score, double max) {
-        if (Double.isNaN(score) || score < 0) return 0;
-        return round2(Math.min(max, score));
-    }
-
     private double round2(double v) { return Math.round(v * 100.0) / 100.0; }
 
     public boolean isEnglish(Question q) {

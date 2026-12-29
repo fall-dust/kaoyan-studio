@@ -49,9 +49,6 @@ public final class PromptDefaults {
         return List.of(items);
     }
 
-    private static final String VERBATIM_DESC = "每次渲染后原样替换 System 正文中的 {{变量}} 与 {{frag:片段}}，替换后的全文作为本次模型调用的 System 消息原样发送。";
-    private static final String TUTOR_DESC = "精讲流水线对应步骤先渲染 System 正文与 User 模板得到双提示词全文，随即调用视觉/文本模型接口发送（同时携带该题题图图片）；发送全文同步写入精讲步骤留档供展示。";
-
     private static final Map<String, Object> V_MAX = variable("maxScore", "题目满分分值", true, "10");
     private static final Map<String, Object> V_STEM = variable("stem", "题干 Markdown 原文", true, "设随机变量 X 服从参数为 λ 的泊松分布，求 E(X^2)。");
     private static final Map<String, Object> V_ANSWER = variable("answer", "官方参考答案 Markdown", true, "E(X)=λ，D(X)=λ，E(X^2)=D(X)+[E(X)]^2=λ+λ^2。");
@@ -105,7 +102,6 @@ public final class PromptDefaults {
             回答请结合学习者的真实学科方向，不要默认对方考计算机 408；使用清晰的 Markdown，简明实用，可操作性强。
             """.trim();
 
-    private static final String CHAT_USER = "请直接回复用户最新的一条消息（用 Markdown）。";
     // ==================== 每日一句 ====================
 
     private static final String DAILY_GEN_SYS = """

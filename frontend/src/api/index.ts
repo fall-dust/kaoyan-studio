@@ -19,8 +19,6 @@ export const bankApi = {
   create: (data: any) => apiPost<Bank>('/api/banks', data),
   update: (id: number, data: any) => apiPut<Bank>(`/api/banks/${id}`, data),
   questions: (id: number, params?: any) => apiGet<QuestionItem[]>(`/api/banks/${id}/questions`, params),
-  addMembers: (id: number, questionIds: number[]) => apiPost(`/api/banks/${id}/members`, { questionIds }),
-  reorderMembers: (id: number, questionIds: number[], viewId?: number | null) => apiPost(`/api/banks/${id}/reorder`, { questionIds, viewId }),
   groups: () => apiGet<BankGroup[]>('/api/bank-groups'),
   createGroup: (data: any) => apiPost<BankGroup>('/api/bank-groups', data),
   updateGroup: (id: number, data: any) => apiPut<BankGroup>(`/api/bank-groups/${id}`, data),
@@ -33,16 +31,13 @@ export const questionApi = {
   detail: (id: number) => apiGet<QuestionItem>(`/api/questions/${id}/detail`),
   create: (data: any) => apiPost('/api/questions', data),
   update: (id: number, data: any) => apiPut(`/api/questions/${id}`, data),
-  meta: (id: number, data: any) => apiPost(`/api/questions/${id}/meta`, data),
   pool: (id: number, action: 'in' | 'out' | 'restore') => apiPost(`/api/questions/${id}/pool`, { action }),
   tags: (id: number, tagIds: number[]) => apiPut(`/api/questions/${id}/tags`, { tagIds }),
   tagList: () => apiGet<{ categories: TagCategory[]; tags: TagItem[] }>('/api/tags'),
   createCategory: (data: any) => apiPost('/api/tag-categories', data),
   updateCategory: (id: number, data: any) => apiPost('/api/tag-categories', { ...data, id }),
-  deleteCategory: (id: number) => apiDelete(`/api/tag-categories/${id}`),
   createTag: (data: any) => apiPost('/api/tags', data),
   updateTag: (id: number, data: any) => apiPost('/api/tags', { ...data, id }),
-  deleteTag: (id: number) => apiDelete(`/api/tags/${id}`),
 }
 
 
@@ -61,10 +56,6 @@ export const sharePackApi = {
     apiGet<any[]>('/api/share-packs/selectable-questions', params),
 }
 
-export const governanceApi = {
-  attributes: () => apiGet<any>('/api/governance/attributes'),
-}
-
 // 危险操作与回撤
 export const undoApi = {
   preview: (actionType: string, payload: any) => apiPost<{ batchCode: string; summary: string; warning?: string; impact?: any; expiresAt?: string }>('/api/undo/preview', { actionType, payload }),
@@ -81,7 +72,6 @@ export const viewApi = {
   create: (data: any) => apiPost<ViewItem>('/api/views', data),
   copy: (id: number, name?: string) => apiPost<ViewItem>(`/api/views/${id}/copy`, { name: name || undefined }),
   update: (id: number, data: any) => apiPut<ViewItem>(`/api/views/${id}`, data),
-  reorderViews: (ids: number[]) => apiPost('/api/views/reorder', { ids }),
   groups: () => apiGet<any[]>('/api/view-groups'),
   createGroup: (data: any) => apiPost<any>('/api/view-groups', data),
   updateGroup: (id: number, data: any) => apiPut<any>(`/api/view-groups/${id}`, data),
@@ -94,11 +84,7 @@ export const viewApi = {
   reorderItems: (id: number, questionIds: number[]) => apiPost(`/api/views/${id}/items/reorder`, { questionIds }),
   sourceBanks: (id: number) => apiGet<any[]>(`/api/views/${id}/source-banks`),
   syncCandidates: (id: number) => apiGet<{ totalNew: number; groups: any[] }>(`/api/views/${id}/sync-candidates`),
-  mounts: (id: number) => apiGet<any>(`/api/views/${id}/mounts`),
   mount: (id: number, data: { bankIds?: number[]; questionIds?: number[] }) => apiPost(`/api/views/${id}/mounts`, data),
-  unmount: (id: number, data: { bankIds?: number[]; questionIds?: number[] }) => apiPost(`/api/views/${id}/unmount`, data),
-  questions: (id: number) => apiGet<QuestionItem[]>(`/api/views/${id}/questions`),
-  byKeyQuestions: (viewKey: string) => apiGet<QuestionItem[]>(`/api/views/by-key/${encodeURIComponent(viewKey)}/questions`),
 }
 
 // 作答批次（首刷批次封存后永久只读；研习批次相互隔离）
@@ -116,15 +102,11 @@ export const sessionApi = {
 
 // 研习判卷与复现
 export const studyApi = {
-  grade: (data: any) => apiPost('/api/study/grade', data),
   manualScore: (data: any) => apiPost('/api/study/manual-score', data),
-  drillSubmit: (data: any) => apiPost('/api/drill/submit', data),
-  drillSkip: (data: any) => apiPost('/api/drill/skip', data),
   resetState: (questionId: number, viewKey?: string | null) => apiPost('/api/drill/reset-state', { questionId, viewKey }),
   attempts: (questionId: number) => apiGet<any[]>('/api/drill/attempts', { questionId }),
   logTime: (questionId: number, seconds: number) => apiPost('/api/study/time', { questionId, seconds }),
   reports: () => apiGet<any[]>('/api/reports'),
-  archive: (params: { viewKey?: string; viewId?: number }) => apiGet<any>('/api/study/archive', params),
   directory: (params: { viewKey?: string; viewId?: number; sessionId?: number; basis?: string }) => apiGet<any>('/api/study/directory', params),
   inode: (questionId: number) => apiGet<any>('/api/study/inode/' + questionId),
   judgeLog: (params?: any) => apiGet<any>('/api/study/judge-log', params),
@@ -137,7 +119,6 @@ export const studyApi = {
 // 全新 AI 精讲（从零设计：按题定制块序列 + DAG 过程可观测 + 版本回滚）
 export const tutorApi = {
   overview: (questionId: number) => apiGet<any>(`/api/tutor/question/${questionId}`),
-  versionDetail: (versionId: number) => apiGet<any>(`/api/tutor/versions/${versionId}`),
   stepDetail: (stepId: number) => apiGet<any>(`/api/tutor/steps/${stepId}`),
   generate: (questionId: number, data: { feedback?: string; share?: boolean }) => apiPost<any>(`/api/tutor/question/${questionId}/generate`, data),
   activate: (versionId: number) => apiPost<void>(`/api/tutor/versions/${versionId}/activate`, {}),
@@ -164,7 +145,6 @@ export const aiApi = {
   listRemoteModels: (data: any) => apiPost<string[]>('/api/ai/providers/models', data),
   revealProviderKey: (id: number) => apiPost<{ apiKey: string }>(`/api/ai/providers/${id}/reveal`, {}),
   prompts: (params?: { keyword?: string; groupCode?: string; objectType?: string }) => apiGet<any[]>('/api/ai/prompts', params),
-  promptGroups: () => apiGet<any[]>('/api/ai/prompts/groups'),
   promptDetail: (id: number) => apiGet<any>(`/api/ai/prompts/${id}`),
   createPromptObject: (data: any) => apiPost<any>('/api/ai/prompts', data),
   updatePromptMeta: (id: number, data: any) => apiPut<any>(`/api/ai/prompts/${id}`, data),
@@ -225,16 +205,12 @@ export const opsApi = {
     if (subDir) fd.append('subDir', subDir)
     return apiPost<{ url: string; name: string; size: number }>('/api/files/upload', fd)
   },
-  files: () => apiGet<any[]>('/api/files'),
-  deleteFile: (id: number) => apiDelete(`/api/files/${id}`),
   stats: () => apiGet<any>('/api/stats/overview'),
   statsDashboard: (scope = 'all') => apiGet<any>('/api/stats/dashboard', { scope }),
-  rescueLegacy: () => apiPost<any>('/api/ops/rescue-legacy', { confirm: true }),
   users: () => apiGet<any[]>('/api/users'),
   createUser: (data: any) => apiPost('/api/users', data),
   updateUser: (uid: string, data: any) => apiPut(`/api/users/${uid}`, data),
   resetUserPassword: (uid: string, password: string) => apiPost(`/api/users/${uid}/reset-password`, { password }),
-  unlockUser: (uid: string) => apiPost(`/api/users/${uid}/unlock`),
   kickUser: (uid: string) => apiPost(`/api/users/${uid}/kick`, {}),
   rbac: () => apiGet<any>('/api/rbac'),
   createRole: (data: any) => apiPost('/api/rbac/roles', data),
@@ -242,7 +218,6 @@ export const opsApi = {
   deleteRole: (id: number) => apiDelete(`/api/rbac/roles/${id}`),
   audit: (params?: any) => apiGet<any>('/api/audit', params),
   opsLogs: (type: 'out' | 'err' = 'out', lines = 200) => apiGet<any>('/api/ops/logs', { type, lines }),
-  profile: () => apiGet<any>('/api/profile'),
   profileCenter: () => apiGet<any>('/api/profile/center'),
   saveProfile: (data: any) => apiPut('/api/profile', data),
   uploadAvatar: (file: File) => {
@@ -265,15 +240,12 @@ export const dailyApi = {
   batchCategoryEnabled: (ids: number[]) => apiPost<any[]>('/api/daily/categories/batch-enabled', { ids }),
   syncPublicCategories: () => apiPost<any>('/api/daily/categories/sync-public', {}),
   publicCatTags: () => apiGet<any[]>('/api/daily/public-cat-tags'),
-  deleteCategory: (id: number) => apiDelete(`/api/daily/categories/${id}`),
   lines: (params?: any) => apiGet<any>('/api/daily/lines', params),
   saveLine: (data: any) => apiPost('/api/daily/lines', data),
   lineDetail: (id: number) => apiGet<any>(`/api/daily/lines/${id}`),
   dedupPrecheck: (text: string, opts?: { silent?: boolean }) => apiPost<any>('/api/daily/dedup/precheck', { text }, opts || { silent: true }),
   batchAddLines: (data: any) => apiPost('/api/daily/lines/batch', data),
-  deleteLine: (id: number) => apiDelete(`/api/daily/lines/${id}`),
   recommendLine: (id: number, action: 'request' | 'cancel') => apiPost<any>(`/api/daily/lines/${id}/recommend`, { action }, action === 'request' ? { silent: true } : {}),
-  adoptLine: (id: number, categoryCode?: string, forceNew?: boolean) => apiPost<any>(`/api/daily/lines/${id}/adopt`, { categoryCode, forceNew }),
   publishLine: (id: number, data: { categoryCode?: string; autoCheck?: boolean; forceNew?: boolean }) => apiPost<any>(`/api/daily/lines/${id}/publish`, data),
   forkLine: (id: number) => apiPost<any>(`/api/daily/lines/${id}/fork`, {}),
   genPreview: (data: { categoryCode?: string; count?: number; theme?: string; targetScope?: 'mine' | 'public' }) => apiPost<any>('/api/daily/gen/preview', data),
@@ -299,7 +271,6 @@ export const favApi = {
   addItems: (folderIds: number[], questionIds: number[]) => apiPost<any>('/api/fav/items/add', { folderIds, questionIds }),
   removeItems: (folderId: number, questionIds: number[]) => apiPost<any>('/api/fav/items/remove', { folderId, questionIds }),
   unstar: (questionIds: number[]) => apiPost<any>('/api/fav/items/unstar', { questionIds }),
-  reorderItems: (folderId: number, questionIds: number[]) => apiPost('/api/fav/items/reorder', { folderId, questionIds }),
   toView: (data: any) => apiPost<any>('/api/fav/to-view', data),
 }
 
@@ -333,8 +304,6 @@ export const drillRoundApi = {
     apiPost<any>('/api/drill/submit-skip', { questionId, userAnswer: userAnswer ?? '' }),
   unskip: (questionId: number) =>
     apiPost<any>('/api/drill/unskip', { questionId }),
-  resetItem: (questionId: number) =>
-    apiPost<any>('/api/drill/reset-item', { questionId }),
   exportPdf: (data: { subject?: string; sourceType?: string; sourceId?: number | null; questionIds?: number[] }) =>
     apiPost<any>('/api/drill/export-pdf', data),
 }
@@ -347,7 +316,6 @@ export const poolApi = {
 
 // 我的科目与固定题型字典
 export const dictApi = {
-  catalog: () => apiGet<{ subjects: any[]; qtypes: any[]; canManage?: boolean }>('/api/dict/catalog', undefined, { silent: true }),
   subjectsManage: () => apiGet<any[]>('/api/dict/my-subjects/manage'),
   createSubject: (data: { name: string; tagType?: string; sortOrder?: number }) =>
     apiPost('/api/dict/my-subjects', data),

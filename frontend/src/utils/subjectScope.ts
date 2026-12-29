@@ -76,38 +76,11 @@ export function questionSubjectCode(q: any): string {
   return ''
 }
 
-export function isMathQuestion(q: any): boolean {
-  return questionSubjectCode(q) === SUBJECT_MATH
-}
-
-export function is408Question(q: any): boolean {
-  return questionSubjectCode(q) === SUBJECT_CS408
-}
-
-export function isDatabaseQuestion(q: any): boolean {
-  return questionSubjectCode(q) === SUBJECT_DB
-}
-
-export function isEnglishQuestion(q: any): boolean {
-  return questionSubjectCode(q) === SUBJECT_ENGLISH
-}
-
-export function matchSubjectScope(q: any, scope?: string | null): boolean {
-  const s = normalizeSubjectCode(scope)
-  if (!s || s === 'all') return true
-  return questionSubjectCode(q) === s
-}
-
 export function subjectLabel(scope?: string | null): string {
   const s = normalizeSubjectCode(scope)
   if (!s || s === 'all') return '全部科目'
   const hit = SUBJECT_CODE_OPTIONS.find(o => o.value === s)
   return hit ? hit.label : (SUBJECT_LABEL_FALLBACK[s] || s)
-}
-
-export function subjectTagType(scope?: string | null): SubjectTagType {
-  const s = normalizeSubjectCode(scope)
-  return SUBJECT_TAG_TYPES[s] || 'info'
 }
 
 let catalogInflight: Promise<void> | null = null
