@@ -2,10 +2,11 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
-  NAlert, NAvatar, NButton, NCard, NCheckbox, NCheckboxGroup, NCollapse, NCollapseItem, NEmpty, NInput, NModal, NPagination, NRadioButton,
+  NAlert, NButton, NCard, NCheckbox, NCheckboxGroup, NCollapse, NCollapseItem, NEmpty, NInput, NModal, NPagination, NRadioButton,
   NRadioGroup, NSelect, NSpace, NSpin, NTab, NTabs, NTag, useMessage,
 } from 'naive-ui'
 import PackLabelEditor from '@/components/PackLabelEditor.vue'
+import UserAvatar from '@/components/UserAvatar.vue'
 import SubjectTag from '@/components/SubjectTag.vue'
 import { bankApi, sharePackApi } from '@/api'
 import { SUBJECT_CODE_OPTIONS, refreshDictCatalog } from '@/utils/subjectScope'
@@ -648,7 +649,7 @@ onMounted(() => {
                 <div v-for="(st, i) in p.previewStems.slice(0, 2)" :key="i" class="preview-line" :title="st">{{ i + 1 }}. {{ st }}</div>
               </div>
               <div class="author-line">
-                <NAvatar :size="22" round :src="p.authorAvatar || undefined">{{ String(p.authorName || 'U').slice(0, 1) }}</NAvatar>
+                <UserAvatar :size="22" :src="p.authorAvatar" :name="p.authorName" />
                 <span class="muted-text" style="font-size:12px">发布者</span>
                 <span class="author-name">{{ p.authorName }}</span>
               </div>
@@ -808,7 +809,7 @@ onMounted(() => {
         <template v-if="detailData">
           <div class="detail-meta">
             <NSpace align="center" :size="10" wrap>
-              <NAvatar :size="28" round :src="detailData.authorAvatar || undefined">{{ String(detailData.authorName || 'U').slice(0, 1) }}</NAvatar>
+              <UserAvatar :size="28" :src="detailData.authorAvatar" :name="detailData.authorName" />
               <span>{{ detailData.authorName }}</span>
               <NTag :type="detailData.status === 'PUBLISHED' ? 'success' : 'default'" size="small">{{ detailData.status === 'PUBLISHED' ? '公开中' : '已撤回' }}</NTag>
               <span v-if="detailData.status !== 'PUBLISHED' && detailData.withdrawnAt" class="muted-text">撤回于 {{ fmtTime(detailData.withdrawnAt) }}</span>
