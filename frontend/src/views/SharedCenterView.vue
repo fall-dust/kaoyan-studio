@@ -2,9 +2,11 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
-  NAlert, NAvatar, NButton, NCard, NCheckbox, NCheckboxGroup, NColorPicker, NEmpty, NInput, NModal, NPagination, NRadioButton,
+  NAlert, NAvatar, NButton, NCard, NCheckbox, NCheckboxGroup, NEmpty, NInput, NModal, NPagination, NRadioButton,
   NRadioGroup, NSelect, NSpace, NSpin, NTab, NTabs, NTag, useMessage,
 } from 'naive-ui'
+import PackLabelEditor from '@/components/PackLabelEditor.vue'
+import SubjectTag from '@/components/SubjectTag.vue'
 import { bankApi, sharePackApi } from '@/api'
 import { SUBJECT_CODE_OPTIONS, refreshDictCatalog } from '@/utils/subjectScope'
 import { qTypeLabel, normalizeOptions, optionLetter } from '@/utils/questionOptions'
@@ -139,7 +141,7 @@ async function doWithdraw() {
   withdrawing.value = true
   try {
     await sharePackApi.withdraw(withdrawTarget.value)
-    message.success('共享包已撤回，已停止新的引入')
+    message.success('共享包已撤回，可在「我的发布」编辑信息、重新发布或以它为底新建')
     const pu = withdrawTarget.value
     withdrawTarget.value = null
     await loadMine()
@@ -148,6 +150,117 @@ async function doWithdraw() {
   } catch {
   } finally {
     withdrawing.value = false
+  }
+}
+
+// ---------------- 编辑基本信息 / 重新发布 / 归档 / 以旧包为底新建 ----------------
+const editShow = ref(false)
+const editTarget = ref<string | null>(null)
+const editTitle = ref('')
+const editDescription = ref('')
+const editLabels = ref<{ name: string; color: string }[]>([])
+const editSaving = ref(false)
+
+function openEdit(p: any) {
+  editTarget.value = p.packUid
+  editTitle.value = p.title || ''
+  editDescription.value = p.description || ''
+  editLabels.value = (p.labels || [])
+    .filter((l: any) => String(l?.name || '').trim())
+    .map((l: any) => ({ name: String(l.name).trim(), color: /^#[0-9a-fA-F]{6}$/.test(String(l.color || '')) ? l.color : '#224D48' }))
+  editShow.value = true
+}
+
+async function saveEdit() {
+  if (!editTarget.value || editSaving.value) return
+  if (!editTitle.value.trim()) { message.warning('请填写包名'); return }
+  editSaving.value = true
+  try {
+    const pu = editTarget.value
+    await sharePackApi.updateBasicInfo(pu, {
+      title: editTitle.value.trim(),
+      description: editDescription.value.trim(),
+      labels: editLabels.value,
+    })
+    message.success('基本信息已更新')
+    editShow.value = false
+    await loadMine()
+    if (detailShow.value && detailData.value?.packUid === pu) {
+      openDetail(pu, detailCheckedIds.value.length ? detailCheckedIds.value : undefined)
+    }
+    loadMarketFacets()
+  } catch {
+  } finally {
+    editSaving.value = false
+  }
+}
+
+const republishing = ref<string | null>(null)
+async function doRepublish(p: any) {
+  if (!p?.packUid || republishing.value) return
+  republishing.value = p.packUid
+  try {
+    const r = await sharePackApi.republish(p.packUid)
+    message.success(r?.republished === false ? '该共享包已处于公开状态' : '已原样重新上架，题目内容未变动')
+    await loadMine()
+    if (detailShow.value && detailData.value?.packUid === p.packUid) {
+      openDetail(p.packUid, detailCheckedIds.value.length ? detailCheckedIds.value : undefined)
+    }
+    loadMarket(); loadMarketFacets()
+  } catch {
+  } finally {
+    republishing.value = null
+  }
+}
+
+const archiveTarget = ref<any | null>(null)
+const archiving = ref(false)
+function askArchive(p: any) { archiveTarget.value = p }
+async function doArchive() {
+  if (!archiveTarget.value || archiving.value) return
+  archiving.value = true
+  try {
+    const pu = archiveTarget.value.packUid
+    await sharePackApi.archive(pu)
+    message.success('已从「我的发布」隐藏该记录（包仍保留，已引入用户不受影响）')
+    archiveTarget.value = null
+    if (detailData.value?.packUid === pu) detailShow.value = false
+    await loadMine()
+  } catch {
+  } finally {
+    archiving.value = false
+  }
+}
+
+const forking = ref<string | null>(null)
+/** 以旧包为底新建：只把旧包基本信息与能按内容指纹匹配到的本地题带入发布表单，发布时生成新包。 */
+async function useAsDraft(p: any) {
+  const packUid = typeof p === 'string' ? p : p?.packUid
+  if (!packUid || forking.value) return
+  forking.value = packUid
+  try {
+    const d = await sharePackApi.forkDraft(packUid)
+    if (!publishInitDone) await initPublishData()
+    title.value = d.title || ''
+    description.value = d.description || ''
+    packLabels.value = (d.labels || [])
+      .filter((l: any) => String(l?.name || '').trim())
+      .map((l: any) => ({ name: String(l.name).trim(), color: /^#[0-9a-fA-F]{6}$/.test(String(l.color || '')) ? l.color : '#224D48' }))
+    includeSourceInfo.value = (d.optionalFields || []).length > 0
+    const next = new Map<number, any>()
+    for (const q of (d.questions || [])) next.set(Number(q.id), q)
+    selectedMap.value = next
+    detailShow.value = false
+    activeTab.value = 'publish'
+    if (Number(d.unmatchedCount || 0) > 0) {
+      message.warning(`已带入基本信息和 ${next.size} 道题；另有 ${d.unmatchedCount} 道题在现有本地题中未匹配到（可能已删除或改过题干/选项），请手动补选`, { duration: 6000 })
+    } else {
+      message.success(`已带入旧包的基本信息和全部 ${next.size} 道题，可修改后发布为新包`)
+    }
+    loadMine()
+  } catch {
+  } finally {
+    forking.value = null
   }
 }
 
@@ -194,6 +307,7 @@ const importBankId = ref<number | null>(null)
 const importOverrideSubject = ref<string | null>(null)
 const importSyncTags = ref(true)
 const importDedupe = ref(true)
+const importUpdateBody = ref(false)
 const importPlan = ref<any | null>(null)
 const importPlanLoading = ref(false)
 let importPlanSeq = 0
@@ -216,6 +330,7 @@ async function loadImportPlan() {
       bankId: importMode.value === 'EXISTING_BANK' ? importBankId.value : undefined,
       itemIds: importCheckedIds.value,
       dedupe: importDedupe.value,
+      syncTags: importSyncTags.value,
     })
     if (seq === importPlanSeq) importPlan.value = res
   } catch {
@@ -232,7 +347,7 @@ function scheduleImportPlan() {
   importPlanTimer = setTimeout(() => { loadImportPlan() }, 180)
 }
 
-watch([importCheckedIds, importMode, importBankId, importDedupe], () => {
+watch([importCheckedIds, importMode, importBankId, importDedupe, importSyncTags], () => {
   scheduleImportPlan()
 }, { deep: true })
 
@@ -256,6 +371,7 @@ async function openImport(packUid: string, initialIds?: number[], modeOverride?:
   importOverrideSubject.value = null
   importSyncTags.value = true
   importDedupe.value = true
+  importUpdateBody.value = false
   if (!importBanksLoaded) {
     try {
       const b = await bankApi.list()
@@ -289,15 +405,14 @@ function toggleAllImportItems() {
 function importItemChip(it: any) {
   const a = importActionMap.value.get(Number(it.itemId))
   if (!importDedupe.value || !a) return null
-  if (a.action === 'REUSE_IMPORTED') {
-    if (a.alreadyInTarget) return { label: '已在目标题库，不重复加', type: 'success' as const }
-    return { label: '复用之前引入的题', type: 'success' as const }
+  if (a.action === 'REUSE_IMPORTED' || a.action === 'REUSE_CONTENT') {
+    if (a.alreadyInTarget) return { label: '已在目标库·复用', type: 'success' as const }
+    if (a.canUpdateBody && importUpdateBody.value) return { label: '复用并更新答案', type: 'warning' as const }
+    if (a.bodyDiff) return { label: '复用·答案差异保留', type: 'default' as const }
+    if (a.sourceFillCount > 0) return { label: '复用+补空出处', type: 'success' as const }
+    return { label: a.action === 'REUSE_IMPORTED' ? '复用已引入题' : '复用本地题', type: 'success' as const }
   }
-  if (a.action === 'REUSE_CONTENT') {
-    if (a.alreadyInTarget) return { label: '已在目标题库，不重复加', type: 'success' as const }
-    return { label: '复用本地已有原题（不新建）', type: 'success' as const }
-  }
-  return { label: '复制新建一份本地题', type: 'info' as const }
+  return { label: '复制新建', type: 'info' as const }
 }
 
 async function submitImport() {
@@ -314,6 +429,7 @@ async function submitImport() {
       itemIds: importCheckedIds.value,
       subjectCode: importOverrideSubject.value || undefined,
       syncTags: importSyncTags.value,
+      updateBodyDiff: importUpdateBody.value,
       dedupe: importDedupe.value,
     })
     importShow.value = false
@@ -339,17 +455,6 @@ const includeSourceInfo = ref(true)
 const ALL_SOURCE_FIELDS = ['bookName', 'chapterName', 'section', 'part', 'subNo', 'sourceNote']
 
 const packLabels = ref<{ name: string; color: string }[]>([])
-const labelInput = ref('')
-const labelColor = ref('#224D48')
-
-function addPackLabel() {
-  const n = labelInput.value.trim()
-  if (!n) return
-  if (packLabels.value.some(l => l.name === n)) { message.warning('标签名重复'); return }
-  if (packLabels.value.length >= 12) { message.warning('包标签最多 12 个'); return }
-  packLabels.value.push({ name: n, color: labelColor.value })
-  labelInput.value = ''
-}
 
 const pickBanks = ref<any[]>([])
 const pickBankId = ref<number | null>(null)
@@ -370,6 +475,7 @@ const selectedList = computed(() => Array.from(selectedMap.value.values()))
 async function initPublishData() {
   publishInitDone = true
   refreshDictCatalog(true)
+  loadMine()
   try {
     const b = await bankApi.list()
     pickBanks.value = b.banks || []
@@ -420,6 +526,15 @@ function removeSelected(id: number) {
 const selectedModalShow = ref(false)
 const confirmPublishShow = ref(false)
 const publishing = ref(false)
+
+// 同名提示：发布前对照「我的发布」里未归档的包（同名多半是想改原包，而不是发新包）
+const dupTitlePack = computed(() => {
+  const t = title.value.trim()
+  if (!t) return null
+  return mineList.value.find((p: any) => String(p.title || '').trim() === t) || null
+})
+
+function fmtTime(v: any) { return v ? String(v).slice(0, 16).replace('T', ' ') : '' }
 
 function askPublish() {
   if (!title.value.trim()) { message.warning('请填写包名'); return }
@@ -583,12 +698,7 @@ onMounted(() => {
             </div>
             <div>
               <div class="field-label">包标签（仅用于在共享题库中展示和查找，不写入对方题目的标签）</div>
-              <NSpace align="center" wrap :size="8">
-                <NTag v-for="(l, i) in packLabels" :key="l.name" closable size="small" :color="{ borderColor: l.color, color: l.color + '18', textColor: l.color }" @close="packLabels.splice(i, 1)">{{ l.name }}</NTag>
-                <NInput v-model:value="labelInput" size="small" placeholder="标签名" style="width: 130px" @keyup.enter="addPackLabel" />
-                <NColorPicker v-model:value="labelColor" size="small" style="width: 64px" :show-alpha="false" />
-                <NButton size="small" secondary @click="addPackLabel">添加</NButton>
-              </NSpace>
+              <PackLabelEditor v-model="packLabels" />
             </div>
             <div>
               <div class="field-label">是否附带出处信息</div>
@@ -667,14 +777,22 @@ onMounted(() => {
               <div v-if="p.fieldSummary?.qTypes?.length" class="qtype-line">
                 <span v-for="(qt, i) in p.fieldSummary.qTypes" :key="qt.code">{{ i ? ' · ' : '' }}{{ qt.name }} {{ qt.count }} 题</span>
               </div>
-              <div class="muted-text" style="margin-top:auto; padding-top:10px; font-size:12px">发布于 {{ String(p.publishedAt || '').slice(0, 16).replace('T', ' ') }}</div>
+              <div class="muted-text" style="margin-top:auto; padding-top:10px; font-size:12px">
+                {{ p.republishedAt ? `重新发布于 ${fmtTime(p.republishedAt)}` : `发布于 ${fmtTime(p.publishedAt)}` }}<template v-if="p.status !== 'PUBLISHED' && p.withdrawnAt"> · 撤回于 {{ fmtTime(p.withdrawnAt) }}</template>
+              </div>
             </div>
             <template #footer>
-              <div class="card-footer-row">
+              <div class="card-footer-row" style="flex-wrap: wrap; gap: 6px">
                 <span class="count-text">共 {{ p.itemCount }} 题</span>
-                <NSpace :size="8">
+                <NSpace :size="6" wrap>
                   <NButton size="small" secondary @click="openDetail(p.packUid)">查看详情</NButton>
+                  <NButton size="small" secondary @click="openEdit(p)">编辑信息</NButton>
                   <NButton v-if="p.status === 'PUBLISHED'" size="small" type="error" secondary @click="askWithdraw(p.packUid)">撤回</NButton>
+                  <template v-else>
+                    <NButton size="small" type="primary" secondary :loading="republishing === p.packUid" :disabled="!!republishing" @click="doRepublish(p)">重新发布</NButton>
+                    <NButton size="small" secondary :loading="forking === p.packUid" :disabled="!!forking" @click="useAsDraft(p)">以旧包新建</NButton>
+                    <NButton size="small" text type="error" @click="askArchive(p)">不再显示</NButton>
+                  </template>
                 </NSpace>
               </div>
             </template>
@@ -693,6 +811,8 @@ onMounted(() => {
               <NAvatar :size="28" round :src="detailData.authorAvatar || undefined">{{ String(detailData.authorName || 'U').slice(0, 1) }}</NAvatar>
               <span>{{ detailData.authorName }}</span>
               <NTag :type="detailData.status === 'PUBLISHED' ? 'success' : 'default'" size="small">{{ detailData.status === 'PUBLISHED' ? '公开中' : '已撤回' }}</NTag>
+              <span v-if="detailData.status !== 'PUBLISHED' && detailData.withdrawnAt" class="muted-text">撤回于 {{ fmtTime(detailData.withdrawnAt) }}</span>
+              <span v-if="detailData.republishedAt" class="muted-text">重新发布于 {{ fmtTime(detailData.republishedAt) }}</span>
               <span class="muted-text">共 {{ detailData.itemCount }} 题</span>
               <NTag v-for="l in (detailData.labels || [])" :key="l.name" size="tiny">{{ l.name }}</NTag>
             </NSpace>
@@ -742,7 +862,7 @@ onMounted(() => {
                 <NCheckbox v-if="detailData.status === 'PUBLISHED'" :checked="detailCheckedIds.includes(Number(it.itemId))" @update:checked="(v: boolean) => { const id = Number(it.itemId); detailCheckedIds = v ? [...detailCheckedIds, id] : detailCheckedIds.filter(x => x !== id) }" />
                 <div style="flex:1; min-width:0">
                   <NSpace align="center" :size="6" style="margin-bottom:6px">
-                    <NTag size="tiny" :type="it.subject?.tagType || 'info'" :bordered="false">{{ it.subject?.name }}</NTag>
+                    <SubjectTag size="tiny" :tag-type="it.subject?.tagType || 'info'">{{ it.subject?.name }}</SubjectTag>
                     <NTag v-for="t in (it.tags || [])" :key="t.categoryName + '-' + t.name" size="tiny" :color="tagChipColor({ color: t.categoryColor })" :title="'标签类别：' + t.categoryName">{{ t.name }}</NTag>
                     <span class="muted-text">#{{ idx + 1 }} · {{ qTypeLabel(it.qType) }} · 满分 {{ it.body?.maxScore }}</span>
                   </NSpace>
@@ -765,8 +885,16 @@ onMounted(() => {
         </template>
       </NSpin>
       <template #footer>
-        <NSpace justify="end">
-          <NButton v-if="detailData?.isAuthor && detailData?.status === 'PUBLISHED'" type="error" secondary @click="askWithdraw(detailData.packUid)">撤回发布</NButton>
+        <NSpace justify="end" wrap>
+          <template v-if="detailData?.isAuthor">
+            <NButton secondary @click="openEdit(detailData)">编辑信息</NButton>
+            <NButton v-if="detailData.status === 'PUBLISHED'" type="error" secondary @click="askWithdraw(detailData.packUid)">撤回发布</NButton>
+            <template v-else>
+              <NButton type="primary" secondary :loading="republishing === detailData.packUid" :disabled="!!republishing" @click="doRepublish(detailData)">重新发布</NButton>
+              <NButton secondary :loading="forking === detailData.packUid" :disabled="!!forking" @click="useAsDraft(detailData)">以旧包新建</NButton>
+              <NButton text type="error" @click="askArchive(detailData)">不再显示</NButton>
+            </template>
+          </template>
           <NButton @click="detailShow = false">关闭</NButton>
           <NButton v-if="detailData?.status === 'PUBLISHED'" type="primary" @click="openImport(detailData.packUid, detailCheckedIds.length ? detailCheckedIds : undefined)">
             引入{{ detailCheckedIds.length ? `所选（${detailCheckedIds.length} 题）` : '整包' }}
@@ -776,70 +904,80 @@ onMounted(() => {
     </NModal>
 
     <!-- 引入弹窗（唯一一套） -->
-    <NModal v-model:show="importShow" preset="card" :style="{ width: '680px' }" title="引入共享包到本地" :mask-closable="false">
+    <NModal v-model:show="importShow" preset="card" class="import-pack-modal" :style="{ width: '680px', maxWidth: '94vw' }" title="引入共享包到本地" :mask-closable="false">
       <NSpin :show="importDetailLoading">
-        <NSpace v-if="importDetail" vertical :size="12" style="width:100%">
-          <div class="muted-text">包名：<b style="color:inherit">{{ importDetail.title }}</b>（共 {{ importDetail.itemCount }} 题）</div>
-          <div>
-            <div class="field-label">目标位置</div>
+<NSpace v-if="importDetail" vertical :size="8" style="width:100%">
+          <div class="muted-text" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap" :title="importDetail.title">包名：<b style="color:inherit">{{ importDetail.title }}</b>（共 {{ importDetail.itemCount }} 题）</div>
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap">
+            <span class="field-label" style="margin:0">目标位置</span>
             <NRadioGroup v-model:value="importMode" size="small">
               <NRadioButton value="NEW_BANK">新建本地题库</NRadioButton>
               <NRadioButton value="EXISTING_BANK">引入已有本地题库</NRadioButton>
             </NRadioGroup>
           </div>
-          <NInput v-if="importMode === 'NEW_BANK'" v-model:value="importBankName" maxlength="120" placeholder="新本地题库名称" />
-          <NSelect v-else v-model:value="importBankId" filterable :options="localBankOptions" placeholder="选择我自己的本地题库（不含错题总库）" />
+          <NInput v-if="importMode === 'NEW_BANK'" v-model:value="importBankName" size="small" maxlength="120" placeholder="新本地题库名称" />
+          <NSelect v-else v-model:value="importBankId" size="small" filterable :options="localBankOptions" placeholder="选择我自己的本地题库（不含错题总库）" />
           <div>
-            <div class="field-label">统一指定科目（可选，默认按包内各题科目名称自动匹配/新建）</div>
-            <NSelect v-model:value="importOverrideSubject" clearable :options="SUBJECT_CODE_OPTIONS" placeholder="自动按名称匹配我的科目，没有则新建" />
+            <div class="field-label" style="margin-bottom:4px">统一指定科目（可选，默认按科目名自动匹配/新建）</div>
+            <NSelect v-model:value="importOverrideSubject" size="small" clearable :options="SUBJECT_CODE_OPTIONS" placeholder="自动按名称匹配我的科目，没有则新建" />
           </div>
-          <div style="border:1px solid rgba(128,128,128,.18); border-radius:8px; padding:10px 12px">
-            <NSpace vertical :size="8">
-              <NCheckbox v-model:checked="importDedupe">自动去重：本地已有的相同题目直接复用，不重复建题（推荐）</NCheckbox>
-              <NCheckbox v-model:checked="importSyncTags">同步题目上的标签到我的标签库（本地没有的类别或标签自动新建）</NCheckbox>
+          <div style="border:1px solid rgba(128,128,128,.18); border-radius:6px; padding:6px 10px">
+            <NSpace vertical :size="2">
+              <NCheckbox v-model:checked="importDedupe" size="small">自动去重：本地已有的相同题目直接复用，不重复建题</NCheckbox>
+              <NCheckbox v-model:checked="importSyncTags" size="small">同步题目标签到我的标签库（按类别名/标签名并集补齐，不删已有标签）</NCheckbox>
             </NSpace>
-            <div v-if="importPreview.qCount" style="margin-top:8px; font-size:12px; line-height:1.7">
+            <div v-if="importPreview.qCount" class="preview-attrs-box">
               <div>
-                <span class="muted-text">本次所选将涉及科目：</span>
+                <span class="muted-text">涉及科目：</span>
                 <template v-if="importPreview.subjectNames.length">
-                  <span v-for="n in importPreview.subjectNames" :key="n" style="display:inline-block; margin:2px 4px 2px 0; padding:0 6px; border-radius:4px; background:rgba(32,128,118,.12)">{{ n }}</span>
+                  <span v-for="n in importPreview.subjectNames" :key="n" class="mini-sub-chip">{{ n }}</span>
                 </template>
-                <span v-else class="muted-text">（仅统一指定科目或所选题为同名科目）</span>
+                <span v-else class="muted-text">（随统一指定科目）</span>
               </div>
-              <div v-if="importSyncTags" style="margin-top:4px">
-                <span class="muted-text">本次所选将同步标签：</span>
-                <template v-if="importPreview.tags.length">
-                  <NTag v-for="t in importPreview.tags" :key="t.categoryName + '-' + t.name" size="tiny" :color="tagChipColor(t)" :title="'类别：' + t.categoryName" style="margin:2px 4px 2px 0">{{ t.name }}</NTag>
+              <div v-if="importSyncTags && importPreview.tags.length" style="margin-top:3px">
+                <span class="muted-text">包内标签：</span>
+                <span class="tag-wrap-box">
+                  <NTag v-for="t in importPreview.tags" :key="t.categoryName + '-' + t.name" size="tiny" :color="tagChipColor(t)" :title="'类别：' + t.categoryName" style="margin:1px 3px 1px 0">{{ t.name }}</NTag>
                   <span v-if="importPreview.extraTagCount" class="muted-text">+{{ importPreview.extraTagCount }}</span>
-                </template>
-                <span v-else class="muted-text">所选题目没有标签</span>
+                </span>
               </div>
             </div>
           </div>
-          <NAlert v-if="importCheckedIds.length" type="info" :bordered="false" :show-icon="false">
-            <div v-if="importPlan && !importPlanLoading">
-              <span v-if="importDedupe">
-                本次已选 <b>{{ importPlan.selectedCount }}</b> 题：复制新建 <b>{{ importPlan.createCount }}</b> 题，
-                直接复用本地已有题 <b>{{ importPlan.reuseCount }}</b> 题（复用只是把已有原题加进目标题库，不新建题目行，也不改它的标签）<template v-if="importPlan.alreadyInTargetCount">；其中 {{ importPlan.alreadyInTargetCount }} 题已在目标题库里，不会重复加入</template>。
-              </span>
-              <span v-else>已关闭去重：本次将为全部 <b>{{ importPlan.selectedCount }}</b> 道勾选题各新建一份本地副本。</span>
+          <NAlert v-if="importCheckedIds.length" type="info" :bordered="false" :show-icon="false" style="padding:7px 10px">
+            <div v-if="importPlan && !importPlanLoading" style="font-size:12px; line-height:1.6">
+              <div v-if="importDedupe">
+                已选 <b>{{ importPlan.selectedCount }}</b> 题：复制新建 <b>{{ importPlan.createCount }}</b> 题，直接复用本地已有题 <b>{{ importPlan.reuseCount }}</b> 题（复用不新建题目行）<template v-if="importPlan.alreadyInTargetCount">；其中 {{ importPlan.alreadyInTargetCount }} 题已在目标库</template>
+              </div>
+              <div v-else>已关闭去重：全部 <b>{{ importPlan.selectedCount }}</b> 道勾选题各新建一份本地副本。</div>
+              <div v-if="importDedupe && importPlan.reuseSourceFillCount > 0" class="preview-sub-line">出处只补空：将为 <b>{{ importPlan.reuseSourceFillCount }}</b> 道复用的本地私有题补齐空缺的出处字段（你已有的值不覆盖）</div>
+              <div v-if="importDedupe && importSyncTags && importPlan.reuseTagAddCount > 0" class="preview-sub-line">标签并集：为复用题新挂本地缺少的标签，不删除已有标签</div>
             </div>
-            <div v-else>正在计算本次会新建多少题、复用多少题…</div>
+            <div v-else style="font-size:12px">正在计算本次引入方式…</div>
+          </NAlert>
+          <NAlert v-if="importPlan && importPlan.bodyDiffCount > 0 && !importPlanLoading" type="warning" :bordered="false" :show-icon="false" style="padding:7px 10px">
+            <div style="font-size:12px; line-height:1.6">
+              <NCheckbox v-model:checked="importUpdateBody" size="small" :disabled="importPlan.updateableBodyDiffCount === 0">
+                用包内答案/解析/满分更新有差异的本地私有题（<b>{{ importPlan.updateableBodyDiffCount }}</b> 题可更新）
+              </NCheckbox>
+              <div class="muted-text" style="margin-top:2px">
+                共 {{ importPlan.bodyDiffCount }} 道复用题与包内答案/解析/满分不同<template v-if="importPlan.bodyDiffCount > importPlan.updateableBodyDiffCount">；其余 {{ importPlan.bodyDiffCount - importPlan.updateableBodyDiffCount }} 题涉及公共题不可原地改，保持本地</template>。题干与本地标签均不动。
+              </div>
+            </div>
           </NAlert>
           <div>
-            <div style="display:flex; justify-content:space-between; margin-bottom:6px">
-              <span class="field-label" style="margin:0">勾选要引入的题目（已选 {{ importCheckedIds.length }} / {{ importDetail.items?.length || 0 }}）</span>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px">
+              <span class="field-label" style="margin:0">勾选题目（已选 {{ importCheckedIds.length }} / {{ importDetail.items?.length || 0 }}）</span>
               <NButton size="tiny" text type="primary" @click="toggleAllImportItems">{{ importCheckedIds.length === (importDetail.items?.length || 0) ? '清空' : '全选' }}</NButton>
             </div>
             <div class="import-item-list">
               <NCheckboxGroup v-model:value="importCheckedIds">
                 <div v-for="it in (importDetail.items || [])" :key="it.itemId" class="import-check-row">
-                  <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:8px">
-                    <NCheckbox :value="Number(it.itemId)" style="flex:1; min-width:0">
+                  <div style="display:flex; align-items:center; justify-content:space-between; gap:8px">
+                    <NCheckbox :value="Number(it.itemId)" size="small" style="flex:1; min-width:0">
                       <span style="font-size:12px; margin-right:6px">[{{ it.subject?.name }}]</span>
-                      <span class="muted-text">{{ it.stemBrief }}</span>
+                      <span class="muted-text" style="font-size:12px">{{ it.stemBrief }}</span>
                     </NCheckbox>
-                    <NTag v-if="importCheckedIds.includes(Number(it.itemId)) && importItemChip(it)" :type="importItemChip(it)!.type" size="tiny" :bordered="false" style="flex-shrink:0; margin-top:2px">
+                    <NTag v-if="importCheckedIds.includes(Number(it.itemId)) && importItemChip(it)" :type="importItemChip(it)!.type" size="tiny" :bordered="false" style="flex-shrink:0">
                       {{ importItemChip(it)!.label }}
                     </NTag>
                   </div>
@@ -847,8 +985,8 @@ onMounted(() => {
               </NCheckboxGroup>
             </div>
           </div>
-          <div class="muted-text" style="line-height:1.7">
-            「复制新建」会在你本地新存一份独立的题（你的私人题库内已有的私有题、或你题库里已收录的相同题会自动识别为复用，直接放进目标题库而不重复建行）。复用时保留原题原有的标签与内容，不会被覆盖；确需多份副本时可取消「自动去重」。
+          <div class="muted-text" style="line-height:1.5; font-size:11.5px">
+            规则：复用不重复建题、不改题干；本地私有题空出处自动补、标签取并集；答案差异仅勾选后才更新你的私有题。关闭自动去重可强制多份副本。
           </div>
         </NSpace>
       </NSpin>
@@ -865,9 +1003,11 @@ onMounted(() => {
       <template v-if="importResult">
         <p style="margin:0 0 10px">已写入本地题库：<b>{{ importResult.localBankName }}</b></p>
         <p style="margin:0 0 6px">本次新建题目：<b>{{ importResult.createdCount }}</b> 题；复用本地已有题目：<b>{{ importResult.reusedCount }}</b> 题<span v-if="importResult.reusedCount">（直接放入目标题库，没有重复建题）</span>。</p>
-        <p v-if="importResult.syncTags !== false" style="margin:0 0 6px">本次同步标签到本地题：<b>{{ importResult.syncedTagCount || 0 }}</b> 个；其中新建立标签 <b>{{ importResult.createdTagCount || 0 }}</b> 个（涉及新建类别 <b>{{ importResult.createdTagCategoryCount || 0 }}</b> 个）。</p>
+        <p v-if="importResult.sourceFilledCount" style="margin:0 0 6px">复用题补齐空缺的出处：<b>{{ importResult.sourceFilledCount }}</b> 道（本地已有的出处值未覆盖）。</p>
+        <p v-if="importResult.bodyUpdatedCount" style="margin:0 0 6px">复用题更新包内答案/解析/满分：<b>{{ importResult.bodyUpdatedCount }}</b> 道（仅你的本地私有题）。</p>
+        <p v-if="importResult.syncTags !== false" style="margin:0 0 6px">本次新挂到本地题的标签：<b>{{ importResult.syncedTagCount || 0 }}</b> 个（按并集补齐，不删已有）；其中新建立标签 <b>{{ importResult.createdTagCount || 0 }}</b> 个（涉及新建类别 <b>{{ importResult.createdTagCategoryCount || 0 }}</b> 个）。</p>
         <p v-if="importResult.createdSubjectCount !== undefined" style="margin:0 0 6px">本次为你的科目表新建科目：<b>{{ importResult.createdSubjectCount || 0 }}</b> 个（同名科目直接复用）。</p>
-        <p class="muted-text" style="margin:0">你本地的这些题独立保存，源包之后修改或撤回都不会影响它们；复用的本地原有题保留了你自己的题干修改和标签。</p>
+        <p class="muted-text" style="margin:0">这些题在你本地独立保存，源包之后修改或撤回都不影响；复用不改动题干与你的科目归属，未勾选的答案差异也不会动。</p>
       </template>
       <template #footer>
         <NSpace justify="end">
@@ -904,7 +1044,10 @@ onMounted(() => {
         <li>包含题目：{{ selectedList.slice(0, 3).map(q => (q.stemBrief || q.qid || '').slice(0, 24)).join('；') }}{{ selectedList.length > 3 ? ' 等' : '' }}</li>
         <li>出处信息：{{ includeSourceInfo ? '附带（教材、原资料章节、板块、小问序号等）' : '不附带（只发布题目本体）' }}</li>
       </ul>
-      <NAlert type="warning" :bordered="false">发布后包里的题目内容就固定了（想改可以撤回后重新发布新包）；即使撤回，别人已经引入到本地的题也不会被收回。你自己的作答、错题状态、笔记和收藏不会发布。</NAlert>
+      <NAlert v-if="dupTitlePack" type="warning" :bordered="false" style="margin-bottom:10px">
+        你已有一个同名共享包（{{ dupTitlePack.status === 'PUBLISHED' ? '公开中' : '已撤回' }}）。如果只是给原包改信息或重新上架，请到「我的发布」用「编辑信息」或「重新发布」；确为修订后的新版本可以继续发布为新包。
+      </NAlert>
+      <NAlert type="warning" :bordered="false">发布后包里的题目内容就固定了（包名、简介和包标签之后仍可编辑；题目内容想改，可以撤回后「以旧包新建」发布新版本）；即使撤回，别人已经引入到本地的题也不会被收回。你自己的作答、错题状态、笔记和收藏不会发布。</NAlert>
       <template #footer>
         <NSpace justify="end">
           <NButton :disabled="publishing" @click="confirmPublishShow = false">取消</NButton>
@@ -916,11 +1059,48 @@ onMounted(() => {
     <!-- 撤回确认 -->
     <NModal :show="!!withdrawTarget" preset="card" :style="{ width: '460px' }" title="确认撤回该共享包" :mask-closable="false" @update:show="(v: boolean) => { if (!v) withdrawTarget = null }">
       <p style="margin:0 0 8px">撤回后，该包将立即从「共享题库」下架，其他用户无法再新引入。</p>
-      <p class="muted-text" style="margin:0">已经复制引入到其他用户本地的题目<strong>不受影响</strong>。撤回后本包不会重新上架；如想再次分享，可重新发布一个新包。</p>
+      <p class="muted-text" style="margin:0">已经复制引入到其他用户本地的题目<strong>不受影响</strong>。撤回后仍可在「我的发布」编辑基本信息、原样重新发布，或以它为底新建修订包。</p>
       <template #footer>
         <NSpace justify="end">
           <NButton :disabled="withdrawing" @click="withdrawTarget = null">取消</NButton>
           <NButton type="error" :loading="withdrawing" :disabled="withdrawing" @click="doWithdraw">确认撤回</NButton>
+        </NSpace>
+      </template>
+    </NModal>
+
+    <!-- 编辑基本信息（只改标题/简介/包标签，不动题目快照） -->
+    <NModal v-model:show="editShow" preset="card" :style="{ width: '560px', maxWidth: '94vw' }" title="编辑共享包基本信息" :mask-closable="false">
+      <NSpace vertical :size="12" style="width:100%">
+        <div>
+          <div class="field-label">包名（必填）</div>
+          <NInput v-model:value="editTitle" maxlength="120" show-count placeholder="共享包名称" />
+        </div>
+        <div>
+          <div class="field-label">简介</div>
+          <NInput v-model:value="editDescription" type="textarea" :rows="4" maxlength="2000" show-count placeholder="介绍这个包适合谁、包含哪些内容、建议使用顺序等" />
+        </div>
+        <div>
+          <div class="field-label">包标签（仅用于在共享题库中展示和查找，不写入对方题目的标签）</div>
+          <PackLabelEditor v-model="editLabels" />
+        </div>
+        <div class="muted-text" style="font-size:12px; line-height:1.7">这里只改包名、简介和包标签；包内题目内容、顺序和题数不会变化。</div>
+      </NSpace>
+      <template #footer>
+        <NSpace justify="end">
+          <NButton :disabled="editSaving" @click="editShow = false">取消</NButton>
+          <NButton type="primary" :loading="editSaving" :disabled="editSaving || !editTitle.trim()" @click="saveEdit">保存</NButton>
+        </NSpace>
+      </template>
+    </NModal>
+
+    <!-- 归档（不再显示）确认 -->
+    <NModal :show="!!archiveTarget" preset="card" :style="{ width: '480px' }" title="不再显示该共享包" :mask-closable="false" @update:show="(v: boolean) => { if (!v) archiveTarget = null }">
+      <p style="margin:0 0 8px">已撤回的共享包「{{ archiveTarget?.title }}」将从「我的发布」列表隐藏，之后的编辑、重新发布与以旧包新建入口一并移除。</p>
+      <p class="muted-text" style="margin:0">包本身与包内题目快照仍保留，已复制引入到其他用户本地的题目<strong>不受影响</strong>；此操作不可在界面上撤销。</p>
+      <template #footer>
+        <NSpace justify="end">
+          <NButton :disabled="archiving" @click="archiveTarget = null">取消</NButton>
+          <NButton type="error" :loading="archiving" :disabled="archiving" @click="doArchive">确认不再显示</NButton>
         </NSpace>
       </template>
     </NModal>
@@ -970,8 +1150,17 @@ onMounted(() => {
 .ans-details { margin-top: 6px; font-size: 12px; }
 .ans-details summary { cursor: pointer; opacity: 0.75; }
 .analysis-box { margin-top: 6px; padding-top: 6px; border-top: 1px dashed rgba(128,128,128,.25); }
-.import-item-list { max-height: 240px; overflow-y: auto; border: 1px solid rgba(128,128,128,.18); border-radius: 6px; padding: 6px 10px; }
-.import-check-row { padding: 3px 0; }
+.import-item-list { max-height: clamp(110px, 20vh, 180px); overflow-y: auto; border: 1px solid rgba(128,128,128,.18); border-radius: 6px; padding: 4px 8px; }
+.preview-attrs-box { margin-top:6px; font-size:11.5px; line-height:1.5; }
+.mini-sub-chip { display:inline-block; margin:2px 4px 2px 0; padding:0 5px; border-radius:4px; background:rgba(32,128,118,.12); font-size:11.5px; }
+.tag-wrap-box { display:inline-block; max-height:40px; overflow-y:auto; vertical-align:middle; }
+.preview-sub-line { color:#2b6e63; margin-top:2px; }
+:global(.import-pack-modal) { display: flex; flex-direction: column; max-height: min(84vh, 740px); }
+:global(.import-pack-modal .n-card-content),
+:global(.import-pack-modal .n-card__content) { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+:global(.import-pack-modal .n-card__footer) { flex: 0 0 auto; }
+:global(.import-pack-modal .n-card-header) { flex: 0 0 auto; }
+.import-check-row { padding: 1px 0; }
 .import-check-row :deep(.n-checkbox) { align-items: flex-start; }
 .import-check-row :deep(.n-checkbox__label) { white-space: normal; line-height: 1.45; }
 </style>

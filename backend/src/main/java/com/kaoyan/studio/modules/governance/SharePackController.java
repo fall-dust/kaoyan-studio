@@ -70,4 +70,28 @@ public class SharePackController {
     public ApiResult<Map<String, Object>> withdraw(@PathVariable String packUid) {
         return ApiResult.ok(service.withdraw(packUid));
     }
+
+    /** 修改包的基本信息（标题、简介、包级标签）；题目快照本身不可改。 */
+    @PutMapping("/{packUid}")
+    public ApiResult<Map<String, Object>> updateBasicInfo(@PathVariable String packUid, @RequestBody Map<String, Object> body) {
+        return ApiResult.ok(service.updateBasicInfo(packUid, body));
+    }
+
+    /** 撤回后原样重新上架（同一份不可变快照恢复公开）。 */
+    @PostMapping("/{packUid}/republish")
+    public ApiResult<Map<String, Object>> republish(@PathVariable String packUid) {
+        return ApiResult.ok(service.republish(packUid));
+    }
+
+    /** 已撤回包归档（不再显示在我的发布）。 */
+    @PostMapping("/{packUid}/archive")
+    public ApiResult<Map<String, Object>> archive(@PathVariable String packUid) {
+        return ApiResult.ok(service.archive(packUid));
+    }
+
+    /** 以旧包为底新建：返回旧包基本信息与按内容指纹匹配到的当前本地题，用于发布表单预填。 */
+    @GetMapping("/{packUid}/fork-draft")
+    public ApiResult<Map<String, Object>> forkDraft(@PathVariable String packUid) {
+        return ApiResult.ok(service.forkDraft(packUid));
+    }
 }

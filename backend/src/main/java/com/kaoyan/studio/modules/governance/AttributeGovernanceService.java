@@ -138,7 +138,7 @@ public class AttributeGovernanceService {
         add(l, "labels", "发布包公共标签描述", "BANK_ORGANIZATION", "QUESTION_VERSION", "SEMANTIC_LABEL", "PUBLISHER", false, "EXPLICIT_DESCRIPTOR", "RECIPIENT_LOCAL_CATEGORY_OR_IGNORE", "NEVER_OVERWRITE_LOCAL", "共享发现与接收方本地归类", "只含名称与颜色，不含 studio_tag id；仅作包展示检索标签，与题目上的「我的标签」互不混写");
         add(l, "bankRefs", "当前可见题库引用", "BANK_ORGANIZATION", "BANK", "BANK_ID", "BANK_OWNER", false, "NEVER", "NEVER_IMPORT_RAW", "NEVER_SYNC", "当前请求者可见的库归属列表", "查询结果中的 bankRefs 随查看者权限变化，不是题目本体字段");
         add(l, "bankMembership", "题库成员与默认顺序", "BANK_ORGANIZATION", "BANK", "BANK_ID", "BANK_OWNER", false, "CONTAINER", "CONTAINER_COPY", "BANK_RELEASE_UPDATE", "题库题目集合与顺序", "只共享成员关系与库内顺序，写入接收方新建的本地题库壳");
-        add(l, "tags", "题目标签（我的标签）", "MY_TAG_PROTOCOL", "USER", "UID_TAGS", "QUESTION_READER", false, "INCLUDE", "MAP_OR_CREATE_MY_TAG", "NEVER_OVERWRITE_LOCAL", "题目标签展示与按标签筛选；引入时同步到我的标签库", "标签分类与标签均按 uid 隔离；包内只存标签名/类别名/类别色快照（存 tags_json 列），引入按（类别名, 标签名）匹配、缺则自动新建，只挂到新建本地副本，复用副本保留本地已有标签");
+        add(l, "tags", "题目标签（我的标签）", "MY_TAG_PROTOCOL", "USER", "UID_TAGS", "QUESTION_READER", false, "INCLUDE", "MAP_OR_CREATE_MY_TAG", "NEVER_OVERWRITE_LOCAL", "题目标签展示与按标签筛选；引入时同步到我的标签库", "标签分类与标签均按 uid 隔离；包内只存标签名/类别名/类别色快照（存 tags_json 列），引入按（类别名, 标签名）匹配、缺则自动新建，新建与复用均按并集补挂标签，复用不删除本地已有标签");
         add(l, "myMeta.chapterOverride", "个人章节覆盖", "PERSONAL_ORGANIZATION", "USER", "UID", "QUESTION_READER", false, "NEVER", "NEVER_IMPORT", "NEVER_SYNC", "本人章节视图覆盖", "不修改公共题 chapterName，也不跟随他人覆盖");
 
         // 个人状态与视图

@@ -225,8 +225,9 @@ public class TagService {
         return out;
     }
 
-    public void attachTagLink(String uid, long questionId, long tagId) {
-        jdbc.update("INSERT IGNORE INTO studio_question_tag(uid, question_id, tag_id) VALUES(?,?,?)", uid, questionId, tagId);
+    /** 挂接个人标签到题目（按 uid 隔离，已挂则忽略）；返回本次是否新增挂接关系。 */
+    public boolean attachTagLink(String uid, long questionId, long tagId) {
+        return jdbc.update("INSERT IGNORE INTO studio_question_tag(uid, question_id, tag_id) VALUES(?,?,?)", uid, questionId, tagId) > 0;
     }
 
     private Map<String, Object> categoryView(long id) {

@@ -52,6 +52,11 @@ export const sharePackApi = {
   importPack: (packUid: string, data: any) => apiPost<any>(`/api/share-packs/${encodeURIComponent(packUid)}/import`, data),
   importPreview: (packUid: string, data: any) => apiPost<any>(`/api/share-packs/${encodeURIComponent(packUid)}/import-preview`, data),
   withdraw: (packUid: string) => apiPost<any>(`/api/share-packs/${encodeURIComponent(packUid)}/withdraw`, {}),
+  updateBasicInfo: (packUid: string, data: { title: string; description?: string; labels?: { name: string; color: string }[] }) =>
+    apiPut<any>(`/api/share-packs/${encodeURIComponent(packUid)}`, data),
+  republish: (packUid: string) => apiPost<any>(`/api/share-packs/${encodeURIComponent(packUid)}/republish`, {}),
+  archive: (packUid: string) => apiPost<any>(`/api/share-packs/${encodeURIComponent(packUid)}/archive`, {}),
+  forkDraft: (packUid: string) => apiGet<any>(`/api/share-packs/${encodeURIComponent(packUid)}/fork-draft`),
   selectableQuestions: (params?: { bankId?: number | null; keyword?: string; subject?: string }) =>
     apiGet<any[]>('/api/share-packs/selectable-questions', params),
 }

@@ -36,8 +36,12 @@ import java.util.regex.Pattern;
 /**
  * 统一共享包：市场里只有共享包。一次发布 = 一个不可变包（标题、简介、包级标签、任意 1..N 道题）。
  * 引入 = 复制：默认开启防重（本包历史已引入项跨目标题库复用 + 题干/选项内容指纹相同的本地题复用），
- * 复用时只把已有本地题加入目标题库，不重复建题、不覆盖本地修改；去重关闭或为本地没有的新题时复制为本地 USER 题。
+ * 复用时只把已有本地题加入目标题库，不重复建题；本人本地私有题额外「只补不改」：补空出处字段、标签按并集补挂，
+ * 答案/解析/满分有差异时仅在显式勾选后更新（SYSTEM 公共题永不原地改写）；去重关闭或为本地没有的新题时复制为本地 USER 题。
  * 撤回只停止新引入与公开访问，不影响已复制题目。
+ * 包的基本信息（标题、简介、包级标签）是展示元数据，作者可随时修改；题目快照本身不可变。
+ * 撤回后允许原样重新上架（同一份不可变快照恢复公开）；想改题目内容只能以旧包为底新建新包（新 packUid）。
+ * 已撤回包可归档（不再显示）：只从「我的发布」隐藏，不删包行与资产。
  */
 @Service
 public class SharePackService {
@@ -114,10 +118,12 @@ public class SharePackService {
                 args.add(uid);
             }
         }
+        // 「最新发布」按最近一次上架时间：撤回后原样重新上架的包回到最新，首发时间 published_at 仍保留
+        String lastListed = "COALESCE(p.republished_at, p.published_at)";
         String orderBy = switch (sortBy == null ? "latest" : sortBy) {
-            case "count" -> "p.item_count DESC, p.published_at DESC, p.id DESC";
-            case "title" -> "p.title ASC, p.published_at DESC, p.id DESC";
-            default -> "p.published_at DESC, p.id DESC";
+            case "count" -> "p.item_count DESC, " + lastListed + " DESC, p.id DESC";
+            case "title" -> "p.title ASC, " + lastListed + " DESC, p.id DESC";
+            default -> lastListed + " DESC, p.id DESC";
         };
         Integer total = jdbc.queryForObject("SELECT COUNT(*) FROM studio_share_pack p" + where, Integer.class, args.toArray());
         List<Object> listArgs = new ArrayList<>(args);
@@ -153,7 +159,7 @@ public class SharePackService {
     public List<Map<String, Object>> mine() {
         String uid = CurrentUser.uid();
         List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT * FROM studio_share_pack WHERE author_uid=? ORDER BY id DESC", uid);
+                "SELECT * FROM studio_share_pack WHERE author_uid=? AND archived_at IS NULL ORDER BY id DESC", uid);
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> r : rows) out.add(summaryView(r, false, uid));
         return out;
@@ -192,7 +198,6 @@ public class SharePackService {
         out.put("authorName", authorInfo.get("name"));
         out.put("authorAvatar", authorInfo.get("avatar"));
         out.put("isAuthor", author);
-        out.put("withdrawnAt", p.get("withdrawn_at"));
         out.put("items", itemViews);
         List<Map<String, Object>> myImports = jdbc.queryForList(
                 "SELECT i.local_bank_id AS bankId, COALESCE(b.name, '原题库已删除') AS bankName, COUNT(ii.id) AS copiedCount " +
@@ -220,6 +225,15 @@ public class SharePackService {
                 Integer.class, uid, packId);
         return n != null && n > 0;
     }
+    // 出处字段定义：body 字段名 / 本地列名 / 最大长度（与 studio_question 列宽一致，补空时截断保护）
+    private static final String[][] SOURCE_COL_DEFS = {
+            {"bookName", "book_name", "120"},
+            {"chapterName", "chapter_name", "120"},
+            {"section", "section", "60"},
+            {"part", "part", "40"},
+            {"subNo", "sub_no", "40"},
+            {"sourceNote", "source_note", "200"}
+    };
 
     /** 发布选题辅助：默认列我的本地题目；指定 bankId 时列该可读题库内题目。 */
     public List<Map<String, Object>> selectableQuestions(Long bankId, String keyword, String subjectCode) {
@@ -253,21 +267,26 @@ public class SharePackService {
             String stem = String.valueOf(q.getOrDefault("stemMd", ""));
             String hay = (stem + " " + q.getOrDefault("qid", "") + " " + q.getOrDefault("bookName", "") + " " + q.getOrDefault("chapterName", "")).toLowerCase(Locale.ROOT);
             if (!kw.isEmpty() && !hay.contains(kw)) continue;
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("id", q.get("id"));
-            m.put("qid", q.get("qid"));
-            m.put("stemBrief", brief(stem, 120));
-            m.put("qType", q.get("qType"));
-            m.put("subjectCode", q.get("subjectCode"));
-            m.put("subjectName", subjectDictService.labelOf(uid, q.get("subjectCode") == null ? null : String.valueOf(q.get("subjectCode"))));
-            m.put("bookName", q.get("bookName"));
-            m.put("chapterName", q.get("chapterName"));
-            m.put("scopeType", q.get("scopeType"));
-            m.put("tags", q.getOrDefault("tags", List.of()));
-            out.add(m);
+            out.add(toSelectableRow(q, uid));
             if (out.size() >= 300) break;
         }
         return out;
+    }
+
+    /** 发布选题行（selectableQuestions 与 forkDraft 共用同一套字段口径）。 */
+    private Map<String, Object> toSelectableRow(Map<String, Object> q, String uid) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", q.get("id"));
+        m.put("qid", q.get("qid"));
+        m.put("stemBrief", brief(String.valueOf(q.getOrDefault("stemMd", "")), 120));
+        m.put("qType", q.get("qType"));
+        m.put("subjectCode", q.get("subjectCode"));
+        m.put("subjectName", subjectDictService.labelOf(uid, q.get("subjectCode") == null ? null : String.valueOf(q.get("subjectCode"))));
+        m.put("bookName", q.get("bookName"));
+        m.put("chapterName", q.get("chapterName"));
+        m.put("scopeType", q.get("scopeType"));
+        m.put("tags", q.getOrDefault("tags", List.of()));
+        return m;
     }
 
     private Map<String, Object> summaryView(Map<String, Object> p, boolean withPreview, String viewerUid) {
@@ -282,6 +301,8 @@ public class SharePackService {
         m.put("status", p.get("status"));
         m.put("itemCount", p.get("item_count"));
         m.put("publishedAt", p.get("published_at"));
+        m.put("republishedAt", p.get("republished_at"));
+        m.put("withdrawnAt", p.get("withdrawn_at"));
         m.put("authorUid", authorUid);
         m.put("authorName", author.get("name"));
         m.put("authorAvatar", author.get("avatar"));
@@ -473,6 +494,7 @@ public class SharePackService {
         }
 
         boolean syncTags = body.get("syncTags") == null || toBool(body.get("syncTags"));
+        boolean updateBodyDiff = body.get("updateBodyDiff") != null && toBool(body.get("updateBodyDiff"));
         boolean dedupe = body.get("dedupe") == null || toBool(body.get("dedupe"));
         Set<String> mySubjectNamesBefore = new HashSet<>(jdbc.queryForList("SELECT name FROM studio_user_subject WHERE uid=?", String.class, uid));
         List<Map<String, Object>> allItems = jdbc.queryForList(
@@ -495,6 +517,8 @@ public class SharePackService {
         int reusedCount = 0;
         int reusedImportedCount = 0;
         int reusedSimilarCount = 0;
+        int sourceFilledCount = 0;
+        int bodyUpdatedCount = 0;
         List<Long> localQuestionIds = new ArrayList<>();
         Set<Long> syncedTagIds = new LinkedHashSet<>();
         Set<Long> createdTagIds = new LinkedHashSet<>();
@@ -505,7 +529,7 @@ public class SharePackService {
             Long mapRowId = mapRowByItem.get(itemId);
             try {
                 if (plan != null && plan.existingLocalId != null) {
-                    // 本地已有该题（本包跨库已引入或内容指纹相同）：只加入目标题库并记录映射，不重复建题、不改写本地题干与标签
+                    // 本地已有该题：加入目标题库并记录映射，不重复建题、不改题干/科目；仅对本人 USER 私有题「只补不改」
                     Long reuseQid = plan.existingLocalId;
                     bankService.addMembers(targetBankId, List.of(reuseQid));
                     if (mapRowId == null) {
@@ -518,6 +542,17 @@ public class SharePackService {
                     reusedCount++;
                     if ("REUSE_IMPORTED".equals(plan.action)) reusedImportedCount++;
                     else reusedSimilarCount++;
+                    if (plan.ownedUserQuestion && !plan.sourceFill.isEmpty()
+                            && applyReuseSourceFill(uid, reuseQid, plan.sourceFill) > 0) {
+                        sourceFilledCount++;
+                    }
+                    if (syncTags) {
+                        applyPackTagsToLocal(uid, reuseQid, it.get("tags_json"), syncedTagIds, createdTagIds, createdTagCategories);
+                    }
+                    if (updateBodyDiff && plan.ownedUserQuestion && !plan.bodyDiffFields.isEmpty()
+                            && applyReuseBodyUpdate(uid, reuseQid, readMap(it.get("body_json"))) > 0) {
+                        bodyUpdatedCount++;
+                    }
                     continue;
                 }
                 Long newLocalId = copyItemToLocal(uid, it, overrideSubject, targetBankId);
@@ -534,7 +569,8 @@ public class SharePackService {
                 throw new BizException(409, "检测到并发引入同一包到同一题库，本次已整体回滚，请重试");
             }
         }
-        auditService.record("share-pack.import", "share_pack", packUid, Map.of("bankId", targetBankId, "created", createdCount, "reused", reusedCount));
+        auditService.record("share-pack.import", "share_pack", packUid, Map.of("bankId", targetBankId, "created", createdCount,
+                "reused", reusedCount, "sourceFilled", sourceFilledCount, "bodyUpdated", bodyUpdatedCount));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("packUid", packUid);
         out.put("localBankId", targetBankId);
@@ -543,6 +579,9 @@ public class SharePackService {
         out.put("reusedCount", reusedCount);
         out.put("reusedImportedCount", reusedImportedCount);
         out.put("reusedSimilarCount", reusedSimilarCount);
+        out.put("sourceFilledCount", sourceFilledCount);
+        out.put("bodyUpdatedCount", bodyUpdatedCount);
+        out.put("updateBodyDiff", updateBodyDiff);
         out.put("dedupe", dedupe);
         out.put("totalRequested", selected.size());
         out.put("localQuestionIds", localQuestionIds);
@@ -563,7 +602,20 @@ public class SharePackService {
     private static class ItemPlan {
         final String action; // CREATE / REUSE_IMPORTED（本包此前已引入过）/ REUSE_CONTENT（本地已有同内容题）
         final Long existingLocalId;
-        ItemPlan(String action, Long existingLocalId) { this.action = action; this.existingLocalId = existingLocalId; }
+        final boolean ownedUserQuestion; // 本人 USER 私有题：可补空出处与按勾选更新答案解析；SYSTEM 公共题只读
+        final Map<String, String> sourceFill; // 本地为空、包内非空的出处字段 → 待补值
+        final List<String> bodyDiffFields; // answer / analysis / score 中包内非空且与本地不同的项
+        final int missingTagCount; // 包内标签中尚未挂到该本地题上的个数（并集补挂增量）
+
+        ItemPlan(String action, Long existingLocalId, boolean ownedUserQuestion,
+                 Map<String, String> sourceFill, List<String> bodyDiffFields, int missingTagCount) {
+            this.action = action;
+            this.existingLocalId = existingLocalId;
+            this.ownedUserQuestion = ownedUserQuestion;
+            this.sourceFill = sourceFill;
+            this.bodyDiffFields = bodyDiffFields;
+            this.missingTagCount = missingTagCount;
+        }
     }
 
     public Map<String, Object> previewImport(String packUid, Map<String, Object> body) {
@@ -580,6 +632,7 @@ public class SharePackService {
         boolean explicitEmpty = body.get("itemIds") instanceof List<?> l && l.isEmpty();
         List<Map<String, Object>> selected = explicitEmpty ? List.of() : resolveSelectedItems(allItems, body.get("itemIds"));
         boolean dedupe = body.get("dedupe") == null || toBool(body.get("dedupe"));
+        boolean syncTags = body.get("syncTags") == null || toBool(body.get("syncTags"));
         Map<Long, ItemPlan> plans = planImport(uid, packId, selected, dedupe);
 
         Set<Long> inTargetBank = new HashSet<>();
@@ -591,6 +644,10 @@ public class SharePackService {
         int reusedImportedCount = 0;
         int reusedSimilarCount = 0;
         int alreadyInTargetCount = 0;
+        int reuseSourceFillCount = 0;
+        int bodyDiffCount = 0;
+        int updateableBodyDiffCount = 0;
+        int reuseTagAddCount = 0;
         List<Map<String, Object>> itemActions = new ArrayList<>();
         for (Map<String, Object> it : selected) {
             long itemId = ((Number) it.get("id")).longValue();
@@ -601,21 +658,41 @@ public class SharePackService {
             else createCount++;
             boolean alreadyInTarget = p != null && p.existingLocalId != null && inTargetBank.contains(p.existingLocalId);
             if (alreadyInTarget) alreadyInTargetCount++;
+
+            int sourceFillCount = p == null ? 0 : p.sourceFill.size();
+            if (sourceFillCount > 0) reuseSourceFillCount++;
+            boolean bodyDiff = p != null && !p.bodyDiffFields.isEmpty();
+            if (bodyDiff) bodyDiffCount++;
+            boolean canUpdateBody = p != null && p.ownedUserQuestion && bodyDiff;
+            if (canUpdateBody) updateableBodyDiffCount++;
+            int missingTagCount = p == null ? 0 : p.missingTagCount;
+            if (syncTags) reuseTagAddCount += missingTagCount;
+
             Map<String, Object> a = new LinkedHashMap<>();
             a.put("itemId", itemId);
             a.put("action", action);
             a.put("existingQuestionId", p == null ? null : p.existingLocalId);
             a.put("alreadyInTarget", alreadyInTarget);
+            a.put("sourceFillCount", sourceFillCount);
+            a.put("bodyDiff", bodyDiff);
+            a.put("bodyDiffFields", p == null ? List.of() : p.bodyDiffFields);
+            a.put("canUpdateBody", canUpdateBody);
+            a.put("missingTagCount", missingTagCount);
             itemActions.add(a);
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("dedupe", dedupe);
+        out.put("syncTags", syncTags);
         out.put("selectedCount", selected.size());
         out.put("createCount", createCount);
         out.put("reuseCount", reusedImportedCount + reusedSimilarCount);
         out.put("reusedImportedCount", reusedImportedCount);
         out.put("reusedSimilarCount", reusedSimilarCount);
         out.put("alreadyInTargetCount", alreadyInTargetCount);
+        out.put("reuseSourceFillCount", reuseSourceFillCount);
+        out.put("bodyDiffCount", bodyDiffCount);
+        out.put("updateableBodyDiffCount", updateableBodyDiffCount);
+        out.put("reuseTagAddCount", reuseTagAddCount);
         out.put("itemActions", itemActions);
         return out;
     }
@@ -641,6 +718,7 @@ public class SharePackService {
     private Map<Long, ItemPlan> planImport(String uid, long packId, List<Map<String, Object>> selected, boolean dedupe) {
         Map<Long, Long> priorByItem = new LinkedHashMap<>();
         Map<String, List<Long>> localIdsByHash = new HashMap<>();
+        Map<Long, Map<String, Object>> localRowById = new HashMap<>();
         if (dedupe) {
             // 一级依据：当前用户此前从同一个包引入过的项（不限目标题库，优先精确对应到同一本地副本）
             for (Map<String, Object> r : jdbc.queryForList(
@@ -651,13 +729,17 @@ public class SharePackService {
                     uid, uid, packId)) {
                 priorByItem.put(((Number) r.get("pack_item_id")).longValue(), ((Number) r.get("question_id")).longValue());
             }
-            // 二级依据：本人本地已有题的内容指纹——既包括本人现存题库里的 USER 私有题，也包括本人名下题库已收录的 SYSTEM 题（避免把自己题库里的题再复制一遍）
+            // 二级依据：本人本地已有题的内容指纹——既包括本人现存题库里的 USER 私有题，也包括本人名下题库已收录的 SYSTEM 题
+            // 同时取出本体与出处列，供「只补空、差异提示」计算使用
             for (Map<String, Object> lr : jdbc.queryForList(
-                    "SELECT q.id, q.q_type, q.stem_md, CAST(q.opts_json AS CHAR) AS opts_json FROM studio_question q WHERE "
+                    "SELECT q.id, q.scope_type, q.uid, q.q_type, q.stem_md, CAST(q.opts_json AS CHAR) AS opts_json, " +
+                            "q.book_name, q.chapter_name, q.section, q.part, q.sub_no, q.source_note, " +
+                            "q.answer_md, q.analysis_md, q.max_score FROM studio_question q WHERE "
                             + "((q.scope_type='USER' AND q.uid=? AND " + LIVE_LOCAL_Q_SQL + ") OR (q.scope_type='SYSTEM' AND EXISTS (SELECT 1 FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE bi.question_id=q.id AND b.uid=?))) ORDER BY q.id",
                     uid, uid)) {
                 String h = contentHashOf(String.valueOf(lr.get("q_type") == null ? "" : lr.get("q_type")), lr.get("stem_md"), parseJsonSafe(lr.get("opts_json")));
                 localIdsByHash.computeIfAbsent(h, k -> new ArrayList<>()).add(((Number) lr.get("id")).longValue());
+                localRowById.put(((Number) lr.get("id")).longValue(), lr);
             }
         }
 
@@ -684,9 +766,133 @@ public class SharePackService {
                 }
             }
             if (found != null) claimed.add(found);
-            out.put(itemId, new ItemPlan(action, found));
+            out.put(itemId, new ItemPlan(action, found, false, Map.of(), List.of(), 0));
+        }
+
+        // 对复用项计算补齐/差异信息（预览与实际引入完全同一口径）
+        boolean hasReuse = out.values().stream().anyMatch(p -> p.existingLocalId != null);
+        if (hasReuse) {
+            Map<String, Long> tagIdByKey = new HashMap<>();
+            for (Map<String, Object> t : jdbc.queryForList(
+                    "SELECT t.id, t.name AS tname, c.name AS cname FROM studio_tag t JOIN studio_tag_category c ON c.id=t.category_id AND c.uid=t.uid WHERE t.uid=?", uid)) {
+                tagIdByKey.put(String.valueOf(t.get("cname")) + "\n" + String.valueOf(t.get("tname")), ((Number) t.get("id")).longValue());
+            }
+            Map<Long, Set<Long>> linkedByQid = new HashMap<>();
+            for (Map<String, Object> l : jdbc.queryForList("SELECT question_id, tag_id FROM studio_question_tag WHERE uid=?", uid)) {
+                Long qidL = ((Number) l.get("question_id")).longValue();
+                linkedByQid.computeIfAbsent(qidL, k -> new HashSet<>()).add(((Number) l.get("tag_id")).longValue());
+            }
+            for (Map<String, Object> it : selected) {
+                long itemId = ((Number) it.get("id")).longValue();
+                ItemPlan base = out.get(itemId);
+                if (base == null || base.existingLocalId == null) continue;
+                Map<String, Object> lr = localRowById.get(base.existingLocalId);
+                boolean owned = lr != null && "USER".equals(String.valueOf(lr.get("scope_type"))) && uid.equals(String.valueOf(lr.get("uid")));
+                Map<String, Object> bm = readMap(it.get("body_json"));
+                Map<String, String> sourceFill = new LinkedHashMap<>();
+                List<String> bodyDiff = new ArrayList<>();
+                if (lr != null) {
+                    if (owned) {
+                        for (String[] def : SOURCE_COL_DEFS) {
+                            Object localVal = lr.get(def[1]);
+                            boolean localBlank = localVal == null || String.valueOf(localVal).trim().isEmpty();
+                            if (localBlank && nonBlankText(bm.get(def[0]))) {
+                                String v = String.valueOf(bm.get(def[0])).trim();
+                                sourceFill.put(def[0], clipText(v, Integer.parseInt(def[2])));
+                            }
+                        }
+                    }
+                    if (nonBlankText(bm.get("answerMd"))
+                            && !normHashText(String.valueOf(bm.get("answerMd"))).equals(normHashText(lr.get("answer_md") == null ? "" : String.valueOf(lr.get("answer_md"))))) {
+                        bodyDiff.add("answer");
+                    }
+                    if (nonBlankText(bm.get("analysisMd"))
+                            && !normHashText(String.valueOf(bm.get("analysisMd"))).equals(normHashText(lr.get("analysis_md") == null ? "" : String.valueOf(lr.get("analysis_md"))))) {
+                        bodyDiff.add("analysis");
+                    }
+                    if (bm.get("maxScore") != null && !String.valueOf(bm.get("maxScore")).isBlank()
+                            && (lr.get("max_score") == null || new BigDecimal(String.valueOf(bm.get("maxScore"))).compareTo(new BigDecimal(String.valueOf(lr.get("max_score")))) != 0)) {
+                        bodyDiff.add("score");
+                    }
+                }
+                Set<String> packTagKeys = new LinkedHashSet<>();
+                for (Map<String, Object> t : readTagList(it.get("tags_json"))) {
+                    String tn = packTagName(t.get("name"));
+                    if (tn.isEmpty()) continue;
+                    packTagKeys.add(packTagCat(t.get("categoryName")) + "\n" + tn);
+                }
+                Set<Long> linked = linkedByQid.getOrDefault(base.existingLocalId, Set.of());
+                int missingTags = 0;
+                for (String key : packTagKeys) {
+                    Long tid = tagIdByKey.get(key);
+                    if (tid == null || !linked.contains(tid)) missingTags++;
+                }
+                out.put(itemId, new ItemPlan(base.action, base.existingLocalId, owned, sourceFill, bodyDiff, missingTags));
+            }
         }
         return out;
+    }
+
+    private static String packTagCat(Object raw) {
+        String s = raw == null ? "" : String.valueOf(raw).trim();
+        if (s.isEmpty()) s = "默认标签";
+        return s.length() > 60 ? s.substring(0, 60) : s;
+    }
+
+    private static String packTagName(Object raw) {
+        String s = raw == null ? "" : String.valueOf(raw).trim();
+        return s.length() > 60 ? s.substring(0, 60) : s;
+    }
+
+    private static boolean nonBlankText(Object v) {
+        if (v == null) return false;
+        String s = String.valueOf(v).trim();
+        return !s.isEmpty() && !"null".equals(s);
+    }
+
+    private static String clipText(String s, int max) {
+        return s.length() > max ? s.substring(0, max) : s;
+    }
+
+    /** 复用补空出处：SQL 层再次限定列当前为空才写入，不碰本地已有值，也不碰 SYSTEM 题。 */
+    private int applyReuseSourceFill(String uid, long qid, Map<String, String> sourceFill) {
+        if (sourceFill.isEmpty()) return 0;
+        List<String> sets = new ArrayList<>();
+        List<String> conds = new ArrayList<>();
+        List<Object> args = new ArrayList<>();
+        for (String[] def : SOURCE_COL_DEFS) {
+            String val = sourceFill.get(def[0]);
+            if (val == null) continue;
+            String col = def[1];
+            sets.add(col + "=CASE WHEN (" + col + " IS NULL OR TRIM(" + col + ")='') THEN ? ELSE " + col + " END");
+            conds.add("(" + col + " IS NULL OR TRIM(" + col + ")='')");
+            args.add(val);
+        }
+        if (sets.isEmpty()) return 0;
+        sets.add("qrev=COALESCE(qrev,1)+1");
+        sets.add("updated_at=NOW(3)");
+        args.add(qid);
+        args.add(uid);
+        return jdbc.update("UPDATE studio_question SET " + String.join(", ", sets)
+                + " WHERE id=? AND scope_type='USER' AND uid=? AND (" + String.join(" OR ", conds) + ")", args.toArray());
+    }
+
+    /** 显式勾选后更新复用私有题的本体差异：题干、选项、科目与本地已有标签均不动，modules 随包内答案锚点同步。 */
+    private int applyReuseBodyUpdate(String uid, long qid, Map<String, Object> bm) {
+        List<String> sets = new ArrayList<>();
+        List<Object> args = new ArrayList<>();
+        if (nonBlankText(bm.get("answerMd"))) { sets.add("answer_md=?"); args.add(String.valueOf(bm.get("answerMd"))); }
+        if (nonBlankText(bm.get("analysisMd"))) { sets.add("analysis_md=?"); args.add(String.valueOf(bm.get("analysisMd"))); }
+        if (bm.get("maxScore") != null && !String.valueOf(bm.get("maxScore")).isBlank()) {
+            sets.add("max_score=?"); args.add(new BigDecimal(String.valueOf(bm.get("maxScore"))));
+        }
+        if (bm.get("modules") != null) { sets.add("modules_json=?"); args.add(json(bm.get("modules"))); }
+        if (sets.isEmpty()) return 0;
+        sets.add("qrev=COALESCE(qrev,1)+1");
+        sets.add("updated_at=NOW(3)");
+        args.add(qid);
+        args.add(uid);
+        return jdbc.update("UPDATE studio_question SET " + String.join(", ", sets) + " WHERE id=? AND scope_type='USER' AND uid=?", args.toArray());
     }
 
     private Object parseJsonSafe(Object raw) {
@@ -735,16 +941,21 @@ public class SharePackService {
         return sb.toString();
     }
 
+    /** 标签并集挂接：包内标签与本地已有标签取并集（只增不删），syncedTagIds 只统计本次实际新挂到题上的标签。 */
     private void applyPackTagsToLocal(String uid, long localQuestionId, Object tagsJsonRaw,
                                       Set<Long> syncedTagIds, Set<Long> createdTagIds, Set<String> createdTagCategories) {
+        Set<String> seen = new HashSet<>();
         for (Map<String, Object> t : readTagList(tagsJsonRaw)) {
-            String name = t.get("name") == null ? "" : String.valueOf(t.get("name"));
-            String catName = t.get("categoryName") == null ? "默认标签" : String.valueOf(t.get("categoryName"));
+            String name = t.get("name") == null ? "" : String.valueOf(t.get("name")).trim();
+            if (name.isEmpty()) continue;
+            String catName = t.get("categoryName") == null || String.valueOf(t.get("categoryName")).trim().isEmpty()
+                    ? "默认标签" : String.valueOf(t.get("categoryName")).trim();
+            String key = catName + "\n" + name;
+            if (!seen.add(key)) continue;
             String catColor = t.get("categoryColor") == null ? null : String.valueOf(t.get("categoryColor"));
             TagService.MapOrCreateTagResult r = tagService.mapOrCreateMyTag(uid, name, catName, catColor);
             if (r.tagId() != null) {
-                tagService.attachTagLink(uid, localQuestionId, r.tagId());
-                syncedTagIds.add(r.tagId());
+                if (tagService.attachTagLink(uid, localQuestionId, r.tagId())) syncedTagIds.add(r.tagId());
                 if (r.tagCreated()) createdTagIds.add(r.tagId());
                 if (r.categoryCreated()) createdTagCategories.add(catName);
             }
@@ -903,6 +1114,126 @@ public class SharePackService {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("withdrawn", true); out.put("packUid", packUid); out.put("status", "WITHDRAWN");
         return out;
+    }
+
+    // ---------------- 基本信息编辑 / 重新上架 / 归档 / 以旧包为底新建 ----------------
+
+    /**
+     * 修改包的基本信息（标题、简介、包级标签）：这些是展示元数据，不在题目快照与引入映射里，公开中或已撤回都可改。
+     * 题目清单、题目正文、顺序与科目名称快照仍不可变。
+     */
+    @Transactional
+    public Map<String, Object> updateBasicInfo(String packUid, Map<String, Object> body) {
+        String uid = CurrentUser.uid();
+        Map<String, Object> r = lockOwnedPack(packUid, uid);
+        if (r.get("archived_at") != null) throw new BizException(409, "已归档的共享包不能再修改基本信息");
+        String title = text(body.get("title"), true, 120, "包名");
+        String description = text(body.get("description"), false, 2000, "简介");
+        List<Map<String, Object>> labels = normalizeLabels(body.get("labels"));
+        jdbc.update("UPDATE studio_share_pack SET title=?, description=?, labels_json=? WHERE pack_uid=?",
+                title, description, json(labels), packUid);
+        auditService.record("share-pack.update-meta", "share_pack", packUid, Map.of("title", title));
+        return detail(packUid);
+    }
+
+    /**
+     * 撤回后原样重新上架：题目快照、包 uid 与资产目录都不变，只把状态恢复为 PUBLISHED。
+     * 已引入副本与资产授权照旧；想改题目内容必须用 forkDraft 另发新包（新 packUid），绝不原地改包。重复调用幂等。
+     */
+    @Transactional
+    public Map<String, Object> republish(String packUid) {
+        String uid = CurrentUser.uid();
+        Map<String, Object> r = lockOwnedPack(packUid, uid);
+        if (r.get("archived_at") != null) throw new BizException(409, "已归档的共享包不能重新发布");
+        boolean changed = false;
+        if (!"PUBLISHED".equals(String.valueOf(r.get("status")))) {
+            jdbc.update("UPDATE studio_share_pack SET status='PUBLISHED', withdrawn_at=NULL, republished_at=NOW(3) WHERE pack_uid=? AND status='WITHDRAWN'", packUid);
+            auditService.record("share-pack.republish", "share_pack", packUid, Map.of());
+            changed = true;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("republished", changed); out.put("packUid", packUid); out.put("status", "PUBLISHED");
+        return out;
+    }
+
+    /** 作者归档（不再显示）：只允许已撤回包；仅从「我的发布」隐藏，包行、快照、资产全部保留，已引入者不受影响。 */
+    @Transactional
+    public Map<String, Object> archive(String packUid) {
+        String uid = CurrentUser.uid();
+        Map<String, Object> r = lockOwnedPack(packUid, uid);
+        if ("PUBLISHED".equals(String.valueOf(r.get("status")))) throw new BizException(409, "公开中的共享包请先撤回，再归档");
+        if (r.get("archived_at") == null) {
+            jdbc.update("UPDATE studio_share_pack SET archived_at=NOW(3) WHERE pack_uid=?", packUid);
+            auditService.record("share-pack.archive", "share_pack", packUid, Map.of());
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("archived", true); out.put("packUid", packUid);
+        return out;
+    }
+
+    /**
+     * 以旧包为底新建（只读草稿）：返回旧包基本信息和按内容指纹匹配到的作者当前本地 USER 题（与发布选题默认列表同口径）。
+     * 只用于给「发布共享包」表单预填，不修改旧包；匹配不上的题计入 unmatchedCount，由作者手动补选。
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> forkDraft(String packUid) {
+        String uid = CurrentUser.uid();
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT id, author_uid, title, description, labels_json, approved_optional_json FROM studio_share_pack WHERE pack_uid=?", packUid);
+        if (rows.isEmpty()) throw new BizException(404, "共享包不存在");
+        Map<String, Object> p = rows.get(0);
+        if (!uid.equals(String.valueOf(p.get("author_uid")))) throw new BizException(403, "只有发布者本人可以以该包为底新建");
+        long packId = ((Number) p.get("id")).longValue();
+        List<Map<String, Object>> items = jdbc.queryForList(
+                "SELECT id, q_type, CAST(body_json AS CHAR) AS body_json FROM studio_share_pack_item WHERE pack_id=? ORDER BY sort_order, id", packId);
+
+        Map<String, Map<String, Object>> rowByHash = new HashMap<>();
+        List<Long> localIds = jdbc.queryForList(
+                "SELECT id FROM studio_question WHERE scope_type='USER' AND uid=? ORDER BY id DESC LIMIT 1000", Long.class, uid);
+        if (!localIds.isEmpty()) {
+            for (Map<String, Object> q : questionService.listByIdsInOrder(localIds, true)) {
+                String h = contentHashOf(q.get("qType") == null ? "" : String.valueOf(q.get("qType")), q.get("stemMd"), q.get("opts"));
+                rowByHash.putIfAbsent(h, toSelectableRow(q, uid));
+            }
+        }
+        List<Map<String, Object>> questions = new ArrayList<>();
+        Set<String> usedHashes = new HashSet<>();
+        int unmatched = 0;
+        for (Map<String, Object> it : items) {
+            Map<String, Object> bm = readMap(it.get("body_json"));
+            Object qTypeObj = it.get("q_type") != null ? it.get("q_type") : bm.get("qType");
+            String h = contentHashOf(String.valueOf(qTypeObj == null ? "" : qTypeObj), bm.get("stemMd"), bm.get("opts"));
+            Map<String, Object> row = rowByHash.get(h);
+            if (row == null || !usedHashes.add(h)) { unmatched++; continue; }
+            questions.add(row);
+        }
+        List<String> optionalFields = new ArrayList<>();
+        Object rawOpt = p.get("approved_optional_json");
+        if (rawOpt != null) {
+            try {
+                for (Object o : objectMapper.readValue(String.valueOf(rawOpt), new TypeReference<List<Object>>() {})) optionalFields.add(String.valueOf(o));
+            } catch (Exception ignored) { }
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("sourcePackUid", packUid);
+        out.put("title", p.get("title"));
+        out.put("description", p.get("description") == null ? "" : p.get("description"));
+        out.put("labels", readList(p.get("labels_json")));
+        out.put("optionalFields", optionalFields);
+        out.put("questions", questions);
+        out.put("totalCount", items.size());
+        out.put("unmatchedCount", unmatched);
+        return out;
+    }
+
+    /** 作者本人包行加锁读取（修改基本信息 / 重新上架 / 归档共用同一套归属校验）。 */
+    private Map<String, Object> lockOwnedPack(String packUid, String uid) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT id, author_uid, status, archived_at FROM studio_share_pack WHERE pack_uid=? FOR UPDATE", packUid);
+        if (rows.isEmpty()) throw new BizException(404, "共享包不存在");
+        Map<String, Object> r = rows.get(0);
+        if (!uid.equals(String.valueOf(r.get("author_uid")))) throw new BizException(403, "只有发布者本人可以操作该共享包");
+        return r;
     }
 
     // ---------------- 资产复制与 URL 重写 ----------------
