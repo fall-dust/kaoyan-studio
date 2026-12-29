@@ -3,7 +3,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import {
   NDrawer, NDrawerContent, NTabs, NTabPane, NCard, NButton, NInput, NInputNumber, NSelect, NSwitch,
   NSpace, NTag, NTooltip, NModal, NForm, NFormItem, NGrid, NGridItem, NCheckbox, NCheckboxGroup, NPagination, NEmpty,
-  NRadioGroup, NRadioButton, NAlert, useMessage,
+  NRadioGroup, NRadioButton, NAlert, NColorPicker, NProgress, useMessage,
 } from 'naive-ui'
 import { dailyApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
@@ -30,17 +30,54 @@ const ORIGIN_TYPES: Record<string, 'success' | 'info' | 'primary' | 'default' | 
   seed: 'success', ai: 'info', manual: 'primary', import: 'default', library: 'default',
 }
 
-/* ---------------- 分类（公共分类全局只读 + 个人抽句勾选） ---------------- */
+/* ==================== 我的分类（个人命名空间，按 category_code 关联，与我的科目/标签同范式） ==================== */
 const categories = ref<any[]>([])
 const loadingCats = ref(false)
+const togglingCatId = ref<number | null>(null)
+const syncingCats = ref(false)
+const publicCatTags = ref<any[]>([])
 const catModalShow = ref(false)
 const savingCat = ref(false)
-const catForm = reactive({ id: null as number | null, code: '', label: '', descr: '', enabled: true, allowGen: true, sortOrder: 99 })
-const togglingPersonalCat = ref(false)
+const catForm = reactive({
+  id: null as number | null, code: '', label: '', descr: '', color: '#224D48',
+  enabled: true, allowGen: true, sortOrder: 100,
+})
+
+const myCatOptions = computed(() => categories.value.map(c => ({ label: c.label, value: c.code })))
+const genCatOptions = computed(() => categories.value.filter(c => c.allowGen).map(c => ({ label: c.label, value: c.code })))
+const pubFilterCatOptions = computed(() => {
+  const opts = categories.value.map(c => ({ label: c.label, value: c.code }))
+  for (const t of publicCatTags.value) {
+    if (t.inMyCats || opts.some(o => o.value === t.code)) continue
+    opts.push({ label: `${t.label || t.code}（公共分类）`, value: t.code })
+  }
+  return opts
+})
+const lineCatOptions = computed(() => {
+  const opts = [...myCatOptions.value]
+  const cur = lineForm.categoryCode
+  if (cur && !opts.some(o => o.value === cur)) {
+    opts.unshift({ label: `${lineForm.categoryLabel || cur}（当前分类）`, value: cur })
+  }
+  return opts
+})
 
 async function loadCategories() {
   loadingCats.value = true
-  try { categories.value = await dailyApi.categories() } catch {} finally { loadingCats.value = false }
+  try {
+    categories.value = await dailyApi.categories()
+    prefsCatIds.value = categories.value.filter(c => c.enabled).map(c => c.id)
+    if (!genForm.categoryCode || !genCatOptions.value.some(o => o.value === genForm.categoryCode)) {
+      genForm.categoryCode = genCatOptions.value[0]?.value
+    }
+    if (!parseCatCode.value || !categories.value.some(c => c.code === parseCatCode.value)) {
+      parseCatCode.value = categories.value[0]?.code
+    }
+  } catch {} finally { loadingCats.value = false }
+}
+
+async function loadPublicCatTags() {
+  try { publicCatTags.value = await dailyApi.publicCatTags() } catch {}
 }
 
 function openCatModal(c?: any) {
@@ -48,9 +85,10 @@ function openCatModal(c?: any) {
   catForm.code = c?.code || ''
   catForm.label = c?.label || ''
   catForm.descr = c?.descr || ''
+  catForm.color = c?.color || '#224D48'
   catForm.enabled = c ? !!c.enabled : true
   catForm.allowGen = c ? !!c.allowGen : true
-  catForm.sortOrder = c?.sortOrder ?? (categories.value.length + 1)
+  catForm.sortOrder = c?.sortOrder ?? (categories.value.length ? Math.max(...categories.value.map(x => Number(x.sortOrder) || 0)) + 10 : 10)
   catModalShow.value = true
 }
 
@@ -59,55 +97,63 @@ async function saveCat() {
   if (savingCat.value) return
   savingCat.value = true
   try {
+    const wasNew = !catForm.id
     await dailyApi.saveCategory({
       id: catForm.id ?? undefined, label: catForm.label.trim(), descr: catForm.descr,
-      enabled: catForm.enabled, allowGen: catForm.allowGen, sortOrder: catForm.sortOrder,
+      color: catForm.color, enabled: catForm.enabled, allowGen: catForm.allowGen, sortOrder: catForm.sortOrder,
     })
-    message.success(catForm.id ? '分类已更新' : '分类已新建')
+    message.success(wasNew ? '我的分类已创建（已默认开启「我抽这一类」）' : '分类已更新')
     catModalShow.value = false
     await refreshLists(true)
   } catch {} finally { savingCat.value = false }
 }
 
 async function quickToggleCat(c: any, field: 'enabled' | 'allowGen', v: boolean) {
+  if (togglingCatId.value) return
   const old = c[field]
   c[field] = v
+  togglingCatId.value = c.id
   try {
-    await dailyApi.saveCategory({ ...c, [field]: v })
+    await dailyApi.saveCategory({
+      id: c.id, label: c.label, descr: c.descr, color: c.color,
+      enabled: field === 'enabled' ? v : c.enabled,
+      allowGen: field === 'allowGen' ? v : c.allowGen,
+      sortOrder: c.sortOrder,
+    })
+    if (field === 'enabled') prefsCatIds.value = categories.value.filter(x => x.enabled).map(x => x.id)
     emit('saved')
-  } catch { c[field] = old }
+  } catch { c[field] = old } finally { togglingCatId.value = null }
 }
 
 function removeCategory(c: any) {
-  if (!c.canDelete) return
+  if (!c.canDelete) { message.warning(c.deleteReason); return }
   dangerConfirm('OPS_DELETE', { kind: 'daily-category', id: c.id }, {
-    title: '删除空分类',
-    onDone: async () => { await refreshLists(true) },
+    title: '删除我的分类',
+    onDone: async () => {
+      if (myFilterCat.value === c.code) myFilterCat.value = null
+      await refreshLists(true)
+    },
   })
 }
 
-function personalCatChecked(id: number) {
-  return prefsForm.enabledCatIds.includes(id)
-}
-
-async function togglePersonalCat(c: any, checked: boolean) {
-  if (togglingPersonalCat.value) return
-  const prev = [...prefsForm.enabledCatIds]
-  const next = checked ? [...new Set([...prev, c.id])] : prev.filter(id => id !== c.id)
-  if (!next.length) { message.warning('请至少勾选一个个人抽句分类（也可到「偏好」里把抽句来源设为「只抽公共句库」）'); return }
-  prefsForm.enabledCatIds = next
-  togglingPersonalCat.value = true
+async function syncPublicCatsToMine() {
+  if (syncingCats.value) return
+  syncingCats.value = true
   try {
-    const p: any = await dailyApi.savePrefs({ enabledCatIds: next })
-    prefsForm.enabledCatIds = Array.isArray(p.enabledCatIds) ? p.enabledCatIds : next
+    const r: any = await dailyApi.syncPublicCategories()
+    await Promise.all([loadCategories(), loadPublicCatTags()])
     emit('saved')
-  } catch {
-    prefsForm.enabledCatIds = prev
-  } finally { togglingPersonalCat.value = false }
+    if (Number(r.created || 0) === 0) message.info('公共句库中的分类已全部在你的「我的分类」里（或同名已复用），无需新建')
+    else message.success(`已同步 ${r.created} 个公共分类到你的「我的分类」并默认开启抽取（同名分类已自动复用）`)
+  } catch {} finally { syncingCats.value = false }
 }
 
-/* ---------------- 我的私有句库列表 ---------------- */
-const myFilterCat = ref<number | null>(null)
+function focusMyCatFilter(code: string) {
+  myFilterCat.value = myFilterCat.value === code ? null : code
+}
+
+/* ==================== 我的私有句库列表与一键核对 ==================== */
+const myFilterCat = ref<string | null>(null)
 const myFilterStatus = ref('all')
 const myKeyword = ref('')
 const myPage = ref(1)
@@ -120,7 +166,7 @@ async function loadMyLines() {
   try {
     myLinesState.value = await dailyApi.lines({
       scope: 'mine',
-      categoryId: myFilterCat.value || undefined,
+      categoryCode: myFilterCat.value || undefined,
       status: myFilterStatus.value,
       keyword: myKeyword.value.trim() || undefined,
       page: myPage.value,
@@ -131,8 +177,65 @@ async function loadMyLines() {
 
 watch([myFilterCat, myFilterStatus], () => { myPage.value = 1; loadMyLines() })
 
-/* ---------------- 公共句库列表 ---------------- */
-const filterCat = ref<number | null>(null)
+const checkingLineId = ref<number | null>(null)
+const batchChecking = ref(false)
+const myBatchChecking = ref(false)
+const myBatchDone = ref(0)
+const myBatchOk = ref(0)
+const myBatchSuspect = ref(0)
+const myBatchTargetCount = ref(0)
+const myBatchPercent = computed(() => myBatchTargetCount.value > 0
+  ? Math.min(100, Math.round((myBatchDone.value / myBatchTargetCount.value) * 100))
+  : (myBatchDone.value > 0 ? 100 : 0))
+
+function checkMyBatch() {
+  if (myBatchChecking.value) return
+  if (!canAi.value) { message.warning('当前账号缺少 AI 使用权限（ai:use），可用「标为已核」人工核对'); return }
+  if (!myLinesState.value.pendingAll) {
+    message.info(myFilterCat.value ? '当前分类下没有待核私有句' : '你的私有句库已全部核对完成，没有待核句')
+    return
+  }
+  const scopeDesc = myFilterCat.value
+    ? `当前筛选分类「${categories.value.find(c => c.code === myFilterCat.value)?.label || myFilterCat.value}」`
+    : '我的全部私有句'
+  plainConfirm(
+    '一键核对专属句库的待核句？',
+    `将分批调用 AI 核对（每批最多 10 句），核对通过的自动标为「已核」，存疑句保留「待核」并写明疑点原因。范围：${scopeDesc}。单次最多连续处理 300 句，剩余可再次点击继续。`,
+    () => runCheckMyBatchLoop(),
+    '开始一键核对',
+  )
+}
+
+async function runCheckMyBatchLoop() {
+  myBatchChecking.value = true
+  myBatchDone.value = 0
+  myBatchOk.value = 0
+  myBatchSuspect.value = 0
+  myBatchTargetCount.value = myLinesState.value.pendingAll
+  try {
+    for (let batch = 0; batch < 30; batch++) {
+      const r: any = await dailyApi.check({ scope: 'mine', limit: 10, categoryCode: myFilterCat.value || undefined })
+      const checked = Number(r.checked || 0)
+      myBatchDone.value += checked
+      myBatchOk.value += Number(r.ok || 0)
+      myBatchSuspect.value += Number(r.suspect || 0)
+      if (batch % 2 === 1) loadMyLines()
+      if (checked === 0) break
+    }
+    await refreshLists(false)
+    myBatchTargetCount.value = Math.max(myBatchTargetCount.value, myBatchDone.value)
+    const remain = Number(myLinesState.value.pendingAll || 0)
+    message.success(`一键核对完成：本轮核对 ${myBatchDone.value} 句（通过 ${myBatchOk.value}，存疑留待核 ${myBatchSuspect.value}）${remain > 0 ? `；仍有 ${remain} 句待核，可再次点击继续` : '，当前范围内待核句已全部处理完毕'}`)
+  } catch {
+    message.warning(`批量核对提前结束：已处理 ${myBatchDone.value} 句（通过 ${myBatchOk.value}，存疑 ${myBatchSuspect.value}），可再次点击继续`)
+  } finally {
+    myBatchChecking.value = false
+    await loadMyLines()
+  }
+}
+
+/* ==================== 公共句库列表 ==================== */
+const filterCat = ref<string | null>(null)
 const filterStatus = ref('all')
 const filterOrigin = ref('all')
 const keyword = ref('')
@@ -140,15 +243,14 @@ const page = ref(1)
 const pageSize = 10
 const linesState = ref<any>({ items: [], total: 0, pendingAll: 0, totalAll: 0 })
 const loadingLines = ref(false)
-const checkingLineId = ref<number | null>(null)
-const batchChecking = ref(false)
+const forkingIds = ref<number[]>([])
 
 async function loadLines() {
   loadingLines.value = true
   try {
     linesState.value = await dailyApi.lines({
       scope: 'public',
-      categoryId: filterCat.value || undefined,
+      categoryCode: filterCat.value || undefined,
       status: filterStatus.value,
       origin: filterOrigin.value,
       keyword: keyword.value.trim() || undefined,
@@ -159,10 +261,24 @@ async function loadLines() {
 }
 
 watch([filterCat, filterStatus, filterOrigin], () => { page.value = 1; loadLines() })
-
 function searchLines() { page.value = 1; loadLines() }
 
-/* ---------------- 公共库投稿收编箱（仅 content:write） ---------------- */
+async function forkToMine(l: any) {
+  if (forkingIds.value.includes(l.id)) return
+  forkingIds.value.push(l.id)
+  try {
+    const r: any = await dailyApi.forkLine(l.id)
+    if (r.forked) message.success(r.message || '已收进我的专属句库')
+    else message.info(r.message || '你的专属句库已有这句')
+    await loadCategories()
+    if (activeTab.value === 'mine') await loadMyLines()
+    emit('saved')
+  } catch {} finally {
+    forkingIds.value = forkingIds.value.filter(x => x !== l.id)
+  }
+}
+
+/* ==================== 公共库投稿收编箱（仅 content:write） ==================== */
 const inboxPage = ref(1)
 const inboxState = ref<any>({ items: [], total: 0, totalAll: 0 })
 const loadingInbox = ref(false)
@@ -175,13 +291,14 @@ async function loadInbox() {
   } catch {} finally { loadingInbox.value = false }
 }
 
-/* ---------------- 句子编辑弹窗（按目标归属隔离） ---------------- */
+/* ==================== 句子编辑弹窗 ==================== */
 const lineModalShow = ref(false)
 const savingLine = ref(false)
 const lineScope = ref<'mine' | 'public'>('mine')
 const lineForm = reactive({
-  id: null as number | null, categoryId: undefined as number | undefined, text: '', characterName: '', source: '',
-  note: '', originalText: '', tags: '', origin: 'manual', verified: true, checkNote: '',
+  id: null as number | null, categoryCode: '' as string, categoryLabel: '',
+  text: '', characterName: '', source: '', note: '', originalText: '', tags: '',
+  origin: 'manual', verified: true, checkNote: '',
 })
 
 const lineModalTitle = computed(() => {
@@ -193,7 +310,11 @@ function openLineModal(l?: any, targetScope?: 'mine' | 'public') {
   const scope: 'mine' | 'public' = l ? (l.isPrivate ? 'mine' : 'public') : (targetScope || 'mine')
   lineScope.value = scope
   lineForm.id = l?.id ?? null
-  lineForm.categoryId = l?.categoryId || (scope === 'mine' ? myFilterCat.value : filterCat.value) || categories.value[0]?.id
+  let initCode = l?.categoryCode || (scope === 'mine' ? myFilterCat.value : filterCat.value) || ''
+  if (scope === 'public' && initCode && !categories.value.some(c => c.code === initCode) && !l?.categoryCode) initCode = ''
+  if (!initCode) initCode = categories.value[0]?.code || ''
+  lineForm.categoryCode = initCode
+  lineForm.categoryLabel = l?.categoryLabel || categories.value.find(c => c.code === initCode)?.label || ''
   lineForm.text = l?.text || ''
   lineForm.characterName = l?.characterName || ''
   lineForm.source = l?.source || ''
@@ -208,11 +329,12 @@ function openLineModal(l?: any, targetScope?: 'mine' | 'public') {
 
 async function saveLine() {
   if (!lineForm.text.trim()) { message.warning('句子正文不能为空'); return }
-  if (!lineForm.categoryId) { message.warning('请选择所属分类'); return }
+  if (!lineForm.categoryCode) { message.warning('请选择所属分类'); return }
   if (savingLine.value) return
   savingLine.value = true
   try {
-    await dailyApi.saveLine({ ...lineForm, targetScope: lineScope.value })
+    const lbl = categories.value.find(c => c.code === lineForm.categoryCode)?.label || lineForm.categoryLabel
+    await dailyApi.saveLine({ ...lineForm, categoryLabel: lbl, targetScope: lineScope.value })
     message.success(lineForm.id ? '句子已更新' : (lineScope.value === 'mine' ? '已添加到你的私有句库' : '已添加到公共句库'))
     lineModalShow.value = false
     await refreshLists(true)
@@ -240,11 +362,11 @@ async function checkOne(l: any) {
   } catch {} finally { checkingLineId.value = null }
 }
 
-async function checkBatch() {
+async function checkBatchPublic() {
   if (batchChecking.value) return
   batchChecking.value = true
   try {
-    const r: any = await dailyApi.check({ limit: 5, categoryId: filterCat.value || undefined, scope: 'public' })
+    const r: any = await dailyApi.check({ limit: 5, categoryCode: filterCat.value || undefined, scope: 'public' })
     message.success(`公共库核对完成：通过 ${r.ok}，存疑 ${r.suspect}${r.skipped ? `，${r.skipped} 条未返回结论仍为待核` : ''}`)
     await refreshLists(false)
   } catch {} finally { batchChecking.value = false }
@@ -269,33 +391,48 @@ function recommendLine(l: any) {
   }
   plainConfirm(
     '推荐这句到全站公共库？',
-    '推荐后会进入管理员的「投稿收编」列表，由管理员审核是否收编。收编只会新增一条独立公共句，你的私有原句保持不变，也不会额外消耗模型调用。',
+    '推荐后会进入管理员的「投稿收编」列表，由管理员审核收编。普通用户不能直接写入公共库；收编只会新增一条独立公共句，你的私有原句保持不变。',
     async () => {
       await dailyApi.recommendLine(l.id, 'request')
-      message.success('已推荐到公共库投稿箱，可在本卡片查看推荐状态')
+      message.success('已推荐到公共库投稿箱')
       await refreshLists(false)
     },
     '确认推荐',
   )
 }
 
-function adoptInbox(l: any) {
-  plainConfirm(
-    '收编这句进全站公共句库？',
-    `将把「${l.ownerName || '投稿用户'}」推荐的句子复制为一条独立的公共「待核」句（不直接继承个人标记的已核状态、不修改对方私有原句）。收编后可在上方公共句库点「AI 核对」转已核。`,
-    async () => {
-      const r: any = await dailyApi.adoptLine(l.id)
-      if (r.existed) message.info(r.message)
-      else message.success(r.message || '已收编进公共句库')
-      await refreshLists(true)
-    },
-    '确认收编',
-  )
+/* ---------------- 直接入公共库弹窗（管理员直发私有句 + 收编投稿共用） ---------------- */
+const publishModalShow = ref(false)
+const publishingLine = ref<any>(null)
+const publishing = ref(false)
+const publishForm = reactive({ categoryCode: null as string | null, autoCheck: true })
+
+function openPublishModal(l: any, defaultAutoCheck = true) {
+  publishingLine.value = l
+  publishForm.categoryCode = null
+  publishForm.autoCheck = defaultAutoCheck && canAi.value
+  publishModalShow.value = true
 }
 
-/* ---------------- AI 补句与原文导入（目标可选：我的私有库 / 公共库） ---------------- */
+async function submitPublish() {
+  if (!publishingLine.value || publishing.value) return
+  publishing.value = true
+  try {
+    const r: any = await dailyApi.publishLine(publishingLine.value.id, {
+      categoryCode: publishForm.categoryCode || undefined,
+      autoCheck: publishForm.autoCheck && canAi.value,
+    })
+    if (r.existed) message.info(r.message)
+    else if (r.autoCheckError) message.warning(r.message)
+    else message.success(r.message || '已直接入公共句库')
+    publishModalShow.value = false
+    await refreshLists(true)
+  } catch {} finally { publishing.value = false }
+}
+
+/* ==================== AI 补句与原文导入 ==================== */
 const genTargetScope = ref<'mine' | 'public'>('mine')
-const genForm = reactive({ categoryId: undefined as number | undefined, count: 1, theme: '' })
+const genForm = reactive({ categoryCode: undefined as string | undefined, count: 1, theme: '' })
 const genLoading = ref(false)
 const genAutoCheck = ref(true)
 const fbModalShow = ref(false)
@@ -346,21 +483,25 @@ async function checkInboxBatch() {
     await refreshLists(true)
   } catch {} finally { batchChecking.value = false }
 }
+
 const genCandidates = ref<any[]>([])
 const adoptingGen = ref(false)
 
-const genCatOptions = computed(() => categories.value.filter(c => c.allowGen).map(c => ({ label: c.label, value: c.id })))
-const allCatOptions = computed(() => categories.value.map(c => ({ label: c.label, value: c.id })))
 const genSelectedCount = computed(() => genCandidates.value.filter(c => c.checked && !c.exists && !c.adopted).length)
 const existPoolLabel = computed(() => genTargetScope.value === 'mine' ? '你的可见句库（公共+你的私有）已存在' : '公共句库已存在')
 
+watch(genTargetScope, () => {
+  genCandidates.value = []
+  parseCandidates.value = []
+})
+
 async function runGenPreview() {
-  if (!genForm.categoryId) { message.warning('请选择目标分类'); return }
+  if (!genForm.categoryCode) { message.warning('请选择目标分类'); return }
   if (genLoading.value) return
   genLoading.value = true
   try {
     const r: any = await dailyApi.genPreview({
-      categoryId: genForm.categoryId, count: genForm.count, theme: genForm.theme.trim() || undefined, targetScope: genTargetScope.value,
+      categoryCode: genForm.categoryCode, count: genForm.count, theme: genForm.theme.trim() || undefined, targetScope: genTargetScope.value,
     })
     genCandidates.value = (r.items || []).map((it: any) => ({ ...it, checked: !it.exists, adopted: false }))
     message.success(`生成 ${r.count} 条候选（尚未入库），确认并编辑后点「采纳所选」`)
@@ -378,7 +519,7 @@ async function adoptGen() {
   try {
     const r: any = await dailyApi.batchAddLines({
       items: chosen.map(c => ({
-        categoryId: c.categoryId || genForm.categoryId, text: c.text, characterName: c.characterName,
+        categoryCode: c.categoryCode || genForm.categoryCode, text: c.text, characterName: c.characterName,
         source: c.source, note: c.note, originalText: c.originalText, tags: c.tags,
       })),
       origin: 'ai', verified: false, targetScope: genTargetScope.value,
@@ -390,7 +531,7 @@ async function adoptGen() {
     if (toPublic && genAutoCheck.value && canAi.value && ids.length) {
       try {
         const cr: any = await dailyApi.check({ ids, scope: 'public' })
-        message.success(`已入公共库 ${r.saved} 句并完成 AI 核对：${cr.ok} 句通过转「已核」（全站优先抽取），${cr.suspect} 句存疑保留待核`)
+        message.success(`已入公共库 ${r.saved} 句并完成 AI 核对：${cr.ok} 句通过转「已核」，${cr.suspect} 句存疑保留待核`)
       } catch {
         message.warning(`已入公共句库 ${r.saved} 句（当前为待核），但 AI 核对未成功，请稍后手动点「AI 核对」`)
       }
@@ -402,7 +543,7 @@ async function adoptGen() {
 }
 
 const parseText = ref('')
-const parseCatId = ref<number | undefined>(undefined)
+const parseCatCode = ref<string | undefined>(undefined)
 const parseVerified = ref(true)
 const parseLoading = ref(false)
 const adoptingParse = ref(false)
@@ -411,10 +552,11 @@ const parseSelectedCount = computed(() => parseCandidates.value.filter(c => c.ch
 
 async function runParsePreview() {
   if (!parseText.value.trim()) { message.warning('请粘贴要拆条的原文'); return }
+  if (!parseCatCode.value) { message.warning('请选择归入分类'); return }
   if (parseLoading.value) return
   parseLoading.value = true
   try {
-    const r: any = await dailyApi.parsePreview(parseText.value, parseCatId.value || undefined, genTargetScope.value)
+    const r: any = await dailyApi.parsePreview(parseText.value, parseCatCode.value, genTargetScope.value)
     parseCandidates.value = (r.items || []).map((it: any) => ({ ...it, checked: !it.exists, adopted: false }))
     message.success(`解析出 ${r.count} 条候选，确认后采纳才入库`)
   } catch {} finally { parseLoading.value = false }
@@ -427,7 +569,7 @@ async function adoptParse() {
   try {
     const r: any = await dailyApi.batchAddLines({
       items: chosen.map(c => ({
-        categoryId: c.categoryId || parseCatId.value, text: c.text, characterName: c.characterName,
+        categoryCode: c.categoryCode || parseCatCode.value, text: c.text, characterName: c.characterName,
         source: c.source, note: c.note, originalText: c.originalText, tags: c.tags,
       })),
       origin: 'import', verified: parseVerified.value, targetScope: genTargetScope.value,
@@ -439,8 +581,9 @@ async function adoptParse() {
   } catch {} finally { adoptingParse.value = false }
 }
 
-/* ---------------- 偏好与提示词 ---------------- */
-const prefsForm = reactive({ genEvery: 4, commentEnabled: true, autoCheckDaily: 2, drawScope: 'mix', enabledCatIds: [] as number[] })
+/* ==================== 偏好与提示词 ==================== */
+const prefsForm = reactive({ genEvery: 4, commentEnabled: true, autoCheckDaily: 2, drawScope: 'mix' })
+const prefsCatIds = ref<number[]>([])
 const savingPrefs = ref(false)
 const prompts = ref<any[]>([])
 
@@ -451,25 +594,27 @@ async function loadPrefsAndPrompts() {
     prefsForm.commentEnabled = p.commentEnabled
     prefsForm.autoCheckDaily = p.autoCheckDaily
     prefsForm.drawScope = p.drawScope || 'mix'
-    prefsForm.enabledCatIds = Array.isArray(p.enabledCatIds) ? p.enabledCatIds : []
   } catch {}
   try { prompts.value = await dailyApi.prompts() } catch {}
 }
 
 async function savePrefs(showTip = true) {
   if (savingPrefs.value) return
+  if (!prefsCatIds.value.length) { message.warning('请至少勾选一个「我的分类」用于抽取（若只抽公共句库也可保留 1 个勾选）'); return }
   savingPrefs.value = true
   try {
-    const p: any = await dailyApi.savePrefs({ ...prefsForm, enabledCatIds: prefsForm.enabledCatIds })
-    prefsForm.enabledCatIds = Array.isArray(p.enabledCatIds) ? p.enabledCatIds : prefsForm.enabledCatIds
-    prefsForm.drawScope = p.drawScope || prefsForm.drawScope
-    if (showTip) message.success('出句偏好已保存，下次「换一句」起生效')
+    await Promise.all([
+      dailyApi.savePrefs({ ...prefsForm }),
+      dailyApi.batchCategoryEnabled(prefsCatIds.value),
+    ])
+    await loadCategories()
+    if (showTip) message.success('出句偏好与分类勾选已保存，下次「换一句」起生效')
     emit('saved')
   } catch {} finally { savingPrefs.value = false }
 }
 
 async function refreshLists(emitSaved = true) {
-  const tasks = [loadCategories(), loadMyLines(), loadLines()]
+  const tasks = [loadCategories(), loadPublicCatTags(), loadMyLines(), loadLines()]
   if (canWrite.value) tasks.push(loadInbox())
   await Promise.all(tasks)
   if (emitSaved) emit('saved')
@@ -477,10 +622,14 @@ async function refreshLists(emitSaved = true) {
 
 watch(() => props.show, (v) => {
   if (!v) return
+  if (!canWrite.value && genTargetScope.value === 'public') genTargetScope.value = 'mine'
   loadCategories().then(() => {
-    if (!genForm.categoryId) genForm.categoryId = genCatOptions.value[0]?.value
-    if (!parseCatId.value) parseCatId.value = categories.value[0]?.id
+    if (!genForm.categoryCode || !genCatOptions.value.some(o => o.value === genForm.categoryCode)) {
+      genForm.categoryCode = genCatOptions.value[0]?.value
+    }
+    if (!parseCatCode.value) parseCatCode.value = categories.value[0]?.code
   })
+  loadPublicCatTags()
   loadPrefsAndPrompts()
   loadMyLines()
   loadLines()
@@ -490,61 +639,128 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
 </script>
 
 <template>
-  <NDrawer v-model:show="visible" width="960" placement="right">
+  <NDrawer v-model:show="visible" width="1000" placement="right">
     <NDrawerContent closable>
       <template #header>
         <div>
           <div style="font-family: var(--font-serif); font-size: 18px; font-weight: 700">句库与每日一句</div>
-          <div class="muted-sm" style="margin-top: 4px">个人私有句库按账号隔离，默认只有自己能抽 · 全站公共句库由内容管理员维护</div>
+          <div class="muted-sm" style="margin-top: 4px">「我的分类」与「我的科目 / 我的标签」同一套规则：每人一套自己的分类与颜色，共享同步时按名称/代码在本地匹配或自动新建，绝不用别人的分类 ID</div>
         </div>
       </template>
 
       <NTabs v-model:value="activeTab" type="line">
-        <!-- 1. 我的专属句库（所有登录用户可用） -->
+        <!-- 1. 我的专属句库 -->
         <NTabPane name="mine" tab="我的专属句库">
           <NAlert type="info" :bordered="false" style="margin-bottom: 14px">
-            这里是你自己的句子仓库：<strong>手动录入、AI 按主题生成、粘贴原文拆条</strong>都会写进这里，只有你本人能抽到，绝不会改动公共句库。觉得特别好的私有句可点「推荐到公共库」投稿给管理员收编。
+            这里的私有句与分类都只属于你本人。<strong>普通用户</strong>可通过「推荐到公共库」投稿给管理员审核；<strong>内容管理员</strong>可直接把私有句「入公共库」（自动同步分类快照，可选立即 AI 核对转已核）。
           </NAlert>
 
+          <!-- 我的分类管理卡片 -->
+          <NCard size="small" :bordered="false" style="background: var(--paper-bg-soft); margin-bottom: 14px">
+            <template #header>
+              <NSpace align="center" :size="8">
+                <strong>我的分类</strong>
+                <span class="muted-sm">共 {{ categories.length }} 个</span>
+                <span v-if="myFilterCat" class="muted-sm">· 正在按「{{ categories.find(c => c.code === myFilterCat)?.label || myFilterCat }}」筛选</span>
+              </NSpace>
+            </template>
+            <template #header-extra>
+              <NSpace :size="8">
+                <NTooltip placement="bottom">
+                  <template #trigger>
+                    <NButton size="tiny" secondary :loading="syncingCats" @click="syncPublicCatsToMine">同步公共分类到我的句库</NButton>
+                  </template>
+                  把公共句库中你还没有的分类按名称/代码匹配补齐到你的分类里（本地同名自动复用）
+                </NTooltip>
+                <NButton size="tiny" type="primary" secondary @click="openCatModal()">+ 新建我的分类</NButton>
+              </NSpace>
+            </template>
+
+            <div v-if="!categories.length && !loadingCats"><NEmpty description="暂无个人分类" size="small" /></div>
+            <div class="dl-mycat-grid">
+              <div v-for="c in categories" :key="c.id" class="dl-mycat-card" :class="{ 'dl-mycat-active': myFilterCat === c.code }" @click="focusMyCatFilter(c.code)">
+                <div class="dl-mycat-top">
+                  <NSpace :size="8" align="center" :wrap="false">
+                    <span class="dl-cat-dot" :style="{ backgroundColor: c.color || '#224D48' }" />
+                    <strong style="color: var(--ink-primary)">{{ c.label }}</strong>
+                  </NSpace>
+                  <NSpace :size="4" align="center" @click.stop>
+                    <NButton size="tiny" text type="primary" @click="openCatModal(c)">编辑</NButton>
+                    <NTooltip :disabled="c.canDelete" placement="top">
+                      <template #trigger>
+                        <span><NButton size="tiny" text type="error" :disabled="!c.canDelete" @click="removeCategory(c)">删除</NButton></span>
+                      </template>
+                      {{ c.deleteReason }}
+                    </NTooltip>
+                  </NSpace>
+                </div>
+                <div class="muted-sm" style="margin-top: 6px">我的私有 {{ c.myCount }} 句 · 公共库同名分类 {{ c.lineCount }} 句</div>
+                <div class="dl-mycat-bottom" @click.stop>
+                  <NTooltip :disabled="c.code !== 'real'" placement="top">
+                    <template #trigger>
+                      <span class="muted-sm">AI 补句 <NSwitch size="small" :value="c.allowGen" :disabled="c.code === 'real' || togglingCatId === c.id" @update:value="(v: boolean) => quickToggleCat(c, 'allowGen', v)" /></span>
+                    </template>
+                    真实语录保护原句真实性，不允许 AI 生成；自建分类可开启
+                  </NTooltip>
+                  <span class="muted-sm" style="font-weight: 600">我抽这一类 <NSwitch size="small" :value="c.enabled" :disabled="togglingCatId === c.id" @update:value="(v: boolean) => quickToggleCat(c, 'enabled', v)" /></span>
+                </div>
+                <div v-if="!c.canDelete" class="muted-sm" style="margin-top: 4px; font-size: 11px; opacity: .85">非空分类不可删（也可先关闭「我抽这一类」或点上方卡片筛选清空）</div>
+              </div>
+            </div>
+          </NCard>
+
+          <!-- 一键核对与私有句列表操作 -->
           <div class="dl-section-head">
             <div>
               <strong>我的私有句</strong>
               <span class="muted-sm" style="margin-left: 8px">共 {{ myLinesState.totalAll }} 句 · 待核 {{ myLinesState.pendingAll }} 句</span>
             </div>
-            <NSpace :size="8">
+            <NSpace :size="8" :wrap="true">
+              <NButton size="small" type="warning" :loading="myBatchChecking" :disabled="myBatchChecking || !myLinesState.pendingAll" @click="checkMyBatch">
+                {{ myBatchChecking ? `正在核对 ${myBatchDone} 句…` : `一键核对待核（${myLinesState.pendingAll}）` }}
+              </NButton>
               <NButton v-if="canAi" size="small" secondary @click="genTargetScope = 'mine'; activeTab = 'studio'">AI 生成 / 原文拆条 →</NButton>
               <NButton size="small" type="primary" @click="openLineModal(undefined, 'mine')">手动添加我的句子</NButton>
             </NSpace>
           </div>
 
+          <div v-if="myBatchChecking || myBatchDone > 0" style="margin: 0 0 12px; padding: 10px 14px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--paper-bg-soft)">
+            <NSpace justify="space-between" align="center" style="margin-bottom: 4px">
+              <span class="muted-sm">{{ myBatchChecking ? '正在分批调用 AI 核对（每批 10 句），已通过核对的句子实时转为已核' : '最近一次一键核对汇总' }}</span>
+              <span style="font-size: 13px; font-weight: 600">已核对 {{ myBatchDone }} 句 · 通过 {{ myBatchOk }} · 存疑 {{ myBatchSuspect }}</span>
+            </NSpace>
+            <NProgress type="line" :percentage="myBatchPercent" :show-indicator="false" processing />
+          </div>
+
           <NCard size="small" :bordered="false" style="background: var(--paper-bg-soft); margin: 10px 0 12px">
             <div class="dl-filter-bar">
-              <NSelect v-model:value="myFilterCat" clearable placeholder="全部分类" :options="categories.map(c => ({ label: c.label, value: c.id }))" style="width: 160px" size="small" />
+              <NSelect v-model:value="myFilterCat" clearable placeholder="全部分类" :options="myCatOptions" style="width: 150px" size="small" />
               <NSelect v-model:value="myFilterStatus" size="small" style="width: 118px" :options="[{ label: '全部状态', value: 'all' }, { label: '已核', value: 'verified' }, { label: '待核', value: 'pending' }]" />
               <NInput v-model:value="myKeyword" size="small" clearable placeholder="搜索句子/作者/出处/标签" style="width: 220px" @keyup.enter="myPage = 1; loadMyLines()" />
               <NButton size="small" secondary @click="myPage = 1; loadMyLines()">查询</NButton>
-              <span class="muted-sm" style="margin-left: auto">想只抽我的私有句？到「偏好与提示词」把抽句来源设为「只抽我的」</span>
+              <span class="muted-sm" style="margin-left: auto">一键核对只处理你本人的待核私有句，不会触碰公共库</span>
             </div>
           </NCard>
 
           <div :class="{ 'dl-loading-dim': loadingMyLines }">
             <div v-if="!myLinesState.items.length && !loadingMyLines">
-              <NEmpty description="你的私有句库还是空的，点上方「手动添加」或「AI 生成 / 原文拆条」马上定制第一句" size="small" />
+              <NEmpty description="你的私有句库暂无符合条件的句子，可手动添加、AI 生成，或去「公共句库」点「收进我的句库」" size="small" />
             </div>
             <div v-for="l in myLinesState.items" :key="l.id" class="dl-line-card">
               <div class="dl-line-meta">
                 <NSpace :size="6" align="center">
-                  <NTag size="small" type="primary" :bordered="false">我的</NTag>
+                  <span class="dl-cat-inline"><span class="dl-cat-dot" :style="{ backgroundColor: l.categoryColor || '#224D48' }" />{{ l.categoryLabel }}</span>
                   <NTag size="small" :type="ORIGIN_TYPES[l.origin] || 'default'" :bordered="false">{{ ORIGIN_LABELS[l.origin] || l.origin }}</NTag>
                   <NTag size="small" :type="l.verified ? 'success' : 'warning'" :bordered="false">{{ l.verified ? '已核' : '待核' }}</NTag>
-                  <span class="muted-sm">{{ l.categoryLabel }}<template v-if="l.tags"> · {{ l.tags }}</template></span>
+                  <span v-if="l.tags" class="muted-sm">{{ l.tags }}</span>
                 </NSpace>
-                <NSpace :size="4" align="center">
-                  <NTag v-if="l.recommendStatus === 'requested'" size="tiny" type="warning" :bordered="false">已推荐待收编</NTag>
-                  <NTag v-else-if="l.recommendStatus === 'adopted'" size="tiny" type="success" :bordered="false">已收编进公共库</NTag>
+                <NSpace :size="6" align="center" :wrap="true">
+                  <NTag v-if="l.recommendStatus === 'requested'" size="tiny" type="warning" :bordered="false">已投稿待收编</NTag>
+                  <NTag v-else-if="l.recommendStatus === 'adopted'" size="tiny" type="success" :bordered="false">已入公共库 / 收编</NTag>
                   <NButton v-if="canAi" size="tiny" text type="info" :loading="checkingLineId === l.id" @click="checkOne(l)">{{ l.verified ? '复核' : 'AI 核对' }}</NButton>
                   <NButton v-if="!l.verified" size="tiny" text type="success" @click="markVerified(l, true)">标为已核</NButton>
                   <NButton v-else size="tiny" text @click="markVerified(l, false)">标待核</NButton>
+                  <NButton v-if="canWrite" size="tiny" text type="success" @click="openPublishModal(l, true)">直接入公共库</NButton>
                   <NButton v-if="l.recommendStatus !== 'adopted'" size="tiny" text type="primary" @click="recommendLine(l)">
                     {{ l.recommendStatus === 'requested' ? '撤回推荐' : '推荐到公共库' }}
                   </NButton>
@@ -553,9 +769,7 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
                 </NSpace>
               </div>
               <div class="dl-line-text">{{ l.text }}</div>
-              <div class="muted-sm" style="margin-top: 4px">
-                <span v-if="l.characterName || l.source">—— {{ [l.characterName, l.source].filter(Boolean).join(' · ') }}</span>
-              </div>
+              <div v-if="l.characterName || l.source" class="muted-sm" style="margin-top: 4px">—— {{ [l.characterName, l.source].filter(Boolean).join(' · ') }}</div>
               <div v-if="l.originalText" class="muted-sm" style="margin-top: 4px; font-style: italic">原文：{{ l.originalText }}</div>
               <div v-if="l.note" class="muted-sm" style="margin-top: 4px">背景：{{ l.note }}</div>
               <div v-if="!l.verified && l.checkNote" style="margin-top: 4px; font-size: 12px; color: var(--st-part-text)">疑点：{{ l.checkNote }}</div>
@@ -568,7 +782,7 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
           </div>
         </NTabPane>
 
-        <!-- 2. AI 生成与导入（有 ai:use 即可用，目标默认我的私有库） -->
+        <!-- 2. AI 生成与导入 -->
         <NTabPane v-if="canAi" name="studio" tab="AI 生成与导入">
           <NCard size="small" :bordered="false" style="background: var(--paper-bg-soft); margin-bottom: 14px">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap">
@@ -579,7 +793,7 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
                   <NRadioButton v-if="canWrite" value="public">全站公共句库</NRadioButton>
                 </NRadioGroup>
               </NSpace>
-              <span class="muted-sm">{{ genTargetScope === 'mine' ? '产物只进你的私有句库（AI 句默认待核，可自行 AI 核对）；觉得好再点「推荐到公共库」投稿，管理员收编。' : '无需先放个人句库：预览勾选后直接写入公共库，可先 AI 核对转「已核」再供全站抽取。' }}</span>
+              <span class="muted-sm">{{ genTargetScope === 'mine' ? '产物只进你的私有句库（AI 句默认待核，可用上方一键核对批量核对）；觉得好可再推荐或入公共库。' : '管理员专属：预览勾选后直接写入公共库，可立即 AI 核对转「已核」供全站抽取。' }}</span>
             </div>
           </NCard>
 
@@ -587,20 +801,20 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
             <NGridItem>
               <NCard size="small" title="AI 生成候选（先预览，采纳才入库）">
                 <NForm label-placement="top" size="small">
-                  <NFormItem label="目标分类（仅限开启「允许 AI 补句」）">
-                    <NSelect v-model:value="genForm.categoryId" :options="genCatOptions" placeholder="选择目标分类" />
+                  <NFormItem label="目标分类（从我的分类中选「允许 AI 补句」的分类）">
+                    <NSelect v-model:value="genForm.categoryCode" :options="genCatOptions" placeholder="选择目标分类（没有可先在「我的分类」新建并开启 AI 补句）" />
                   </NFormItem>
                   <NFormItem label="本次生成条数（1–3，与提示词约定一致）">
                     <NInputNumber v-model:value="genForm.count" :min="1" :max="3" style="width: 100%" />
                   </NFormItem>
                   <NFormItem label="我的主题与偏好要求（可选，原样作为「本次补充要求」传给模型）">
-                    <NInput v-model:value="genForm.theme" placeholder="例如：想要考研坚持/自律主题的句子；或指定喜欢的人物、游戏角色风格" />
+                    <NInput v-model:value="genForm.theme" placeholder="例如：考研坚持自律 / 喜欢的人物角色 / 励志英文台词" />
                   </NFormItem>
                 </NForm>
-                <NButton type="primary" block :loading="genLoading" :disabled="genLoading" @click="runGenPreview">生成候选预览（不落库）</NButton>
+                <NButton type="primary" block :loading="genLoading" :disabled="genLoading || !genCatOptions.length" @click="runGenPreview">生成候选预览（不落库）</NButton>
                 <div v-if="genTargetScope === 'public' && canAi" style="margin-top:10px; display:flex; align-items:center; gap:8px">
                   <NSwitch v-model:value="genAutoCheck" size="small" />
-                  <span class="muted-sm">采纳进公共库后立即 AI 核对，通过者自动转为「已核」（存疑者留待核区并附疑点）</span>
+                  <span class="muted-sm">采纳进公共库后立即 AI 核对，通过者自动转为「已核」</span>
                 </div>
 
                 <div v-if="genCandidates.length" style="margin-top: 14px">
@@ -619,7 +833,7 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
                     <NInput v-model:value="c.text" type="textarea" size="small" :autosize="{ minRows: 2, maxRows: 4 }" style="margin-top: 6px" :disabled="c.adopted" />
                     <NSpace style="margin-top: 6px" :size="6">
                       <NInput v-model:value="c.characterName" size="tiny" placeholder="角色/作者" style="width: 110px" :disabled="c.adopted" />
-                      <NInput v-model:value="c.source" size="tiny" placeholder="作品/语音出处" style="width: 200px" :disabled="c.adopted" />
+                      <NInput v-model:value="c.source" size="tiny" placeholder="作品/出处" style="width: 200px" :disabled="c.adopted" />
                     </NSpace>
                     <NInput v-model:value="c.note" size="tiny" placeholder="背景（可空）" style="margin-top: 6px" :disabled="c.adopted" />
                   </div>
@@ -630,11 +844,11 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
             <NGridItem>
               <NCard size="small" title="原文拆条导入（可导入你喜欢的语录或台词）">
                 <NForm label-placement="top" size="small">
-                  <NFormItem label="归入分类">
-                    <NSelect v-model:value="parseCatId" :options="allCatOptions" placeholder="选择分类" />
+                  <NFormItem label="归入我的分类">
+                    <NSelect v-model:value="parseCatCode" :options="myCatOptions" placeholder="选择我的分类" />
                   </NFormItem>
                   <NFormItem label="原文文本（AI 提示词从提示词治理 daily_parse 读取）">
-                    <NInput v-model:value="parseText" type="textarea" :autosize="{ minRows: 6, maxRows: 10 }" placeholder="粘贴书籍段落、台词清单或摘抄；AI 失败会直接报错，不再静默按标点乱拆" />
+                    <NInput v-model:value="parseText" type="textarea" :autosize="{ minRows: 6, maxRows: 10 }" placeholder="粘贴书籍段落、台词清单或摘抄；AI 失败会直接报错，不静默按标点乱拆" />
                   </NFormItem>
                 </NForm>
                 <div style="display:flex; align-items:center; justify-content:space-between; gap:10px">
@@ -645,9 +859,7 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
                 <div v-if="parseCandidates.length" style="margin-top: 14px">
                   <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px">
                     <span class="muted-sm">已选 {{ parseSelectedCount }} 条</span>
-                    <NButton size="small" type="success" :disabled="!parseSelectedCount" :loading="adoptingParse" @click="adoptParse">
-                      采纳到{{ genTargetScope === 'mine' ? '我的句库' : '公共库' }}
-                    </NButton>
+                    <NButton size="small" type="success" :disabled="!parseSelectedCount" :loading="adoptingParse" @click="adoptParse">采纳到{{ genTargetScope === 'mine' ? '我的句库' : '公共库' }}</NButton>
                   </div>
                   <div v-for="(c, i) in parseCandidates" :key="i" class="dl-cand-card" :class="{ 'dl-cand-done': c.adopted || c.exists }">
                     <NCheckbox v-model:checked="c.checked" :disabled="c.exists || c.adopted">
@@ -665,70 +877,38 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
           </NGrid>
         </NTabPane>
 
-        <!-- 3. 公共句库（分类个人勾选 + 公共库浏览/管理员维护） -->
+        <!-- 3. 公共句库 -->
         <NTabPane name="library" tab="公共句库">
+          <NCard size="small" :bordered="false" style="background: var(--paper-bg-soft); margin-bottom: 12px">
+            <div class="dl-section-head" style="margin-bottom: 8px">
+              <div>
+                <strong>公共分类与我的分类同步</strong>
+                <span class="muted-sm" style="margin-left: 8px">同步只按分类代码/名称把公共分类映射到你的个人字典（同名复用、缺则新建），不写入别人的分类 ID</span>
+              </div>
+              <NButton size="small" type="primary" secondary :loading="syncingCats" @click="syncPublicCatsToMine">一键同步公共分类</NButton>
+            </div>
+            <NSpace :size="8" style="flex-wrap: wrap">
+              <NTag v-for="t in publicCatTags" :key="t.code" size="small" :type="t.inMyCats ? 'success' : 'default'" :bordered="false" style="cursor: pointer" @click="filterCat = t.localCode || t.code">
+                {{ t.label || t.code }} · {{ t.lineCount }} 句{{ t.inMyCats ? '' : '（未同步）' }}
+              </NTag>
+              <span v-if="!publicCatTags.length" class="muted-sm">公共句库暂无分类标签统计</span>
+            </NSpace>
+          </NCard>
+
           <div class="dl-section-head">
             <div>
-              <span style="font-weight: 600">分类与我的抽句勾选</span>
-              <span class="muted-sm" style="margin-left: 8px">「我抽这一类」只影响你自己的换一句范围；「全站启用 / AI 补句」为全站配置{{ canWrite ? '' : '（仅管理员可改）' }}</span>
-            </div>
-            <NButton v-if="canWrite" size="small" type="primary" secondary :loading="loadingCats" @click="openCatModal()">新建公共分类</NButton>
-          </div>
-
-          <div class="dl-cat-list">
-            <div v-for="c in categories" :key="c.id" class="dl-cat-card">
-              <div class="dl-cat-top">
-                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap">
-                  <strong>{{ c.label }}</strong>
-                  <NTag v-if="!c.enabled" size="small" type="default" :bordered="false">全站已停用</NTag>
-                  <span class="muted-sm">公共 {{ c.lineCount }} 句 · 我的私有 {{ c.myCount }} 句</span>
-                </div>
-                <NSpace :size="12" align="center">
-                  <NTooltip placement="top">
-                    <template #trigger>
-                      <span class="muted-sm" style="color: var(--brand); font-weight: 600">我抽这一类 <NSwitch size="small" :value="personalCatChecked(c.id)" :disabled="!c.enabled || togglingPersonalCat" @update:value="(v: boolean) => togglePersonalCat(c, v)" /></span>
-                    </template>
-                    只影响你自己的抽取范围，不影响其他用户
-                  </NTooltip>
-                  <template v-if="canWrite">
-                    <span class="muted-sm">全站启用 <NSwitch size="small" :value="c.enabled" @update:value="(v: boolean) => quickToggleCat(c, 'enabled', v)" /></span>
-                    <NTooltip :disabled="c.code !== 'real'" placement="top">
-                      <template #trigger>
-                        <span class="muted-sm">允许 AI 补句 <NSwitch size="small" :value="c.allowGen" :disabled="c.code === 'real'" @update:value="(v: boolean) => quickToggleCat(c, 'allowGen', v)" /></span>
-                      </template>
-                      内置保护：真实语录不参与 AI 生成
-                    </NTooltip>
-                  </template>
-                </NSpace>
-              </div>
-              <div v-if="c.descr" class="muted-sm" style="margin-top: 6px">{{ c.descr }}</div>
-              <div class="dl-cat-bottom">
-                <div class="muted-sm">
-                  <template v-if="canWrite">{{ c.canDelete ? '当前为全空分类（无公共句及任何用户私有句），可删除并可撤回' : c.deleteReason }}</template>
-                  <template v-else>个人抽句勾选按你的账号保存，点右上角开关即可</template>
-                </div>
-                <NSpace v-if="canWrite" :size="6">
-                  <NButton size="tiny" secondary @click="openCatModal(c)">编辑</NButton>
-                  <NButton size="tiny" type="error" quaternary :disabled="!c.canDelete" @click="removeCategory(c)">删除</NButton>
-                </NSpace>
-              </div>
-            </div>
-          </div>
-
-          <div class="dl-section-head" style="margin-top: 18px">
-            <div>
               <span style="font-weight: 600">全站公共句库句子</span>
-              <span class="muted-sm" style="margin-left: 8px">大家共享的句库，抽句优先抽取「已核」句；所有人都能参与核对提交意见，写入与已核裁决由内容管理员负责</span>
+              <span class="muted-sm" style="margin-left: 8px">所有人都能「收进我的句库」与提交核对反馈；写入公共库与已核裁决由内容管理员负责</span>
             </div>
             <NSpace v-if="canWrite" :size="6">
-              <NButton v-if="canAi" size="small" secondary :loading="batchChecking" @click="checkBatch">批量 AI 核对公共库</NButton>
+              <NButton v-if="canAi" size="small" secondary :loading="batchChecking" @click="checkBatchPublic">批量 AI 核对公共库</NButton>
               <NButton size="small" type="primary" @click="openLineModal(undefined, 'public')">新建公共句</NButton>
             </NSpace>
           </div>
 
           <NCard size="small" :bordered="false" style="background: var(--paper-bg-soft); margin-top: 8px">
             <div class="dl-filter-bar">
-              <NSelect v-model:value="filterCat" clearable placeholder="全部分类" :options="categories.map(c => ({ label: c.label, value: c.id }))" style="width: 160px" size="small" />
+              <NSelect v-model:value="filterCat" clearable placeholder="全部公共分类" :options="pubFilterCatOptions" style="width: 200px" size="small" />
               <NSelect v-model:value="filterStatus" size="small" style="width: 118px" :options="[{ label: '全部状态', value: 'all' }, { label: '已核', value: 'verified' }, { label: '待核', value: 'pending' }]" />
               <NSelect v-model:value="filterOrigin" size="small" style="width: 132px" :options="[{ label: '全部来源', value: 'all' }, ...Object.entries(ORIGIN_LABELS).map(([value, label]) => ({ label, value }))]" />
               <NInput v-model:value="keyword" size="small" clearable placeholder="搜索句子/角色/出处/标签" style="width: 210px" @keyup.enter="searchLines" @clear="searchLines" />
@@ -741,28 +921,26 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
             <div v-for="l in linesState.items" :key="l.id" class="dl-line-card">
               <div class="dl-line-meta">
                 <NSpace :size="6" align="center">
+                  <span class="dl-cat-inline"><span class="dl-cat-dot" :style="{ backgroundColor: l.categoryColor || '#224D48' }" />{{ l.categoryLabel }}</span>
                   <NTag size="small" :type="ORIGIN_TYPES[l.origin] || 'default'" :bordered="false">{{ ORIGIN_LABELS[l.origin] || l.origin }}</NTag>
                   <NTag size="small" :type="l.verified ? 'success' : 'warning'" :bordered="false">{{ l.verified ? '已核' : '待核' }}</NTag>
-                  <span class="muted-sm">{{ l.categoryLabel }}<template v-if="l.tags"> · {{ l.tags }}</template></span>
                   <NTag v-if="l.feedbackOk" size="tiny" type="success" :bordered="false">{{ l.feedbackOk }} 人确认无误</NTag>
                   <NTag v-if="l.feedbackSuspect" size="tiny" type="warning" :bordered="false">{{ l.feedbackSuspect }} 人反馈疑点</NTag>
                 </NSpace>
-                <NSpace v-if="canWrite" :size="4">
-                  <NButton v-if="canAi" size="tiny" text type="info" :loading="checkingLineId === l.id" @click="checkOne(l)">{{ l.verified ? '复核' : 'AI 核对' }}</NButton>
-                  <NButton v-if="!l.verified" size="tiny" text type="success" @click="markVerified(l, true)">标为已核</NButton>
-                  <NButton v-else size="tiny" text @click="markVerified(l, false)">标待核</NButton>
-                  <NButton size="tiny" secondary @click="openLineModal(l)">编辑</NButton>
-                  <NButton size="tiny" type="error" quaternary @click="removeLine(l)">删除</NButton>
-                  <NButton v-if="l.feedbackOk || l.feedbackSuspect" size="tiny" text type="primary" @click="openPublicFeedback(l)">看反馈</NButton>
-                </NSpace>
-                <NSpace v-else :size="6">
-                  <NButton size="tiny" secondary @click="openPublicFeedback(l)">{{ l.myFeedbackVerdict ? '我的核对意见' : '核对 / 反馈' }}</NButton>
+                <NSpace :size="6" align="center" :wrap="true">
+                  <NButton size="tiny" secondary type="primary" :loading="forkingIds.includes(l.id)" @click="forkToMine(l)">收进我的句库</NButton>
+                  <template v-if="canWrite">
+                    <NButton v-if="canAi" size="tiny" text type="info" :loading="checkingLineId === l.id" @click="checkOne(l)">{{ l.verified ? '复核' : 'AI 核对' }}</NButton>
+                    <NButton v-if="!l.verified" size="tiny" text type="success" @click="markVerified(l, true)">标为已核</NButton>
+                    <NButton v-else size="tiny" text @click="markVerified(l, false)">标待核</NButton>
+                    <NButton size="tiny" secondary @click="openLineModal(l)">编辑</NButton>
+                    <NButton size="tiny" type="error" quaternary @click="removeLine(l)">删除</NButton>
+                  </template>
+                  <NButton size="tiny" text type="primary" @click="openPublicFeedback(l)">{{ l.myFeedbackVerdict ? '我的核对意见' : (canWrite && (l.feedbackOk || l.feedbackSuspect) ? '看反馈' : '核对 / 反馈') }}</NButton>
                 </NSpace>
               </div>
               <div class="dl-line-text">{{ l.text }}</div>
-              <div class="muted-sm" style="margin-top: 4px">
-                <span v-if="l.characterName || l.source">—— {{ [l.characterName, l.source].filter(Boolean).join(' · ') }}</span>
-              </div>
+              <div v-if="l.characterName || l.source" class="muted-sm" style="margin-top: 4px">—— {{ [l.characterName, l.source].filter(Boolean).join(' · ') }}</div>
               <div v-if="l.originalText" class="muted-sm" style="margin-top: 4px; font-style: italic">原文：{{ l.originalText }}</div>
               <div v-if="l.note" class="muted-sm" style="margin-top: 4px">背景：{{ l.note }}</div>
               <div v-if="!l.verified && l.checkNote" style="margin-top: 4px; font-size: 12px; color: var(--st-part-text)">疑点：{{ l.checkNote }}</div>
@@ -778,15 +956,13 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
         <!-- 4. 投稿收编（仅 content:write） -->
         <NTabPane v-if="canWrite" name="inbox" tab="投稿收编">
           <NAlert type="info" :bordered="false" style="margin-bottom: 12px">
-            这里只显示用户主动「推荐到公共库」的私有句，其他未公开的个人私有句对管理员也不可见。收编会复制为一条独立的公共「待核」句（不改动对方私有原句），经 AI 核对或人工核对转为已核后优先被全站抽取。
+            这里只显示用户主动「推荐到公共库」的私有句。收编时选择公共分类（默认自动同步作者原分类名到公共库）并可立即 AI 核对，复制为独立公共句，不改动对方私有原句。
           </NAlert>
           <NSpace v-if="canAi && inboxState.items.length" style="margin-bottom: 12px">
             <NButton size="small" secondary :loading="batchChecking" @click="checkInboxBatch">AI 核对投稿（每批最多 5 条待核）</NButton>
           </NSpace>
           <div :class="{ 'dl-loading-dim': loadingInbox }">
-            <div v-if="!inboxState.items.length && !loadingInbox">
-              <NEmpty description="暂时没有待收编的用户投稿" size="small" />
-            </div>
+            <div v-if="!inboxState.items.length && !loadingInbox"><NEmpty description="暂时没有待收编的用户投稿" size="small" /></div>
             <div v-for="l in inboxState.items" :key="l.id" class="dl-line-card">
               <div class="dl-line-meta">
                 <NSpace :size="6" align="center">
@@ -795,12 +971,10 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
                   <NTag size="small" :type="l.verified ? 'success' : 'warning'" :bordered="false">{{ l.verified ? '已核' : '待核' }}</NTag>
                   <span class="muted-sm">{{ l.categoryLabel }} · 推荐于 {{ l.recommendedAt }}</span>
                 </NSpace>
-                <NButton size="tiny" type="primary" @click="adoptInbox(l)">收编进公共句库</NButton>
+                <NButton size="tiny" type="primary" @click="openPublishModal(l, true)">收编进公共句库</NButton>
               </div>
               <div class="dl-line-text">{{ l.text }}</div>
-              <div class="muted-sm" style="margin-top: 4px">
-                <span v-if="l.characterName || l.source">—— {{ [l.characterName, l.source].filter(Boolean).join(' · ') }}</span>
-              </div>
+              <div v-if="l.characterName || l.source" class="muted-sm" style="margin-top: 4px">—— {{ [l.characterName, l.source].filter(Boolean).join(' · ') }}</div>
               <div v-if="l.note" class="muted-sm" style="margin-top: 4px">背景：{{ l.note }}</div>
             </div>
           </div>
@@ -821,15 +995,15 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
                   <NRadioButton value="public">只抽公共句库</NRadioButton>
                 </NRadioGroup>
               </NFormItem>
-              <NFormItem label="个人想抽取的分类（只影响你自己的抽句范围，不影响全站启用状态）">
-                <NCheckboxGroup v-model:value="prefsForm.enabledCatIds" class="dl-cat-checks">
-                  <NCheckbox v-for="c in categories.filter(x => x.enabled)" :key="c.id" :value="c.id">{{ c.label }}</NCheckbox>
+              <NFormItem label="个人想抽取的「我的分类」（只影响你自己的抽句范围）">
+                <NCheckboxGroup v-model:value="prefsCatIds" class="dl-cat-checks">
+                  <NCheckbox v-for="c in categories" :key="c.id" :value="c.id">{{ c.label }}</NCheckbox>
                 </NCheckboxGroup>
               </NFormItem>
               <NFormItem label="换一句每 N 次触发一次 AI 现写并写入「我的私有句库」（0 = 关闭自动 AI 出句）">
                 <NInputNumber v-model:value="prefsForm.genEvery" :min="0" :max="20" style="width: 200px" />
               </NFormItem>
-              <div class="muted-sm" style="margin: -8px 0 14px">所有拥有 AI 使用权限（ai:use）的账号都可开启；自动写句只进你的私有句库并标待核，不会污染公共句库。</div>
+              <div class="muted-sm" style="margin: -8px 0 14px">自动写句从「我的分类」中开启 AI 补句且勾选抽取的分类里轮换挑选，只进你的私有句库并标待核。</div>
               <NFormItem label="每次出句生成 AI 短评（取提示词 daily_comment，结果缓存当次记录）">
                 <NSwitch v-model:value="prefsForm.commentEnabled" />
               </NFormItem>
@@ -865,22 +1039,29 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
               <div class="muted-sm" style="margin: 8px 0 4px">我的个人偏好追加</div>
               <pre class="dl-prompt-pre">{{ p.extraInstruction }}</pre>
             </template>
-            <div v-if="p.protocolFragmentTitle" class="muted-sm" style="margin-top: 8px">协议保护：运行时自动附带「{{ p.protocolFragmentTitle }}」，个人风格设置不会破坏判分/解析格式。</div>
+            <div v-if="p.protocolFragmentTitle" class="muted-sm" style="margin-top: 8px">协议保护：运行时自动附带「{{ p.protocolFragmentTitle }}」，个人风格设置不会破坏解析格式。</div>
             <div class="muted-sm" style="margin-top: 8px"><b>拼装说明：</b>{{ p.assemblyDesc || '按模板变量渲染' }}<template v-if="p.userSpec">；{{ p.userSpec }}</template></div>
           </NCard>
         </NTabPane>
       </NTabs>
 
-      <!-- 分类编辑弹窗 -->
-      <NModal v-model:show="catModalShow" preset="card" :title="catForm.id ? '编辑分类' : '新建分类'" style="width: min(520px, 94vw)">
+      <!-- 我的分类编辑弹窗 -->
+      <NModal v-model:show="catModalShow" preset="card" :title="catForm.id ? '编辑我的分类' : '新建我的分类'" style="width: min(520px, 94vw)">
         <NForm label-placement="top">
-          <NFormItem label="分类名称"><NInput v-model:value="catForm.label" placeholder="例如：英雄联盟 / 鲁迅杂文" /></NFormItem>
-          <NFormItem label="分类说明（作为 user 消息「分类说明」传给生成模型）"><NInput v-model:value="catForm.descr" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" /></NFormItem>
+          <NFormItem label="分类名称（你的个人字典内唯一；共享同步时也按名称识别同名分类）">
+            <NInput v-model:value="catForm.label" placeholder="例如：考研励志 / 英雄联盟 / 我的摘抄" maxlength="80" />
+          </NFormItem>
+          <NFormItem label="分类颜色（同类同色，随分类同步展示；可自选任意颜色）">
+            <NColorPicker v-model:value="catForm.color" :show-alpha="false" :modes="['hex']" style="width: 200px" />
+          </NFormItem>
+          <NFormItem label="分类说明（作为「分类说明」传给生成模型）">
+            <NInput v-model:value="catForm.descr" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" placeholder="描述这类句子的风格与主题，AI 生成时参考" />
+          </NFormItem>
           <NSpace size="large" style="margin-bottom: 12px">
-            <span>全站启用 <NSwitch v-model:value="catForm.enabled" /></span>
+            <span>我抽这一类 <NSwitch v-model:value="catForm.enabled" /></span>
             <span>允许 AI 补句 <NSwitch v-model:value="catForm.allowGen" :disabled="catForm.code === 'real'" /></span>
           </NSpace>
-          <div v-if="catForm.code === 'real'" class="muted-sm" style="margin-bottom: 8px">内置「真实语录」分类已锁定不允许 AI 补句，以保证原句真实性；AI 生成的新分类请保持「允许 AI 补句」开启。</div>
+          <div v-if="catForm.code === 'real'" class="muted-sm" style="margin-bottom: 8px">「真实语录」保护原句真实性，锁定不允许 AI 补句；自建分类默认可开启。</div>
           <NFormItem label="排序号（小在前）"><NInputNumber v-model:value="catForm.sortOrder" :min="1" style="width: 160px" /></NFormItem>
         </NForm>
         <template #footer>
@@ -891,13 +1072,47 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
         </template>
       </NModal>
 
+      <!-- 直接入公共库 / 收编投稿弹窗 -->
+      <NModal v-model:show="publishModalShow" preset="card" :title="publishingLine?.recommendStatus === 'requested' ? '收编投稿进全站公共句库' : '把私有句直接入公共句库'" style="width: min(560px, 94vw)">
+        <template v-if="publishingLine">
+          <blockquote style="margin: 0 0 6px; font-size: 15px; line-height: 1.7">{{ publishingLine.text }}</blockquote>
+          <div class="muted-sm" style="margin-bottom: 12px">
+            <template v-if="publishingLine.ownerName">作者：{{ publishingLine.ownerName }} · </template>原分类：{{ publishingLine.categoryLabel }}<template v-if="publishingLine.source"> · {{ publishingLine.source }}</template>
+          </div>
+          <NAlert type="info" :bordered="false" size="small" style="margin-bottom: 12px">
+            将在全站公共句库新建一条独立公共句（与已有公共句按正文哈希自动去重），原私有句保持不变并标记「已入公共库 / 收编」。分类不会写入对方的分类行 ID。
+          </NAlert>
+          <NForm label-placement="top" size="small">
+            <NFormItem label="公共句归属分类代码（从你自己的分类字典选，公共库抽取与筛选按该代码关联）">
+              <NSelect
+                v-model:value="publishForm.categoryCode" clearable
+                placeholder="留空：自动把原分类按代码/名称同步到我的分类字典"
+                :options="myCatOptions"
+              />
+            </NFormItem>
+            <div v-if="!publishForm.categoryCode" class="muted-sm" style="margin: -10px 0 12px">
+              当前将自动处理原分类「{{ publishingLine.categoryLabel }}」：你的分类里已有同代码/同名的直接复用；没有则在你的分类字典中自动新建同名分类。
+            </div>
+            <NFormItem v-if="canAi" label="入公共库后立即 AI 核对（通过则直接标为全站可优先抽取的「已核」）">
+              <NSwitch v-model:value="publishForm.autoCheck" />
+            </NFormItem>
+          </NForm>
+        </template>
+        <template #footer>
+          <div style="display:flex; justify-content:flex-end; gap:8px">
+            <NButton @click="publishModalShow = false">取消</NButton>
+            <NButton type="primary" :loading="publishing" :disabled="publishing" @click="submitPublish">确认入公共库</NButton>
+          </div>
+        </template>
+      </NModal>
+
       <!-- 句子编辑弹窗 -->
       <NModal v-model:show="lineModalShow" preset="card" :title="lineModalTitle" style="width: min(620px, 95vw)">
         <NAlert v-if="lineScope === 'mine'" type="success" :bordered="false" size="small" style="margin-bottom: 12px">
           这句属于「我的私有句库」，只有你自己能看到和抽取。
         </NAlert>
         <NForm label-placement="top" size="small">
-          <NFormItem label="所属分类"><NSelect v-model:value="lineForm.categoryId" :options="allCatOptions" /></NFormItem>
+          <NFormItem label="所属分类（从你的分类字典选择）"><NSelect v-model:value="lineForm.categoryCode" :options="lineCatOptions" /></NFormItem>
           <NFormItem label="句子正文"><NInput v-model:value="lineForm.text" type="textarea" :autosize="{ minRows: 3, maxRows: 6 }" /></NFormItem>
           <NGrid cols="2" x-gap="12">
             <NGridItem><NFormItem label="角色 / 作者"><NInput v-model:value="lineForm.characterName" /></NFormItem></NGridItem>
@@ -916,51 +1131,55 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
         </template>
       </NModal>
     </NDrawerContent>
-  
-  <NModal v-model:show="fbModalShow" preset="card" title="公共句核对与意见反馈" style="width: min(520px, 94vw)" :bordered="false">
-    <template v-if="fbTarget">
-      <blockquote style="margin:0 0 6px; font-size:15px; line-height:1.7">{{ fbTarget.text }}</blockquote>
-      <div class="muted-sm" style="margin-bottom:10px">{{ [fbTarget.characterName, fbTarget.source].filter(Boolean).join(' · ') || '未注明角色/出处' }}</div>
-      <NAlert type="info" :bordered="false" size="small" style="margin-bottom:12px">
-        你提交的是核对意见（同一账号对同一句只保留最新一条），不会直接改动公共「已核」状态；管理员会根据大家反馈与 AI 核对结果统一处理。
-      </NAlert>
-      <div v-if="canAi" style="margin-bottom:12px">
-        <NButton size="small" secondary :loading="fbAdviceLoading" @click="runPanelAdvice">AI 帮我核对（参考结论自动填入）</NButton>
-      </div>
-      <NRadioGroup v-model:value="fbForm.verdict" size="small" style="margin-bottom:10px">
-        <NRadioButton value="ok">确认无误</NRadioButton>
-        <NRadioButton value="suspect">存疑 / 有误</NRadioButton>
-      </NRadioGroup>
-      <NInput
-        v-model:value="fbForm.note" type="textarea" :autosize="{ minRows: 3, maxRows: 5 }"
-        :placeholder="fbForm.verdict === 'suspect' ? '请写明疑点或正确出处（必填）' : '核对依据（可选）'"
-      />
-      <div v-if="fbTarget.feedbacks?.length" style="margin-top:12px; border-top:1px solid var(--border-soft); padding-top:8px; max-height:200px; overflow:auto">
-        <div class="muted-sm" style="margin-bottom:6px">最近的公开核对意见</div>
-        <div v-for="(fb, idx) in fbTarget.feedbacks" :key="idx" style="font-size:12px; margin-bottom:6px; line-height:1.5">
-          <NTag size="tiny" :type="fb.verdict === 'ok' ? 'success' : 'warning'" :bordered="false">{{ fb.verdict === 'ok' ? '无误' : '存疑' }}</NTag>
-          <span style="margin: 0 6px">{{ fb.userName }}</span>
-          <span>{{ fb.note || '（未附说明）' }}</span>
-          <span class="muted-sm" style="margin-left:6px">{{ fb.time }}</span>
+
+    <NModal v-model:show="fbModalShow" preset="card" title="公共句核对与意见反馈" style="width: min(520px, 94vw)" :bordered="false">
+      <template v-if="fbTarget">
+        <blockquote style="margin:0 0 6px; font-size:15px; line-height:1.7">{{ fbTarget.text }}</blockquote>
+        <div class="muted-sm" style="margin-bottom:10px">{{ [fbTarget.characterName, fbTarget.source].filter(Boolean).join(' · ') || '未注明角色/出处' }}</div>
+        <NAlert type="info" :bordered="false" size="small" style="margin-bottom:12px">
+          你提交的是核对意见（同一账号对同一句只保留最新一条），不会直接改动公共「已核」状态；管理员会根据大家反馈与 AI 核对结果统一处理。
+        </NAlert>
+        <div v-if="canAi" style="margin-bottom:12px">
+          <NButton size="small" secondary :loading="fbAdviceLoading" @click="runPanelAdvice">AI 帮我核对（参考结论自动填入）</NButton>
         </div>
-      </div>
-    </template>
-    <template #footer>
-      <div style="display:flex; justify-content:flex-end; gap:8px">
-        <NButton size="small" @click="fbModalShow = false">关闭</NButton>
-        <NButton size="small" type="primary" :loading="fbSubmitting" @click="submitPanelFeedback">提交核对意见</NButton>
-      </div>
-    </template>
-  </NModal>
-</NDrawer>
+        <NRadioGroup v-model:value="fbForm.verdict" size="small" style="margin-bottom:10px">
+          <NRadioButton value="ok">确认无误</NRadioButton>
+          <NRadioButton value="suspect">存疑 / 有误</NRadioButton>
+        </NRadioGroup>
+        <NInput
+          v-model:value="fbForm.note" type="textarea" :autosize="{ minRows: 3, maxRows: 5 }"
+          :placeholder="fbForm.verdict === 'suspect' ? '请写明疑点或正确出处（必填）' : '核对依据（可选）'"
+        />
+        <div v-if="fbTarget.feedbacks?.length" style="margin-top:12px; border-top:1px solid var(--border-soft); padding-top:8px; max-height:200px; overflow:auto">
+          <div class="muted-sm" style="margin-bottom:6px">最近的公开核对意见</div>
+          <div v-for="(fb, idx) in fbTarget.feedbacks" :key="idx" style="font-size:12px; margin-bottom:6px; line-height:1.5">
+            <NTag size="tiny" :type="fb.verdict === 'ok' ? 'success' : 'warning'" :bordered="false">{{ fb.verdict === 'ok' ? '无误' : '存疑' }}</NTag>
+            <span style="margin: 0 6px">{{ fb.userName }}</span>
+            <span>{{ fb.note || '（未附说明）' }}</span>
+            <span class="muted-sm" style="margin-left:6px">{{ fb.time }}</span>
+          </div>
+        </div>
+      </template>
+      <template #footer>
+        <div style="display:flex; justify-content:flex-end; gap:8px">
+          <NButton size="small" @click="fbModalShow = false">关闭</NButton>
+          <NButton size="small" type="primary" :loading="fbSubmitting" @click="submitPanelFeedback">提交核对意见</NButton>
+        </div>
+      </template>
+    </NModal>
+  </NDrawer>
 </template>
 
 <style scoped>
 .dl-section-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
-.dl-cat-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(410px, 1fr)); gap: 10px; }
-.dl-cat-card { padding: 12px 14px; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--paper-card); }
-.dl-cat-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-.dl-cat-bottom { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.dl-mycat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 8px; }
+.dl-mycat-card { padding: 10px 12px; border: 1px solid var(--border-soft); border-radius: 9px; background: var(--paper-card); cursor: pointer; transition: border-color .15s; }
+.dl-mycat-card:hover { border-color: var(--brand); }
+.dl-mycat-active { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); }
+.dl-mycat-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
+.dl-mycat-bottom { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.dl-cat-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; border: 1px solid rgba(127, 127, 127, .25); }
+.dl-cat-inline { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--ink-secondary); }
 .dl-filter-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .dl-cat-checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px 12px; }
 .dl-line-card { padding: 12px 14px; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--paper-card); margin-bottom: 8px; }

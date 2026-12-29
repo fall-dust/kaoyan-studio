@@ -12,7 +12,7 @@ import java.util.Map;
 
 /**
  * 每日一句 REST 接口（唯一权威入口）。
- * 权限分层：公共句库与公共分类维护限 content:write；个人私有句库与个人偏好仅需 study:self（AI 调用另需 ai:use）。
+ * 权限分层：公共句写入、直接改公共已核状态、直发公共库限 content:write；个人私有句库、个人分类、推荐投稿与公共核对反馈均需 study:self（AI 调用另需 ai:use）。
  */
 @RestController
 @RequestMapping("/api/daily")
@@ -62,28 +62,46 @@ public class DailyController {
     }
 
     @PostMapping("/categories")
-    @PreAuthorize("hasAuthority('content:write')")
+    @PreAuthorize("hasAuthority('study:self')")
     public ApiResult<Map<String, Object>> saveCategory(@RequestBody Map<String, Object> body) {
         return ApiResult.ok(dailyService.saveCategory(body));
     }
 
+    @PostMapping("/categories/batch-enabled")
+    @PreAuthorize("hasAuthority('study:self')")
+    public ApiResult<List<Map<String, Object>>> batchCategoryEnabled(@RequestBody Map<String, Object> body) {
+        return ApiResult.ok(dailyService.batchSetCategoryEnabled(body));
+    }
+
+    @PostMapping("/categories/sync-public")
+    @PreAuthorize("hasAuthority('study:self')")
+    public ApiResult<Map<String, Object>> syncPublicCategories() {
+        return ApiResult.ok(dailyService.syncPublicCategories(CurrentUser.uid()));
+    }
+
+    @GetMapping("/public-cat-tags")
+    @PreAuthorize("hasAuthority('study:self')")
+    public ApiResult<List<Map<String, Object>>> publicCategoryTags() {
+        return ApiResult.ok(dailyService.publicCategoryTags(CurrentUser.uid()));
+    }
+
     @DeleteMapping("/categories/{id}")
-    @PreAuthorize("hasAuthority('content:write')")
+    @PreAuthorize("hasAuthority('study:self')")
     public ApiResult<Map<String, Object>> deleteCategory(@PathVariable Long id) {
-        // 非空分类（含仍有他人私有句的分类）不可删除的具体理由由 UndoService 预览直接返回；仅空分类可删且可撤回
         return ApiResult.ok(undoService.executeDirect("OPS_DELETE", Map.of("kind", "daily-category", "id", id)));
     }
 
     @GetMapping("/lines")
     @PreAuthorize("hasAuthority('study:self')")
     public ApiResult<Map<String, Object>> lines(@RequestParam(required = false) Long categoryId,
+                                               @RequestParam(required = false) String categoryCode,
                                                @RequestParam(required = false) String status,
                                                @RequestParam(required = false) String origin,
                                                @RequestParam(required = false) String keyword,
                                                @RequestParam(required = false, defaultValue = "public") String scope,
                                                @RequestParam(defaultValue = "1") int page,
                                                @RequestParam(defaultValue = "20") int size) {
-        return ApiResult.ok(dailyService.listLines(categoryId, status, origin, keyword, scope, page, size));
+        return ApiResult.ok(dailyService.listLines(categoryId, categoryCode, status, origin, keyword, scope, page, size));
     }
 
     @PostMapping("/lines")
@@ -101,7 +119,6 @@ public class DailyController {
     @DeleteMapping("/lines/{id}")
     @PreAuthorize("hasAuthority('study:self')")
     public ApiResult<Map<String, Object>> deleteLine(@PathVariable Long id) {
-        // 具体归属校验在 UndoService 权限与执行双层强制：公共行需 content:write，私有行须本人
         return ApiResult.ok(undoService.executeDirect("OPS_DELETE", Map.of("kind", "daily-line", "id", id)));
     }
 
@@ -114,8 +131,25 @@ public class DailyController {
 
     @PostMapping("/lines/{id}/adopt")
     @PreAuthorize("hasAuthority('content:write')")
-    public ApiResult<Map<String, Object>> adoptLine(@PathVariable Long id) {
-        return ApiResult.ok(dailyService.adoptLine(id));
+    public ApiResult<Map<String, Object>> adoptLine(@PathVariable Long id, @RequestBody(required = false) Map<String, Object> body) {
+        String catCode = body != null && body.get("categoryCode") != null ? String.valueOf(body.get("categoryCode")) : null;
+        return ApiResult.ok(dailyService.adoptLine(id, catCode));
+    }
+
+    /** 内容管理员将私有句直接发布进全站公共句库（不必先投稿再收编），自动同步分类并可选入公共库后立即 AI 核对。 */
+    @PostMapping("/lines/{id}/publish")
+    @PreAuthorize("hasAuthority('content:write')")
+    public ApiResult<Map<String, Object>> publishLine(@PathVariable Long id, @RequestBody(required = false) Map<String, Object> body) {
+        String catCode = body != null && body.get("categoryCode") != null ? String.valueOf(body.get("categoryCode")) : null;
+        boolean autoCheck = body == null || body.get("autoCheck") == null || !"false".equals(String.valueOf(body.get("autoCheck")));
+        return ApiResult.ok(dailyService.publishToPublic(id, catCode, autoCheck));
+    }
+
+    /** 普通用户把公共句收进自己的专属句库：复制私有副本并把源分类同步进本人分类字典（不带原分类行 id）。 */
+    @PostMapping("/lines/{id}/fork")
+    @PreAuthorize("hasAuthority('study:self')")
+    public ApiResult<Map<String, Object>> forkLine(@PathVariable Long id) {
+        return ApiResult.ok(dailyService.forkToMine(id));
     }
 
     @PostMapping("/gen/preview")
@@ -140,14 +174,12 @@ public class DailyController {
         return ApiResult.ok(r);
     }
 
-    /** 普通用户可对公共句提交核对意见（确认无误 / 存疑有误 + 依据），不直接改写公共已核状态。 */
     @PostMapping("/lines/{id}/feedback")
     @PreAuthorize("hasAuthority('study:self')")
     public ApiResult<Map<String, Object>> submitFeedback(@PathVariable Long id, @RequestBody Map<String, Object> body) {
         return ApiResult.ok(dailyService.submitPublicFeedback(id, body));
     }
 
-    /** 普通用户请求 AI 参考核对公共句（只返回建议结论与依据，不改公共句已核状态）。 */
     @PostMapping("/lines/{id}/check-advice")
     @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
     public ApiResult<Map<String, Object>> checkAdvice(@PathVariable Long id) {

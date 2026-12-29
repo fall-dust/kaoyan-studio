@@ -822,6 +822,12 @@ public class UndoService {
             }
             return;
         }
+        if ("OPS_DELETE".equals(actionType) && "daily-category".equals(String.valueOf(payload.get("kind")))) {
+            // 句子分类为「我的分类」个人命名空间：仅本人可删自己的分类（含 uid='' 系统模板行与他人行一律禁止）
+            if (!hasAuth("study:self")) throw new BizException(403, "当前账号缺少学习权限（study:self）");
+            assertOwnUidRow("studio_daily_category", requiredLong(payload, "id"), CurrentUser.uidOrNull(), "个人分类");
+            return;
+        }
         String curUid = CurrentUser.uidOrNull();
         if ("FAV_UNSTAR".equals(actionType)) {
             if (!hasAuth("study:self") && !hasAuth("content:read") && !hasAuth("content:write")) {
@@ -965,12 +971,15 @@ public class UndoService {
             }
             case "daily-category" -> {
                 Map<String, Object> r = mustRow("studio_daily_category", id);
-                Integer lineCnt = jdbc.queryForObject("SELECT COUNT(*) FROM studio_daily_line WHERE category_id=?", Integer.class, id);
+                assertOwnUidRow("studio_daily_category", id, CurrentUser.uidOrNull(), "个人分类");
+                Integer lineCnt = jdbc.queryForObject("SELECT COUNT(*) FROM studio_daily_line WHERE uid=? AND category_code=?",
+                        Integer.class, String.valueOf(r.get("uid")), String.valueOf(r.get("code")));
                 int cnt = lineCnt == null ? 0 : lineCnt;
                 if (cnt > 0) {
-                    throw new BizException("分类「" + r.get("label") + "」下还有 " + cnt + " 句，不能直接删除；可改为停用该分类，或先移出/清空其中句子。");
+                    throw new BizException("分类「" + r.get("label") + "」下还有你的 " + cnt + " 句私有句，不能直接删除；请先移出/清空其中句子，或仅关闭「我抽这一类」。");
                 }
-                return new String[]{"删除空分类「" + r.get("label") + "」", "该分类当前 0 句，删除后可在 30 分钟内通过右上角撤回完整恢复。"};
+                return new String[]{"删除我的分类「" + r.get("label") + "」",
+                        "只删除你自己的这个空分类，公共句和其他人的句子不受影响；删除后可在 30 分钟内通过右上角「撤回」完整恢复。"};
             }
             case "tag" -> {
                 Map<String, Object> r = mustRow("studio_tag", id);
@@ -1011,8 +1020,10 @@ public class UndoService {
             }
             case "daily-category" -> {
                 Map<String, Object> r = mustRow("studio_daily_category", id);
-                Integer cnt = jdbc.queryForObject("SELECT COUNT(*) FROM studio_daily_line WHERE category_id=?", Integer.class, id);
-                if (cnt != null && cnt > 0) throw new BizException("分类下仍有 " + cnt + " 句，不能删除非空分类");
+                assertOwnUidRow("studio_daily_category", id, CurrentUser.uid(), "个人分类");
+                Integer cnt = jdbc.queryForObject("SELECT COUNT(*) FROM studio_daily_line WHERE uid=? AND category_code=?",
+                        Integer.class, String.valueOf(r.get("uid")), String.valueOf(r.get("code")));
+                if (cnt != null && cnt > 0) throw new BizException("分类下仍有 " + cnt + " 句你的私有句，不能删除非空分类");
                 snapshots.merge(deleted, List.of(r), "studio_daily_category");
                 jdbc.update("DELETE FROM studio_daily_category WHERE id=?", id);
             }

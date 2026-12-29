@@ -41,11 +41,9 @@ public class DailyLibrarySeeder implements ApplicationRunner {
         JsonNode quotes = root.path("quotes");
         if (!quotes.isArray() || quotes.isEmpty()) return;
 
-        Long realCatId = categoryIdByCode("real");
-        if (realCatId == null) {
-            jdbc.update("INSERT INTO studio_daily_category(code, label, enabled, allow_gen, sort_order, descr) VALUES('real','真实语录',1,0,1,?)",
+        if (categoryTemplateId("real") == null) {
+            jdbc.update("INSERT INTO studio_daily_category(uid, code, label, enabled, allow_gen, sort_order, descr) VALUES('', 'real', '真实语录', 1, 0, 1, ?)",
                     "有作者、作品与年代可核对的真实语句（AI 不生成）");
-            realCatId = categoryIdByCode("real");
         }
 
         // 兜底回填所有 text_hash 为空的存量行
@@ -86,9 +84,9 @@ public class DailyLibrarySeeder implements ApplicationRunner {
             String source = !work.isEmpty() && !era.isEmpty() ? era + " · " + work : (work.isEmpty() ? era : work);
             String note = q.path("note").asText("");
             String orig = q.path("orig").asText("");
-            jdbc.update("INSERT INTO studio_daily_line(category_id, text, character_name, source, note, original_text, tags, origin, verified, check_note, text_hash) " +
-                            "VALUES(?,?,?,?,?,?,?,'seed',1,'',?)",
-                    realCatId, text, author, source, note, orig, joinTags(q.path("tags")), hash);
+            jdbc.update("INSERT INTO studio_daily_line(uid, category_code, category_label, text, character_name, source, note, original_text, tags, origin, verified, check_note, text_hash) " +
+                            "VALUES('', 'real', '真实语录', ?, ?, ?, ?, ?, ?, 'seed', 1, '', ?)",
+                    text, author, source, note, orig, joinTags(q.path("tags")), hash);
             inserted++;
         }
         if (inserted > 0 || enriched > 0) {
@@ -97,17 +95,22 @@ public class DailyLibrarySeeder implements ApplicationRunner {
     }
 
     private void seedCategoriesIfNeeded() {
-        if (jdbc.queryForObject("SELECT COUNT(*) FROM studio_daily_category", Integer.class) > 0) return;
-        jdbc.update("INSERT INTO studio_daily_category(code, label, enabled, allow_gen, sort_order, descr) VALUES(?,?,?,?,?,?)",
-                "real", "真实语录", 1, 0, 1, "有作者、作品与年代可核对的真实语句（AI 不生成）");
-        jdbc.update("INSERT INTO studio_daily_category(code, label, enabled, allow_gen, sort_order, descr) VALUES(?,?,?,?,?,?)",
-                "wangzhe", "王者荣耀", 1, 1, 2, "英雄原台词，标角色与皮肤/语音出处");
-        jdbc.update("INSERT INTO studio_daily_category(code, label, enabled, allow_gen, sort_order, descr) VALUES(?,?,?,?,?,?)",
-                "yuanshen", "原神", 1, 1, 3, "角色原台词，标角色与语音出处");
+        if (categoryTemplateId("real") == null) {
+            jdbc.update("INSERT INTO studio_daily_category(uid, code, label, enabled, allow_gen, sort_order, descr) VALUES('', 'real', '真实语录', 1, 0, 1, ?)",
+                    "有作者、作品与年代可核对的真实语句（AI 不生成）");
+        }
+        if (categoryTemplateId("wangzhe") == null) {
+            jdbc.update("INSERT INTO studio_daily_category(uid, code, label, enabled, allow_gen, sort_order, descr) VALUES('', 'wangzhe', '王者荣耀', 1, 1, 2, ?)",
+                    "英雄原台词，标角色与皮肤/语音出处");
+        }
+        if (categoryTemplateId("yuanshen") == null) {
+            jdbc.update("INSERT INTO studio_daily_category(uid, code, label, enabled, allow_gen, sort_order, descr) VALUES('', 'yuanshen', '原神', 1, 1, 3, ?)",
+                    "角色原台词，标角色与语音出处");
+        }
     }
 
-    private Long categoryIdByCode(String code) {
-        List<Long> ids = jdbc.queryForList("SELECT id FROM studio_daily_category WHERE code=? LIMIT 1", Long.class, code);
+    private Long categoryTemplateId(String code) {
+        List<Long> ids = jdbc.queryForList("SELECT id FROM studio_daily_category WHERE uid='' AND code=? LIMIT 1", Long.class, code);
         return ids.isEmpty() ? null : ids.get(0);
     }
 
