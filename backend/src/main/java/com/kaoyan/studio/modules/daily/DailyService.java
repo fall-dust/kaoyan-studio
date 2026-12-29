@@ -139,8 +139,12 @@ public class DailyService {
             List<Map<String, Object>> rows = jdbc.queryForList("SELECT text, character_name, source FROM studio_daily_line WHERE id=?", lineId);
             if (rows.isEmpty()) return;
             Map<String, Object> r = rows.get(0);
-            String user = "台词原文：" + str(r.get("text")) + "\n角色/作者：" + str(r.get("character_name")) + "\n出处：" + str(r.get("source"));
-            String content = aiEngine.callRich(cfg, promptService.getActiveContent("daily_comment"), user, List.of(), false).content();
+            Map<String, Object> vars = new LinkedHashMap<>();
+            vars.put("text", str(r.get("text")));
+            vars.put("characterName", str(r.get("character_name")));
+            vars.put("source", str(r.get("source")));
+            PromptService.RenderedPrompt rp = promptService.render("daily_comment", vars);
+            String content = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false).content();
             String clean = content == null ? "" : content.trim();
             if (clean.startsWith("「") && clean.endsWith("」") && clean.length() > 2) clean = clean.substring(1, clean.length() - 1).trim();
             if (clean.startsWith("\"") && clean.endsWith("\"") && clean.length() > 2) clean = clean.substring(1, clean.length() - 1).trim();
@@ -564,16 +568,11 @@ public class DailyService {
         return lineDto(rows.get(0));
     }
 
+    /** 抽屉只读提示词卡：标题、正文、User 模板与拼装说明全部来自提示词治理对象元数据，消除双份维护。 */
     public List<Map<String, Object>> effectivePrompts() {
         List<Map<String, Object>> out = new ArrayList<>();
-        String[] titles = {"每日一句 · 台词生成", "每日一句 · 出处核对", "每日一句 · 短评", "每日一句 · 原文拆条"};
-        String[] keys = PROMPT_SLOTS.toArray(new String[0]);
-        for (int i = 0; i < keys.length; i++) {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("slotKey", keys[i]);
-            m.put("title", titles[i]);
-            m.put("content", promptService.getActiveContent(keys[i]));
-            out.add(m);
+        for (String key : PROMPT_SLOTS) {
+            out.add(promptService.publicPromptCard(key));
         }
         return out;
     }
@@ -623,9 +622,9 @@ public class DailyService {
     }
 
     private List<Map<String, Object>> generateCandidates(long catId, int count, String theme, AiEngine.ProviderConfig cfg, String ownerUid) {
-        String sys = promptService.getActiveContent("daily_generate");
-        String user = buildGenUserPrompt(catId, count, theme, ownerUid);
-        String content = aiEngine.callRich(cfg, sys, user, List.of(), false).content();
+        Map<String, Object> vars = buildGenVariables(catId, count, theme, ownerUid);
+        PromptService.RenderedPrompt rp = promptService.render("daily_generate", vars);
+        String content = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false).content();
         List<Map<String, Object>> raw = extractItems(content);
         List<Map<String, Object>> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
@@ -645,16 +644,10 @@ public class DailyService {
         return out;
     }
 
-    private String buildGenUserPrompt(long catId, int count, String theme, String ownerUid) {
+    private Map<String, Object> buildGenVariables(long catId, int count, String theme, String ownerUid) {
         List<Map<String, Object>> cats = jdbc.queryForList("SELECT label, descr FROM studio_daily_category WHERE id=?", catId);
         String label = cats.isEmpty() ? "" : str(cats.get(0).get("label"));
         String descr = cats.isEmpty() ? "" : str(cats.get(0).get("descr"));
-        StringBuilder sb = new StringBuilder();
-        sb.append("目标分类：").append(label).append("\n");
-        sb.append("分类说明：").append(descr.isEmpty() ? "无" : descr).append("\n");
-        sb.append("本次需要条数：").append(count).append("\n");
-        if (!theme.isBlank()) sb.append("本次补充要求：").append(theme).append("\n");
-
         // 生成参考队列：个人生成参考「公共句库 + 本人私有句」可见池，公共生成只看公共库，避免给他人带入本人私有内容
         boolean priv = ownerUid != null && !ownerUid.isEmpty();
         List<Map<String, Object>> dist = priv
@@ -665,19 +658,24 @@ public class DailyService {
             if (distSb.length() > 0) distSb.append("、");
             distSb.append(d.get("who")).append("(").append(d.get("cnt")).append("条)");
         }
-        sb.append("已有角色与条数：").append(distSb.length() == 0 ? "暂无" : distSb.toString()).append("\n");
-
         List<String> recentChars = priv
                 ? jdbc.queryForList("SELECT character_name FROM studio_daily_line WHERE category_id=? AND (uid='' OR uid=?) AND origin='ai' AND character_name<>'' GROUP BY character_name ORDER BY MAX(id) DESC LIMIT 15", String.class, catId, ownerUid)
                 : jdbc.queryForList("SELECT character_name FROM studio_daily_line WHERE category_id=? AND uid='' AND origin='ai' AND character_name<>'' GROUP BY character_name ORDER BY MAX(id) DESC LIMIT 15", String.class, catId);
-        sb.append("最近刚写过的角色：").append(recentChars.isEmpty() ? "暂无" : String.join("、", recentChars)).append("\n");
-
         List<String> queue = priv
                 ? jdbc.queryForList("SELECT text FROM studio_daily_line WHERE category_id=? AND (uid='' OR uid=?) ORDER BY id DESC LIMIT 500", String.class, catId, ownerUid)
                 : jdbc.queryForList("SELECT text FROM studio_daily_line WHERE category_id=? AND uid='' ORDER BY id DESC LIMIT 500", String.class, catId);
-        sb.append("最近已出队列（最多 500 句，避免重复原文）：\n");
-        for (int i = 0; i < queue.size(); i++) sb.append(i + 1).append(". ").append(queue.get(i)).append("\n");
-        return sb.toString();
+        StringBuilder queueText = new StringBuilder();
+        for (int i = 0; i < queue.size(); i++) queueText.append(i + 1).append(". ").append(queue.get(i)).append("\n");
+
+        Map<String, Object> vars = new LinkedHashMap<>();
+        vars.put("categoryLabel", label);
+        vars.put("categoryDescr", descr.isEmpty() ? "无" : descr);
+        vars.put("count", String.valueOf(count));
+        vars.put("theme", theme.isBlank() ? "无" : theme);
+        vars.put("roleDistribution", distSb.length() == 0 ? "暂无" : distSb.toString());
+        vars.put("recentRoles", recentChars.isEmpty() ? "暂无" : String.join("、", recentChars));
+        vars.put("recentQueue", queueText.toString().trim());
+        return vars;
     }
 
     public Map<String, Object> previewParse(Map<String, Object> body, String targetScope) {
@@ -688,7 +686,8 @@ public class DailyService {
         long catId = body.get("categoryId") != null && lnum(body.get("categoryId")) > 0
                 ? lnum(body.get("categoryId")) : defaultCategoryId();
         AiEngine.ProviderConfig cfg = requireProvider();
-        String out = aiEngine.callRich(cfg, promptService.getActiveContent("daily_parse"), raw, List.of(), false).content();
+        PromptService.RenderedPrompt rp = promptService.render("daily_parse", Map.of("rawText", raw));
+        String out = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false).content();
         List<Map<String, Object>> rawItems = extractItems(out);
         List<Map<String, Object>> items = new ArrayList<>();
         Set<String> seen = new HashSet<>();
@@ -788,11 +787,12 @@ public class DailyService {
                 payload.add(p);
             }
             if (payload.isEmpty()) return checkSummary(0, 0, 0, 0, List.of());
-            String user;
-            try { user = "待核对清单（JSON）：\n" + objectMapper.writeValueAsString(payload); }
+            String itemsJson;
+            try { itemsJson = objectMapper.writeValueAsString(payload); }
             catch (Exception e) { throw new BizException("构造核对请求失败"); }
+            PromptService.RenderedPrompt rp = promptService.render("daily_check", Map.of("itemsJson", itemsJson));
 
-            String out = aiEngine.callRich(cfg, promptService.getActiveContent("daily_check"), user, List.of(), false).content();
+            String out = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false).content();
             List<Map<String, Object>> results = extractItems(out);
             Map<Long, Map<String, Object>> byId = new HashMap<>();
             for (Map<String, Object> r : results) {

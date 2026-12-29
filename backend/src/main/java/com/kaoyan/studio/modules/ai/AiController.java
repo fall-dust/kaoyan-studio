@@ -12,11 +12,8 @@ import java.util.Map;
 @RequestMapping("/api/ai")
 public class AiController {
     private final AiService aiService;
-    private final PromptService promptService;
-
-    public AiController(AiService aiService, PromptService promptService) {
+    public AiController(AiService aiService) {
         this.aiService = aiService;
-        this.promptService = promptService;
     }
 
     // ---------------- 我的模型提供商（严格按用户私有，不提供公共密钥） ----------------
@@ -80,32 +77,5 @@ public class AiController {
     @PostMapping("/providers/test")
     public ApiResult<Map<String, Object>> testProvider(@RequestBody(required = false) Map<String, Object> body) {
         return ApiResult.ok(aiService.testProvider(body == null ? Map.of() : body));
-    }
-
-    // ---------------- 提示词版本（判卷与 AI 聊天槽位） ----------------
-
-    @PreAuthorize("hasAuthority('system:admin')")
-    @GetMapping("/prompts")
-    public ApiResult<List<Map<String, Object>>> prompts() {
-        return ApiResult.ok(promptService.listPrompts());
-    }
-
-    @PreAuthorize("hasAuthority('system:admin')")
-    @PostMapping("/prompts")
-    public ApiResult<Map<String, Object>> savePrompt(@RequestBody Map<String, Object> body) {
-        boolean activate = body.get("activate") == null || Boolean.parseBoolean(String.valueOf(body.get("activate")));
-        return ApiResult.ok(promptService.savePromptVersion(
-                body.get("slotKey") == null ? "" : String.valueOf(body.get("slotKey")),
-                body.get("title") == null ? null : String.valueOf(body.get("title")),
-                body.get("content") == null ? null : String.valueOf(body.get("content")),
-                body.get("note") == null ? null : String.valueOf(body.get("note")),
-                activate));
-    }
-
-    @PreAuthorize("hasAuthority('system:admin')")
-    @PostMapping("/prompts/version/{id}/activate")
-    public ApiResult<Void> activatePromptVersion(@PathVariable Long id) {
-        promptService.activateVersion(id);
-        return ApiResult.ok();
     }
 }

@@ -384,13 +384,6 @@ const prefsForm = reactive({ genEvery: 4, commentEnabled: true, autoCheckDaily: 
 const savingPrefs = ref(false)
 const prompts = ref<any[]>([])
 
-const PROMPT_INPUT_NOTES: Record<string, string> = {
-  daily_generate: '用户消息（user）传入：目标分类、分类说明、本次需要条数（1–3）、本次补充要求（仅填写时）、已有角色与条数（按条数升序）、最近刚写过的角色、可见句库最近 500 句队列。上方 system 原文原样调用，不在代码中拼接额外规则。',
-  daily_check: '用户消息（user）传入：待核对清单 JSON（含 id、text、character、source）。返回 id 匹配的条目才更新核验状态，未返回结论的条目不误标。',
-  daily_comment: '用户消息（user）传入：台词原文、角色/作者、出处。结果缓存到当次出句记录，刷新页面不重复调用模型。',
-  daily_parse: '用户消息（user）传入：你粘贴的原文全文（单次上限 12000 字）。只预览不落库，采纳时才批量入库。',
-}
-
 async function loadPrefsAndPrompts() {
   try {
     const p: any = await dailyApi.prefs()
@@ -777,7 +770,7 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
           <div style="display:flex; justify-content:space-between; align-items:center; margin: 18px 0 10px">
             <div>
               <strong>本功能生效中的 AI 提示词（只读）</strong>
-              <div class="muted-sm">以下 4 个槽位均来自「提示词治理」当前生效版本，系统提示词原样传给模型，不做隐藏拼接</div>
+              <div class="muted-sm">以下 4 个对象均来自「提示词治理」当前生效版本，System 正文、User 模板与变量拼装规范统一由后端元数据实时供给</div>
             </div>
             <NButton v-if="(auth.user?.permissions || []).includes('system:admin')" size="small" type="primary" quaternary @click="visible = false; router.push({ path: '/ai/prompts', query: { slot: prompts[0]?.slotKey || 'daily_generate' } })">去提示词治理 →</NButton>
           </div>
@@ -785,8 +778,13 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
             <template v-if="(auth.user?.permissions || []).includes('system:admin')" #header-extra>
               <NButton size="tiny" text type="primary" @click="visible = false; router.push({ path: '/ai/prompts', query: { slot: p.slotKey } })">编辑此提示词 →</NButton>
             </template>
+            <div class="muted-sm" style="margin-bottom: 4px">System 提示词（当前生效正文）</div>
             <pre class="dl-prompt-pre">{{ p.content }}</pre>
-            <div class="muted-sm" style="margin-top: 8px">{{ PROMPT_INPUT_NOTES[p.slotKey] }}</div>
+            <template v-if="p.userTemplate">
+              <div class="muted-sm" style="margin: 8px 0 4px">User 消息模板</div>
+              <pre class="dl-prompt-pre">{{ p.userTemplate }}</pre>
+            </template>
+            <div class="muted-sm" style="margin-top: 8px"><b>拼装说明：</b>{{ p.assemblyDesc || '按模板变量渲染' }}<template v-if="p.userSpec">；{{ p.userSpec }}</template></div>
           </NCard>
         </NTabPane>
       </NTabs>

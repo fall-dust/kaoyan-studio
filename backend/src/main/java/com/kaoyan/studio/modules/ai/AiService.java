@@ -151,7 +151,8 @@ public class AiService {
                 throw new BizException("测试参数不完整：需要 baseUrl、model 以及可用的 API Key");
             }
             AiEngine.ProviderConfig cfg = new AiEngine.ProviderConfig(pid, saved != null ? saved.getName() : "draft", baseUrl, apiKey.trim(), model.trim());
-            String reply = engine.callTextWithConfig(cfg, promptService.getActiveContent("provider_ping"), "请只回复：连接正常", 32);
+            PromptService.RenderedPrompt pingPrompt = promptService.render("provider_ping", Map.of());
+            String reply = engine.callTextWithConfig(cfg, pingPrompt.system(), pingPrompt.user(), 32);
             res.put("ok", true);
             res.put("reply", reply != null ? reply.trim() : "");
         } catch (Exception e) {
@@ -315,13 +316,21 @@ public class AiService {
     @SuppressWarnings("unchecked")
     public Map<String, Object> gradeSubjective(Question q, String userAnswer, boolean english, List<String> images) {
         String slot = english ? "grade_english" : "grade_subjective";
-        String sys = promptService.getActiveContent(slot);
-        StringBuilder prompt = new StringBuilder("题目满分：" + q.getMaxScore() + "\n题干：\n" + q.getStemMd() + "\n\n参考答案：\n" + q.getAnswerMd() + "\n\n原解析：\n" + q.getAnalysisMd() + "\n\n考生作答：\n" + (userAnswer == null || userAnswer.isBlank() ? "（见考生上传的作答图片）" : userAnswer));
         boolean hasImg = images != null && !images.isEmpty();
-        if (hasImg) {
-            prompt.append("\n\n【图像作答】考生另上传了 ").append(images.size()).append(" 张作答图片。请逐张仔细识别图片中的文字、公式、推导步骤与作图，与文本作答合并为一份完整作答来判分；不得忽略图片中写出的得分点，若某张图片内容模糊无法辨认须在 comment 中明确说明。");
-        }
-        String out = hasImg ? engine.callVision(sys, prompt.toString(), images, 8192) : engine.callText(sys, prompt.toString(), 8192);
+        String imageNote = hasImg
+                ? "\n\n【图像作答】考生另上传了 " + images.size() + " 张作答图片。请逐张仔细识别图片中的文字、公式、推导步骤与作图，与文本作答合并为一份完整作答来判分；不得忽略图片中写出的得分点，若某张图片内容模糊无法辨认须在 comment 中明确说明。"
+                : "";
+        Map<String, Object> vars = new LinkedHashMap<>();
+        vars.put("maxScore", q.getMaxScore());
+        vars.put("stem", q.getStemMd());
+        vars.put("answer", q.getAnswerMd());
+        vars.put("analysis", q.getAnalysisMd() == null ? "" : q.getAnalysisMd());
+        vars.put("answerText", userAnswer == null || userAnswer.isBlank() ? "（见考生上传的作答图片）" : userAnswer);
+        vars.put("imageNote", imageNote);
+        PromptService.RenderedPrompt rp = promptService.render(slot, vars);
+        String sys = rp.system();
+        String prompt = rp.user();
+        String out = hasImg ? engine.callVision(sys, prompt, images, 8192) : engine.callText(sys, prompt, 8192);
         try {
             int s = out.indexOf('{');
             int e = out.lastIndexOf('}');
@@ -342,10 +351,14 @@ public class AiService {
 
     @SuppressWarnings("unchecked")
     public Map<String, Object> gradeDrillImages(Question q, List<String> images, String textAnswer) {
-        String sys = promptService.getActiveContent("drill_vision");
-        String prompt = "题目满分：" + q.getMaxScore() + "，题型：" + q.getQType() + "\n题干：\n" + q.getStemMd()
-                + "\n\n参考答案：\n" + q.getAnswerMd() + "\n\n考生文本补充作答：\n" + (textAnswer == null ? "" : textAnswer);
-        String out = engine.callVision(sys, prompt, images, 8192);
+        Map<String, Object> vars = new LinkedHashMap<>();
+        vars.put("maxScore", q.getMaxScore());
+        vars.put("qType", q.getQType() == null ? "" : q.getQType());
+        vars.put("stem", q.getStemMd());
+        vars.put("answer", q.getAnswerMd());
+        vars.put("answerText", textAnswer == null ? "" : textAnswer);
+        PromptService.RenderedPrompt rp = promptService.render("drill_vision", vars);
+        String out = engine.callVision(rp.system(), rp.user(), images, 8192);
         try {
             int s = out.indexOf('{');
             int e = out.lastIndexOf('}');

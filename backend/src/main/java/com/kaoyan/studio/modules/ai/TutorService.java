@@ -827,13 +827,12 @@ public class TutorService {
 
         switch (stepKey) {
             case "facts" -> {
-                String sys = promptService.getActiveContent("tutor_facts");
-                String p = stemContext + "\n\n请只根据题干与题图（此时不提供官方答案，禁止猜测答案）输出 JSON（不要输出 markdown 代码围栏）：\n" +
-                        "{\"facts\":[\"条件1：精确写出已知数值、符号、区间、单位或题干限定（逐条列出）\"], " +
-                        "\"figureFacts\":[\"题图观察：写出图上能看清的坐标刻度、标注数字、区域面积数字、曲线走向与交点位置；若未附清晰图或某项看不清必须明确写未辨认清楚\"], " +
-                        "\"asked\":\"本题要求解的目标量\", \"answerFormat\":\"最终答案应写成什么形式（如选择题选项字母 / 填空题带单位与精度 / 解答题结论形式）\", " +
-                        "\"traps\":[\"本题题干中最容易误读的一处细节\"], \"figureClear\":true或false, \"conflicts\":[\"题干条件、题图读数之间有矛盾时逐条写出；没有就给空数组\"]}\n" +
-                        "铁律：若附带了题图，图中数值只能写你真正从图上读到的；看不清宁可写“未辨认清楚”，严禁猜测编造数字。";
+                Map<String, Object> vars = new LinkedHashMap<>();
+                vars.put("questionContext", stemContext);
+                vars.put("stem", nvl(q.getStemMd()));
+                PromptService.RenderedPrompt rp = promptService.render("tutor_facts", vars);
+                String sys = rp.system();
+                String p = rp.user();
                 saveInputPrompt(runId, stepKey, sys, p);
                 AiEngine.RichChatResult res = callRichLive(runId, stepKey, cfg, sys, p, imageUrls, true);
                 String clean = extractJsonObject(res.content());
@@ -850,20 +849,17 @@ public class TutorService {
                 String personalCtx = "SYSTEM".equals(String.valueOf(run.get("scope")))
                         ? "（全站公共精讲：面向全体考生做通用讲解，不引用任何个人首刷得分、作答或私人评语）"
                         : personalAnswerContext(q.getId(), String.valueOf(run.get("uid")));
-                String sys = promptService.getActiveContent("tutor_plan");
-                String p = contextHead + "\n\n【审题事实锚点（最高优先级，禁止违背）】\n" + factsJson +
-                        "\n\n" + TUTOR_FACT_PRIORITY + "\n" +
-                        "\n【该学习者本题首刷档案（用于针对性指出个人错因）】\n" + personalCtx +
-                        (feedback.isBlank() ? "" : "\n【用户本次重编特别要求】\n" + feedback) +
-                        "\n\n本题允许引用的原图 URL 列表（写作正文中如需对照原图只能用这里的 URL，严禁编造其它图片链接）：\n" + writeJson(imageUrls) + "\n" +
-                        "\n请先独立推导并与官方答案核对，再为本题量身定制 3~5 个精讲块（body 讲义将按此顺序连续编排成一篇讲义）。\n" +
-                        "输出 JSON（不要代码围栏）：{\"derivedAnswer\":\"你推导出的最终答案（简洁）\", \"officialMatch\":true或false, \"verifyNote\":\"与官方答案核对说明（如不一致必须写清原因，以数学推导与事实锚点为准）\", \"blocks\":[{\"title\":\"精炼贴题的中文小标题（6~14字，体现本题具体内容，不要泛泛叫模块一/举一反三）\", \"goal\":\"本块具体讲透什么（一句话概括：面向首刷卡壳的考生，用大白话点出要讲清的具体卡点）\", \"needsDiagram\":true或false, \"diagramReason\":\"一句话说明本块为何必须配图或为何不需要配图\", \"diagramSpec\":\"仅当 needsDiagram=true 时必填：图上必须画出哪些对象、区域、刻度、正负号、关键标注（数值只能取自事实锚点）；false 时填空字符串\"}]}\n" +
-                        "块序列设计原则：覆盖审题突破口/核心推导主线（最详尽）/关键原理或图像关系说明（如需要）/逐项排除或易错边界（选择题或易混题）/本题独有的方法提炼。3~5 块之间内容不重叠，合并讲清同一知识链；块序按「先建立直觉 → 再展开推导 → 再对照易错/选项」由浅入深排列；原卷解析可参考但不能照抄堆砌，要用更通俗的话重新组织。\n" +
-                        "【配图决策核心原则：图片不是必需品，但必要时必须有，且要灵活】\n" +
-                        "1. 不设配图数量配额，整篇讲义允许 0 张原理图：纯靠公式、分步推导或 Markdown 对比表格就能讲清楚的，不要为好看硬配图。\n" +
-                        "2. 满足以下「必要场景」的块必须标 needsDiagram=true：几何区域/阴影面积/正负面积累积（如速度时间图面积差、位移差）、旋转体体积与截面位置、曲线交点或临界参数下形态突变、需要辅助线/角度/法向才能看懂的几何关系；408 中链表指针重接拓扑、树旋转与堆调整前后形态、复杂图遍历/最短路径结构、非平凡进程状态迁移、分页/分段地址映射等纯文字极易脑补出错的结构。即使原题已有清晰题图，若需要额外标注面积正负、辅助线或局部原理拆解，也应标 true 画「标注辅助原理图」。\n" +
-                        "3. 满足以下「非必要场景」通常标 needsDiagram=false：纯代数恒等变形、求导积分、Taylor 展开、行列式与矩阵初等变换、极限计算、简单概率公式代入、概念与优缺点辨析（优先 Markdown 表格）、指令执行或变量跟踪（优先步骤表格）、一句话能讲清的定义。\n" +
-                        "4. 判断依据是「这张图能否显著降低理解或算错难度」，而不是图越多越好或越少越好。若本块属于分步骤执行的算法过程（如指针逐行重连、树旋转阶段、排序趟次、矩阵初等变换、几何分步构造）且配图确有必要，可在 diagramSpec 中注明『宜做分步演示图』并简述分为哪 3~6 步、每步重点展示什么；不是分步图需求就不要硬拆。";
+                Map<String, Object> vars = new LinkedHashMap<>();
+                vars.put("questionContext", contextHead);
+                vars.put("stem", nvl(q.getStemMd()));
+                vars.put("officialAnswer", nvl(q.getAnswerMd()));
+                vars.put("factsJson", factsJson);
+                vars.put("personalCtx", personalCtx);
+                vars.put("feedback", feedback.isBlank() ? "无" : feedback);
+                vars.put("imageUrlsJson", writeJson(imageUrls));
+                PromptService.RenderedPrompt rp = promptService.render("tutor_plan", vars);
+                String sys = rp.system();
+                String p = rp.user();
                 saveInputPrompt(runId, stepKey, sys, p);
                 AiEngine.RichChatResult res = callRichLive(runId, stepKey, cfg, sys, p, imageUrls, true);
                 Map<String, Object> planMap = parseJsonMapSafe(extractJsonObject(res.content()));
@@ -933,19 +929,16 @@ public class TutorService {
                 }
                 String factsJson = run.get("facts_json") != null ? String.valueOf(run.get("facts_json")) : "{}";
                 String derivedJsonStr = writeJson(readRunJsonMap(runId, "derived_json"));
-                String sys = promptService.getActiveContent("tutor_review");
-                String p = "题干：\n" + nvl(q.getStemMd()) + "\n\n官方答案：\n" + nvl(q.getAnswerMd()) +
-                        "\n\n【独立推导结论（与官方答案不一致时以推导和事实锚点为准，不得把正确的推导判成错误）】\n" + derivedJsonStr +
-                        "\n\n事实锚点：\n" + factsJson +
-                        (feedback.isBlank() ? "" : "\n\n【用户本次重编特别要求（审校时不得与它冲突）】\n" + feedback) +
-                        "\n\n" + TUTOR_FACT_PRIORITY +
-                        "\n\n以下是整篇讲义各块正文与原理图上的文字标注，请核对：" +
-                        "1) 数字、符号、答案与事实锚点和独立推导是否一致，各块之间有无前后矛盾；" +
-                        "2) 规划为「必需」配图的块是否缺少原理图；" +
-                        "3) 原理图文字标注里的数值、正负号、坐标是否与题干事实锚点冲突（若图内按步骤分了多层标注，不同步骤出现不同值是正常的，不要把「图上未画某辅助线」或跨步状态变化当硬伤，只报明确画错或缺必需图）；" +
-                        "4) 客观格式错误：$ / $$ 定界符是否配对、$...$ 内侧是否夹了多余空格或跨行导致渲染失败、是否出现任何 # 标题行或最外层 ```markdown 围栏；" +
-                        "5) 若官方答案与独立推导/事实锚点矛盾，禁止要求把正确推导改成错误答案，可在 instruction 中说明该矛盾供编者注记：\n" + brief +
-                        "\n\n输出 JSON（不要代码围栏，最多列 5 个最重要的硬伤，无硬伤返回空数组）：{\"pass\":true, \"issues\":[{\"blockKey\":\"b1\", \"instruction\":\"明确指出哪一处数字/公式/图/格式错了以及应改成的正确内容\"}]}";
+                Map<String, Object> vars = new LinkedHashMap<>();
+                vars.put("stem", nvl(q.getStemMd()));
+                vars.put("officialAnswer", nvl(q.getAnswerMd()));
+                vars.put("derivedJson", derivedJsonStr);
+                vars.put("factsJson", factsJson);
+                vars.put("feedback", feedback.isBlank() ? "无" : feedback);
+                vars.put("blocksBrief", brief.toString());
+                PromptService.RenderedPrompt rp = promptService.render("tutor_review", vars);
+                String sys = rp.system();
+                String p = rp.user();
                 saveInputPrompt(runId, stepKey, sys, p);
                 AiEngine.RichChatResult res = callRichLive(runId, stepKey, cfg, sys, p, imageUrls, true);
                 Map<String, Object> revMap = parseJsonMapSafe(extractJsonObject(res.content()));
@@ -993,27 +986,29 @@ public class TutorService {
 
                     String diagramSpec = spec != null ? String.valueOf(spec.getOrDefault("diagramSpec", "")) : "";
                     String diagramReason = spec != null ? String.valueOf(spec.getOrDefault("diagramReason", "")) : "";
-                    String diaRule = needDia
-                            ? "7. 【本块为必要配图块，必须配图】配图必要性已判定为必需（原因：" + diagramReason + "）。**必须**在正文最需要它的段落之后附至少 1 个 ```svg 代码块，不能只写文字或「见下图」而不给图。\n" +
-                              "   图上必须表达的内容：" + (diagramSpec.isBlank() ? "本块核心几何/结构关系及事实锚点中的关键数值" : diagramSpec) + "\n   " + svgGuideSpec()
-                            : "7. 【本块配图灵活可选，不强制也不硬凑】默认用严密公式、分步推导或 Markdown 对比表格讲清即可，**不需要配图时不要输出任何 SVG**。但若你在写作中发现某处结构/几何关系文字确实容易讲岔，允许灵活补 1 张简洁准确的原理示意图，放在对应段落后面；如确需配图，输出 1 个 ```svg 代码块（viewBox 640×320，浅底 #faf8f2 只画一次、主色 #224D48、强调 #B54736、所有文字显式 fill 且 font-size≥13、不重叠不出界，只用内联属性，严禁 <style>/<script>/事件属性，严禁重绘原题图）。";
-                    String sys = promptService.getActiveContent("tutor_write");
-                    String p = contextHead + "\n\n【事实锚点（图上数值、题干条件，必须严格照此使用，禁止臆造数字）】\n" + factsJson +
-                            "\n" + TUTOR_FACT_PRIORITY +
-                            "\n【全篇独立推导结论（与官方答案不一致时以它为准）】\n" + derived +
-                            "\n【本题允许引用的原图 URL（仅下列 URL 可用，严禁编造其他图片地址；如需对照原图可在正文写 ![原题题图](URL)）】\n" + writeJson(imageUrls) +
-                            (prevCtx.length() > 0 ? "\n【前面块已经讲过的内容（只作衔接参考，本块不要重复展开，直接接着往深讲）】\n" + prevCtx : "") +
-                            "\n【学习者首刷错因参考（如与本题相关，可用一句话自然点出该同学的具体失误；没有记录就忽略）】\n" + personalCtx +
-                            (feedback.isBlank() ? "" : "\n【用户特别反馈要求（优先级高于默认风格）】\n" + feedback) +
-                            "\n\n现在请撰写本块正文：标题《" + title + "》，本块目标：" + goal + "\n" +
-                            "写作硬要求：\n" +
-                            "1. 直接写正文内容，第一行不要出现「" + title + "」或任何以 # 开头的标题行；块内也不用 # 标题行分层（改用加粗小句、编号步骤或引用块）；不要使用 ```markdown 最外层围栏；结尾不要写「下一块我们将…」之类元话语。\n" +
-                            tutorStyleRule() +
-                            tutorRigorousRule() +
-                            "4. 只准使用事实锚点与题干里的数字、条件、结论，不得编造锚点之外的数值或新条件；原卷解析仅供理解题意，严禁整段照抄，必须用你自己的话重新讲。\n" +
-                            "5. 数学公式：行内用 $...$（$ 紧贴公式、内侧不留空格、不跨行）；独立公式 $$...$$ 独占段落且前后空行；多行推导可用 aligned 环境；可用列表、加粗、引用块或对比表格突出重点。\n" +
-                            tutorTypeRule(q) +
-                            diaRule;
+                    Map<String, Object> vars = new LinkedHashMap<>();
+                    vars.put("questionContext", contextHead);
+                    vars.put("stem", nvl(q.getStemMd()));
+                    vars.put("officialAnswer", nvl(q.getAnswerMd()));
+                    vars.put("factsJson", factsJson);
+                    vars.put("derivedAnswer", derived);
+                    vars.put("imageUrlsJson", writeJson(imageUrls));
+                    vars.put("prevSummary", prevCtx.length() > 0 ? prevCtx.toString().trim() : "暂无（本块为首个撰写块）");
+                    vars.put("personalCtx", personalCtx);
+                    vars.put("feedback", feedback.isBlank() ? "无" : feedback);
+                    vars.put("title", title);
+                    vars.put("goal", goal);
+                    vars.put("qTypeLabel", switch (q.getQType() == null ? "" : q.getQType()) {
+                        case "choice" -> "选择题";
+                        case "fill" -> "填空题";
+                        default -> "解答题";
+                    });
+                    vars.put("needDiagram", String.valueOf(needDia));
+                    vars.put("diagramReason", diagramReason);
+                    vars.put("diagramSpec", diagramSpec.isBlank() ? "本块核心几何/结构关系及事实锚点中的关键数值" : diagramSpec);
+                    PromptService.RenderedPrompt rp = promptService.render("tutor_write", vars);
+                    String sys = rp.system();
+                    String p = rp.user();
                     saveInputPrompt(runId, stepKey, sys, p);
                     AiEngine.RichChatResult res = callRichLive(runId, stepKey, cfg, sys, p, imageUrls, false);
                     Map<String, Object> cleaned = cleanBlockMarkdown(title, res.content(), imageUrls);
@@ -1037,12 +1032,18 @@ public class TutorService {
                     String reason = spec != null ? String.valueOf(spec.getOrDefault("diagramReason", "")) : "";
                     String body = String.valueOf(target.get("body"));
                     String factsJson = run.get("facts_json") != null ? String.valueOf(run.get("facts_json")) : "{}";
-                    String sys = promptService.getActiveContent("tutor_fixdia");
-                    String p = contextHead + "\n\n【事实锚点（图上数值唯一来源）】\n" + factsJson +
-                            "\n\n本块标题《" + title + "》，本块目标：" + goal + "\n必须配图的原因：" + reason +
-                            "\n图上必须表达的内容：" + (diagramSpec.isBlank() ? "本块核心几何/结构关系及关键标注" : diagramSpec) +
-                            "\n\n本块现有正文（供你理解图应放在哪段之后，正文本身不必重抄）：\n" + body +
-                            "\n\n请只输出一个 ```svg 代码块，数值与刻度严格取自事实锚点（严禁编造）。遵守以下统一绘图规范：\n" + svgGuideSpec();
+                    Map<String, Object> vars = new LinkedHashMap<>();
+                    vars.put("questionContext", contextHead);
+                    vars.put("stem", nvl(q.getStemMd()));
+                    vars.put("factsJson", factsJson);
+                    vars.put("title", title);
+                    vars.put("goal", goal);
+                    vars.put("diagramReason", reason);
+                    vars.put("diagramSpec", diagramSpec.isBlank() ? "本块核心几何/结构关系及关键标注" : diagramSpec);
+                    vars.put("body", body);
+                    PromptService.RenderedPrompt rp = promptService.render("tutor_fixdia", vars);
+                    String sys = rp.system();
+                    String p = rp.user();
                     saveInputPrompt(runId, stepKey, sys, p);
                     AiEngine.RichChatResult res = callRichLive(runId, stepKey, cfg, sys, p, imageUrls, false);
                     Map<String, Object> c = cleanBlockMarkdown(title, res.content(), imageUrls);
@@ -1084,20 +1085,21 @@ public class TutorService {
                     String factsJson = run.get("facts_json") != null ? String.valueOf(run.get("facts_json")) : "{}";
                     String derivedJsonStr = writeJson(readRunJsonMap(runId, "derived_json"));
                     String oldBodyPlain = oldBody.replaceAll("\\[\\[TUTOR_DIAG_\\d+\\]\\]", "").replaceAll("\n{3,}", "\n\n").trim();
-                    String sys = promptService.getActiveContent("tutor_fix");
-                    String p = "题干：\n" + nvl(q.getStemMd()) + "\n官方答案：" + nvl(q.getAnswerMd()) +
-                            "\n\n【独立推导结论（与官方答案不一致时以推导和事实锚点为准）】\n" + derivedJsonStr +
-                            "\n\n事实锚点：" + factsJson +
-                            "\n" + TUTOR_FACT_PRIORITY + "\n" +
-                            (feedback.isBlank() ? "" : "\n【用户之前提出的特别要求（本次修订不得与之冲突）】\n" + feedback + "\n") +
-                            "\n本题允许引用的原图 URL（不得编造其它链接）：\n" + writeJson(imageUrls) +
-                            "\n\n本块标题《" + bTitle + "》，" + (needDia ? "本块为【必要配图块】，修订后必须保留有效原理示意图。\n" : "") +
-                            "审核指出的修改意见：\n" + instruction +
-                            "\n\n修订要求：只做与修改意见直接相关的最小必要改动（建议同步修顺与改动处直接相连的句子），其余段落原样保留；保持原有的通俗讲法与排版；不得借修订新增未指出的内容或删减其他正确内容。\n" +
-                            "\n配图处理规则：本块原先独立保存了 " + oldDiagrams.size() + " 张原理示意图。\n" +
-                            "- 如果本次修改不涉及图、且你不输出任何新的 ```svg 代码块：程序会自动把原有的全部原理图保留下来，你不需要画图。\n" +
-                            "- 如果审核要求重画错图或补图：请在本块正文的合适位置直接输出新的 ```svg 代码块（必须遵守下方的统一 SVG 规范），程序将使用你新画的图。规范：\n" + svgGuideSpec() + "\n" +
-                            "\n\n本块原正文：\n" + oldBodyPlain + "\n\n请输出修订后的完整正文：";
+                    Map<String, Object> vars = new LinkedHashMap<>();
+                    vars.put("stem", nvl(q.getStemMd()));
+                    vars.put("officialAnswer", nvl(q.getAnswerMd()));
+                    vars.put("derivedJson", derivedJsonStr);
+                    vars.put("factsJson", factsJson);
+                    vars.put("feedback", feedback.isBlank() ? "无" : feedback);
+                    vars.put("imageUrlsJson", writeJson(imageUrls));
+                    vars.put("title", bTitle);
+                    vars.put("needDiagram", String.valueOf(needDia));
+                    vars.put("instruction", instruction);
+                    vars.put("oldDiagramCount", String.valueOf(oldDiagrams.size()));
+                    vars.put("oldBody", oldBodyPlain);
+                    PromptService.RenderedPrompt rp = promptService.render("tutor_fix", vars);
+                    String sys = rp.system();
+                    String p = rp.user();
                     saveInputPrompt(runId, stepKey, sys, p);
                     AiEngine.RichChatResult res = callRichLive(runId, stepKey, cfg, sys, p, imageUrls, false);
                     Map<String, Object> cleaned = cleanBlockMarkdown(bTitle, res.content(), imageUrls);
@@ -1347,38 +1349,6 @@ public class TutorService {
         return s;
     }
 
-    /** 全流程统一事实优先级，避免 plan / write / review / fix 各自表述打架 */
-    private static final String TUTOR_FACT_PRIORITY =
-            "【事实优先级（冲突时唯一裁决顺序）】题干原文与题图可辨认事实 ＞ 独立推导结论 ＞ 官方答案 ＞ 原卷解析（仅参考）。若独立推导与官方答案不一致：正文以严格推导与事实锚点为准，并如实说明分歧原因；禁止为迎合官方答案写出错误推导，也禁止篡改或编造官方答案。";
-
-    /** 通俗易懂写作规范（write 步核心要求，所有需要重写正文的步骤保持一致口径） */
-    private String tutorStyleRule() {
-        return "2. 【通俗易懂（本讲义第一优先的表达风格）】读者是刚首刷完、记得基本定义但一做题就卡壳的考研同学，不是零基础科普也不是出题阅卷老师。必须做到：\n" +
-                "   (1) 先人话、后公式：每个关键概念/公式先用一句大白话说清「它是什么、在算什么、为什么需要它」（可用贴切的生活化类比），再给严格定义或推导；类比只帮理解、不能代替定义，讲完立刻回到规范表述。\n" +
-                "   (2) 不跳步：关键代数变形、换元、符号方向、判据条件一步一步写出来；除真正一步代入外，禁止用「显然」「易知」「同理可得」跳过关键步骤。\n" +
-                "   (3) 符号说人话：新符号第一次出现时用中文说明它代表什么量、单位是什么；关键公式后面紧跟一句「翻译」（这个式子说明了什么关系）。\n" +
-                "   (4) 抽象配具体：抽象条件或易混概念，配一个具体小例子/反例（优先用本题事实锚点里的数字）或对比表格，让人一眼看出差别。\n" +
-                "   (5) 排版轻量：一段只说一件事，短段落 + 编号步骤 + 加粗要点 + 必要表格/引用块，拒绝大段文字墙；可用第二人称「你」直接点出错因，像面对面讲题。\n" +
-                "   (6) 不写套话：禁止「综上所述」「由此可见」「不难发现」等八股过渡句，不卖萌不幼稚、不堆砌术语；通俗不等于口语化到失分。\n";
-    }
-
-    /** 严谨与信息密度底线 */
-    private String tutorRigorousRule() {
-        return "3. 【严谨与密度底线】通俗表达不能改变数学/专业含义；最终公式、结论、答案必须用规范术语和符号书写，得分点、边界条件一个不能少；篇幅按需、不设字数上限，但句句要有信息量，不写正确废话。\n";
-    }
-
-    /** 按题型追加差异化的写作硬要求 */
-    private String tutorTypeRule(Question q) {
-        String t = q.getQType() == null ? "" : q.getQType();
-        if ("choice".equals(t)) {
-            return "6. 【选择题专项】必须逐项讲：正确项为什么对、每个错误项具体错在哪（点出干扰手法：漏条件/边界错/概念混淆/公式误用等），不能只解释正确项就完事；最后明确写出正确选项字母。\n";
-        }
-        if ("fill".equals(t)) {
-            return "6. 【填空题专项】必须完整推导到最终结果，写明单位与题干要求的作答格式（小数位、分数或根式等），并在结尾明确标出最终答案；不能只给过程不给结论。\n";
-        }
-        return "6. 【解答题专项】按得分点分步书写：每步先写依据（定理/定义/条件）再写结论，关键判据、边界与单位写全，结尾给出完整结论，方便按步骤给分。\n";
-    }
-
     /** 前序块摘要用的纯文本压缩：剥掉代码块/公式/题图占位符后再截断，避免传出残缺 LaTeX */
     private String plainSummary(String md, int max) {
         if (md == null) return "";
@@ -1389,29 +1359,6 @@ public class TutorService {
                 .replaceAll("<[^>]+>", " ")
                 .replaceAll("\\s+", " ").trim();
         return s.length() > max ? s.substring(0, max) + "…" : s;
-    }
-
-    /** 静态原理图 / 连续微动图 / PPT 式分步演示图三形态统一绘图规范（write、fixdia、fix 共用，确保一致） */
-    private String svgGuideSpec() {
-        return "【统一 SVG 规范：三种形态按需要三选一，不要混用堆砌】\n" +
-                "基础要求（三种形态通用）：输出完整 <svg viewBox=\"0 0 640 320\" xmlns=\"http://www.w3.org/2000/svg\" width=\"640\" height=\"320\">...</svg>；最先画浅底背景矩形 <rect x=\"0\" y=\"0\" width=\"640\" height=\"320\" rx=\"10\" fill=\"#faf8f2\"/>（背景矩形全图只画一次）；主色深青 #224D48、当前变化/强调朱砂 #B54736、已完成/稳定状态青绿 #2e7d32、辅助线暖灰 #8a877e；所有文字显式写 fill（浅底上用 #1f2d3d 或 #224D48，深底色块上才用 #ffffff），font-size>=13，文字标签错开不重叠、不超出画布；只用 SVG 原生内联属性（fill/stroke/opacity/stroke-width/stroke-dasharray 等），严禁 <style>、<script>、<foreignObject>、任何 on 开头事件属性、<set> 标签或对 href 属性的动画。用箭头 marker 或 <polygon> 画箭头时，marker 必须在 <defs> 中定义且 id 唯一。严禁重绘或冒充原题题图！\n" +
-                "形态A【静态原理图】：默认主力。适合一次性展示几何区域、截面或静态结构关系。\n" +
-                "形态B【连续微动图】：仅当「连续变化过程」本身是理解难点时使用（如动点沿曲线移动、割线逼近切线、面积随参数扫掠）。在图形元素内部嵌 <animate> / <animateTransform> / <animateMotion>，只用时间轴 begin=\"0s\" + repeatCount=\"indefinite\" + dur=\"5s\"~\"9s\" 的无限循环（不要用单次 freeze 或点击触发）；被动画元素本身必须写好基础属性作为初始位置；文字标注放在静止图层里，不要跟着运动元素乱跑。连续微动图在一篇讲义里一般 0~1 处点睛即可（最多放在真正含连续运动的主图块），纯代数求导块、结论/易错点清单块不要硬配动图。\n" +
-                "形态C【分步演示图：PPT 式上一步/下一步，算法/指针/代码执行/多步构造过程强烈推荐】：严格按以下分层语法写，程序会自动加步骤切换控制条：\n" +
-                "  1) 整张图只写一个外层 <svg>，固定不变的底图（坐标轴、外框骨架、固定标题、背景 rect）放在不带 data-step 属性的普通 <g> 里（只在背景 rect 画一次，各步骤层里绝不要再画背景 rect 挡住下层！）。\n" +
-                "  2) 第 k 步用户要看到的变化内容包在独立一层 <g data-step=\"k\" data-note=\"本步中文解说（一句话讲清这一步做了什么和为什么，40字以内，内部不要用英文双引号）\"> ... </g> 中，k 从 1 连续递增，共 3~6 步。\n" +
-                "  3) 程序在第 k 步只显示「普通骨架组 + data-step=k 的那一层」，其余 data-step 层都会隐藏！所以每一层 data-step 里必须画全这一步应该看到的当前完整状态与连线（可在 <defs> 定义 <g id=\"nd\">...</g> 结点模板，各层用 <use href=\"#nd\" x=\"...\" y=\"...\"/> 复用，超省空间且位置精准）；不能只画增量导致上一步已经改好的指针或连线消失。\n" +
-                "  4) 本步刚执行的动作/变化的指针箭头/移动后的元素用朱砂 #B54736 粗线或高亮框突出，未变的骨架用 #224D48 细线。\n" +
-                "  5) 分步图若属于规划为「必需配图」的块，输出这一张包含多个 data-step 层的 SVG 即视为满足配图要求（不要再额外套第二张并列大图）。\n" +
-                "形态C 标准骨架参考（照此结构按题替换内容与步数）：\n" +
-                "```svg\n" +
-                "<svg viewBox=\"0 0 640 320\" xmlns=\"http://www.w3.org/2000/svg\" width=\"640\" height=\"320\">\n" +
-                "<rect x=\"0\" y=\"0\" width=\"640\" height=\"320\" rx=\"10\" fill=\"#faf8f2\"/>\n" +
-                "<defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M0,0 L10,5 L0,10 z\" fill=\"#B54736\"/></marker><g id=\"nd\"><rect x=\"-28\" y=\"-20\" width=\"56\" height=\"40\" rx=\"6\" fill=\"#ffffff\" stroke=\"#224D48\" stroke-width=\"2\"/></g></defs>\n" +
-                "<g font-size=\"14\" fill=\"#224D48\"><text x=\"24\" y=\"30\">示例标题：按步骤推进</text></g>\n" +
-                "<g data-step=\"1\" data-note=\"第1步：初始指针指向第一个结点\"><use href=\"#nd\" x=\"120\" y=\"150\"/><use href=\"#nd\" x=\"260\" y=\"150\"/><text x=\"112\" y=\"104\" font-size=\"14\" fill=\"#B54736\">p</text></g>\n" +
-                "<g data-step=\"2\" data-note=\"第2步：指针移到下一结点并保留连线\"><use href=\"#nd\" x=\"120\" y=\"150\"/><use href=\"#nd\" x=\"260\" y=\"150\"/><line x1=\"148\" y1=\"150\" x2=\"228\" y2=\"150\" stroke=\"#224D48\" stroke-width=\"2\"/><text x=\"252\" y=\"104\" font-size=\"14\" fill=\"#B54736\">p</text></g>\n" +
-                "</svg>\n```\n";
     }
 
     /** write 步成功后检查：规划为必要配图的块若未产出有效图，自动插入可见、可独立重试的 fixdia_ DAG 步骤 */
