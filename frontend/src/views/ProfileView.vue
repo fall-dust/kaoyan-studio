@@ -283,6 +283,15 @@ async function saveProfile() {
   try {
     const body: Record<string, any> = { displayName: String(form.displayName).trim() }
     for (const k of textFields) body[k] = form[k] ? String(form[k]).trim() : null
+    for (const dk of ['birthday', 'examDate', 'prepStart']) {
+      const v = form[dk]
+      if (v == null || v === '') body[dk] = null
+      else if (typeof v === 'number') {
+        const dt = new Date(v)
+        const pad = (n: number) => String(n).padStart(2, '0')
+        body[dk] = `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`
+      } else body[dk] = String(v).trim().slice(0, 10)
+    }
     body.dailyGoalHours = form.dailyGoalHours ?? null
     body.dailyGoalQs = form.dailyGoalQs ?? null
     body.subjects = Array.isArray(form.subjects) ? form.subjects : []
@@ -420,7 +429,7 @@ const quickLinks = computed(() => {
                 <NSelect v-model:value="form.gender" :options="genderOptions" clearable placeholder="未选择" />
               </NFormItem>
               <NFormItem label="出生日期">
-                <NDatePicker v-model:value="form.birthday" type="date" value-format="yyyy-MM-dd" clearable style="width:100%" placeholder="选择出生日期" :input-props="{ autocomplete: 'off' }" />
+                <NDatePicker v-model:formatted-value="form.birthday" type="date" value-format="yyyy-MM-dd" clearable style="width:100%" placeholder="选择出生日期" :input-props="{ autocomplete: 'off' }" />
               </NFormItem>
               <NFormItem label="手机号" :validation-status="phoneInvalid ? 'error' : undefined" :feedback="phoneInvalid ? '请输入 5–25 位有效电话字符' : undefined">
                 <NInput v-model:value="form.phone" clearable placeholder="联系电话" :input-props="{ autocomplete: 'off', name: 'profilePhone' }" />
@@ -512,7 +521,7 @@ const quickLinks = computed(() => {
               </NFormItem>
               <NFormItem label="考试日期与天数（支持多日）">
                 <div style="display:flex;gap:8px;width:100%;align-items:center">
-                  <NDatePicker v-model:value="form.examDate" type="date" value-format="yyyy-MM-dd" clearable style="flex:1;min-width:0" placeholder="开始日期" :input-props="{ autocomplete: 'off' }" />
+                  <NDatePicker v-model:formatted-value="form.examDate" type="date" value-format="yyyy-MM-dd" clearable style="flex:1;min-width:0" placeholder="开始日期" :input-props="{ autocomplete: 'off' }" />
                   <NInputNumber v-model:value="form.examDays" :min="1" :max="30" :precision="0" style="width:136px;flex-shrink:0" placeholder="天数">
                     <template #suffix>天</template>
                   </NInputNumber>
@@ -520,7 +529,7 @@ const quickLinks = computed(() => {
               </NFormItem>
               <div class="muted-sm pc-span2" style="margin-top:-8px;font-size:12px">{{ examRangeText }}</div>
               <NFormItem label="备考开始日期">
-                <NDatePicker v-model:value="form.prepStart" type="date" value-format="yyyy-MM-dd" clearable style="width:100%" placeholder="选择备考起点" :input-props="{ autocomplete: 'off' }" />
+                <NDatePicker v-model:formatted-value="form.prepStart" type="date" value-format="yyyy-MM-dd" clearable style="width:100%" placeholder="选择备考起点" :input-props="{ autocomplete: 'off' }" />
               </NFormItem>
               <NFormItem label="每日目标学习时长（小时）">
                 <NInputNumber v-model:value="form.dailyGoalHours" :min="0" :max="24" :step="0.5" :precision="1" clearable placeholder="如：8.0" style="width:100%" />
