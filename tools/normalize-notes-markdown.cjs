@@ -1,6 +1,8 @@
 /**
+ * 历史一次性脚本（2026-12-25 执行，已完成笔记/图片迁移）：
  * 将个人笔记与知识库复杂富文本统一规范化为「纯 Markdown」（标题、列表、表格、$公式$、![](url) 图片），
- * 并从旧库 state_entry 恢复 note-img://<真实ID> 指向的真实图片文件（本轮只写新库 studio_ 表与 uploads 目录，旧库只读）。
+ * 并从旧库 state_entry 恢复 note-img://<真实ID> 指向的真实图片文件。
+ * 注意：旧表 state_entry 已随 V61 清除，本脚本仅作迁移留痕，不可再执行。
  */
 const { execFileSync } = require('child_process');
 const fs = require('fs');

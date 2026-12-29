@@ -12,7 +12,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * V59 废弃结构与陈旧指针清理验证（KAOYAN_RUN_DB_TESTS=true 时运行）。
+ * 遗留表清理验证（V59 / V61，KAOYAN_RUN_DB_TESTS=true 时运行）。
  */
 @SpringBootTest
 @EnabledIfEnvironmentVariable(named = "KAOYAN_RUN_DB_TESTS", matches = "true")
@@ -20,7 +20,7 @@ class LegacyCleanupMySqlTest {
     @Autowired private JdbcTemplate jdbc;
 
     @Test
-    void verifiedLegacyBackupsAndRoundAttemptColumnAreRemovedWithoutTouchingSharedLegacy() {
+    void verifiedLegacyBackupsAndRoundAttemptColumnAreRemoved() {
         Integer bakCount = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() "
                         + "AND TABLE_NAME IN ('studio_question_user_meta_bak_20261225_fix','studio_question_user_meta_bak_20261225_md')",
@@ -33,12 +33,20 @@ class LegacyCleanupMySqlTest {
                 Integer.class);
         assertEquals(0, legacyCol, "无人读取的 drill_round_item.attempt_id 废弃列应已删除");
 
-        // 旧后端共享的默认迁移历史表与当前撤回快照引用的 z_archive 表必须保留
-        Integer keptCount = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() "
-                        + "AND TABLE_NAME IN ('flyway_schema_history','z_archive_studio_view_bank','z_archive_studio_view_question')",
-                Integer.class);
-        assertEquals(3, keptCount, "共享迁移历史与撤回归档表不得被误删");
+        // V61 后仅剩仍在撤回快照中使用的两张 z_archive 视图归档表，不再有任何旧系统表/旧 Flyway 历史表
+        List<String> nonStudio = jdbc.queryForList(
+                "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() "
+                        + "AND TABLE_NAME NOT LIKE 'studio\\_%' ORDER BY TABLE_NAME", String.class);
+        assertEquals(List.of("z_archive_studio_view_bank", "z_archive_studio_view_question"), nonStudio,
+                "V61 后非 studio_ 前缀表只应保留撤回快照仍引用的两张 z_archive 视图归档表");
+
+        Integer v61 = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM studio_flyway_schema_history WHERE version='61' AND success=1", Integer.class);
+        assertEquals(1, v61);
+
+        Integer v59 = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM studio_flyway_schema_history WHERE version='59' AND success=1", Integer.class);
+        assertEquals(1, v59);
 
         // SELECT * 快照兼容：现有列可直接读取且返回行不含已删除列
         List<Map<String, Object>> sample = jdbc.queryForList("SELECT * FROM studio_drill_round_item LIMIT 3");
@@ -46,9 +54,15 @@ class LegacyCleanupMySqlTest {
         assertTrue(sample.get(0).containsKey("question_id") && sample.get(0).containsKey("state"));
         assertFalse(sample.get(0).containsKey("attempt_id"));
 
-        Integer v59 = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM studio_flyway_schema_history WHERE version='59' AND success=1", Integer.class);
-        assertEquals(1, v59);
+        // 撤回快照引用的归档表记录与现行核心表保持可用
+        Integer archiveRefs = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM studio_undo_batch WHERE snapshot_json LIKE '%z_archive_studio_view_%'", Integer.class);
+        assertTrue(archiveRefs > 0, "历史 VIEW_DELETE 撤回快照仍引用 z_archive_studio_view_*");
+        for (String live : List.of("studio_question", "studio_answer_record", "studio_practice_attempt", "studio_study_time_log", "studio_drill_state")) {
+            Integer exists = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?", Integer.class, live);
+            assertEquals(1, exists, "现行表不得误删：" + live);
+        }
     }
 
     @Test
