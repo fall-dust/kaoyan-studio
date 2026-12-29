@@ -12,6 +12,7 @@ import { sysApi, viewApi } from '@/api'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import AppIcon from '@/components/AppIcon.vue'
+import IconPicker from '@/components/IconPicker.vue'
 import MountViewToMenuModal from '@/components/MountViewToMenuModal.vue'
 import { SYSTEM_PAGE_OPTIONS } from '@/utils/viewScope'
 
@@ -29,11 +30,6 @@ const expandedKeys = ref<(string | number)[]>([])
 const uvKeyword = ref('')
 const canAdminMenu = computed(() => auth.hasPerm('system:admin'))
 
-const iconPresets = [
-  'LayoutGrid', 'Layers', 'Library', 'BookOpen', 'Folder', 'FolderOpen', 'FileText', 'Database',
-  'RotateCcw', 'ListChecks', 'NotebookPen', 'ChartColumn', 'Sparkles', 'Palette', 'Settings', 'Star', 'Tag',
-  'Clock', 'Pin', 'Search', 'Check', 'Cpu', 'Sigma', 'MessageSquare', 'GraduationCap', 'Target', 'Flag',
-].map(x => ({ label: x, value: x }))
 
 const systemPageOptions = SYSTEM_PAGE_OPTIONS
 
@@ -787,7 +783,7 @@ function openMountModal(v?: any | null, parentId?: number | null) {
             <NInput v-model:value="editForm.title" placeholder="如 高频错题精选 / 数据结构专项" />
           </NFormItem>
           <NFormItem label="图标">
-            <NSelect v-model:value="editForm.icon" :options="iconPresets" filterable tag />
+            <IconPicker v-model:value="editForm.icon" />
           </NFormItem>
         </div>
 

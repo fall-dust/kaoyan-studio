@@ -8,6 +8,7 @@ import { useDanger } from '@/composables/useDanger'
 import OpsLogsPanel from '@/components/OpsLogsPanel.vue'
 import DragSortList from '@/components/DragSortList.vue'
 import AppIcon from '@/components/AppIcon.vue'
+import IconPicker from '@/components/IconPicker.vue'
 
 const router = useRouter()
 
@@ -401,7 +402,7 @@ async function onSubsystemsReorder(next: any[]) {
       <NForm label-placement="top">
         <NFormItem label="编码 code"><NInput v-model:value="subForm.code" :disabled="!!subForm.id" placeholder="如 math2" /></NFormItem>
         <NFormItem label="名称"><NInput v-model:value="subForm.name" /></NFormItem>
-        <NFormItem label="图标名"><NInput v-model:value="subForm.icon" /></NFormItem>
+        <NFormItem label="图标"><IconPicker v-model:value="subForm.icon" /></NFormItem>
         <NFormItem label="是否启用">
           <div style="display:flex;flex-direction:column;gap:4px">
             <NSwitch v-model:value="subForm.enabled" />

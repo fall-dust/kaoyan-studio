@@ -8,6 +8,7 @@ import { sysApi } from '@/api'
 import { SUBJECT_CODE_OPTIONS, normalizeSubjectCode } from '@/utils/subjectScope'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import IconPicker from '@/components/IconPicker.vue'
 
 const props = defineProps<{
   show: boolean
@@ -183,6 +184,9 @@ function onDelete() {
       </NFormItem>
       <NFormItem label="空间轨徽章">
         <NInput v-model:value="form.shortName" maxlength="3" placeholder="1-3 个字（留空取名称首字）" clearable />
+      </NFormItem>
+      <NFormItem label="空间图标">
+        <IconPicker v-model:value="form.icon" :disabled="isReadOnly" placeholder="选择空间图标" />
       </NFormItem>
       <NFormItem label="空间编码">
         <div style="display:flex; gap:8px; width:100%">

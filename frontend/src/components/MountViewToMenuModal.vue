@@ -6,6 +6,7 @@ import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { SYSTEM_PAGE_OPTIONS } from '@/utils/viewScope'
 import { envFromSubsystem } from '@/utils/spaceEnv'
+import IconPicker from '@/components/IconPicker.vue'
 
 const FN_PREFIX = 'fn:'
 const FN_ICON_MAP: Record<string, string> = {
@@ -297,8 +298,8 @@ async function save() {
         <NFormItem label="菜单显示标题">
           <NInput v-model:value="form.title" maxlength="60" />
         </NFormItem>
-        <NFormItem label="图标名">
-          <NInput v-model:value="form.icon" placeholder="LayoutGrid" />
+        <NFormItem label="图标">
+          <IconPicker v-model:value="form.icon" />
         </NFormItem>
       </div>
       <NAlert type="info" :bordered="false" style="margin-bottom:12px">

@@ -16,6 +16,7 @@ import MountViewToMenuModal from '@/components/MountViewToMenuModal.vue'
 import CopyViewModal from '@/components/CopyViewModal.vue'
 import ViewItemsDrawer from '@/components/ViewItemsDrawer.vue'
 import AppIcon from '@/components/AppIcon.vue'
+import IconPicker from '@/components/IconPicker.vue'
 import { useDanger } from '@/composables/useDanger'
 import { crossListDrag, clearCrossListDrag } from '@/utils/crossListDrag'
 
@@ -55,14 +56,6 @@ const showGroupModal = ref(false)
 const groupSaving = ref(false)
 const groupForm = ref<{ id?: number; name: string; color: string }>({ name: '', color: '#224d48' })
 
-const iconOptions = [
-  { label: 'Layers 图层', value: 'Layers' }, { label: 'BookOpen 书卷', value: 'BookOpen' },
-  { label: 'FileText 文稿', value: 'FileText' }, { label: 'LayoutGrid 网格', value: 'LayoutGrid' },
-  { label: 'LayoutDashboard 工作台', value: 'LayoutDashboard' }, { label: 'Star 星标', value: 'Star' },
-  { label: 'Target 目标', value: 'Target' }, { label: 'Zap 冲刺', value: 'Zap' },
-  { label: 'Folder 文件夹', value: 'Folder' }, { label: 'Compass 罗盘', value: 'Compass' },
-  { label: 'Flame 重点', value: 'Flame' }, { label: 'Brain 思维', value: 'Brain' },
-]
 
 function parseCfg(v: any): any {
   const raw = v?.config ?? v?.configJson
@@ -712,7 +705,7 @@ const bankOptions = computed(() => groupBankOptions(banks.value, bankGroups.valu
             </div>
           </NFormItem>
           <NFormItem label="图标">
-            <NSelect v-model:value="form.icon" :options="iconOptions" filterable tag />
+            <IconPicker v-model:value="form.icon" />
           </NFormItem>
         </div>
 
