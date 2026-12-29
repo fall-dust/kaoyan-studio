@@ -1,0 +1,334 @@
+# 考研书斋（kaoyan-studio）项目介绍
+
+> **一句话定位**：面向考研备考的个人学习工作台——把「题库容器 × 研习视图 × AI 判卷 × 首刷档案 × 错题复现 × 统计复盘」做进一套本地优先、多用户可隔离的 Web 系统。
+>
+> 文档日期：2026-12-29 ｜ 对应仓库：`fall-dust/kaoyan-studio`（私有）｜ 代码基线：`main` 分支
+
+![书斋首页：数据总览与功能速览](images/ui-dashboard.png)
+
+> 上图：书斋首页（运行库实测快照，2026-12-29）。当前库内 1744 道题、64 个题库、428 道错题池、1240 道首刷已判、57 个研习视图，全部数字由后端实时聚合返回。
+
+---
+
+## 1. 项目概览
+
+考研书斋（Kaoyan Studio）是一个**前后端分离**的考研刷题与学习档案系统，服务于 2027 考研计算机专硕（22408）的真实备考场景，也支持多用户注册、公共/私有学习空间与题包共享。
+
+它和普通刷题网站的区别在于三条主线：
+
+1. **题目是独立对象，题库只是容器**：同一道题可以同时属于多个题库和多个视图，不重复存题、不按科目隔离。
+2. **首刷与复现严格分表**：首刷判卷档案（`answer_record`）只写一次，二刷/复现/重做只写 `practice_attempt` 与 `drill_state`，绝不覆盖首刷档案。
+3. **AI 是工作台而不是黑盒**：判卷、AI 精讲、复现复核都走可治理的提示词与用户自配的模型/API Key；危险操作先预演、再执行、可回撤。
+
+| 维度 | 现状（2026-12-29） |
+| --- | --- |
+| 后端 | Spring Boot 4.2.0 · Java 21（虚拟线程）· MyBatis-Plus 3.5.19 · Spring Security 7 · Spring AI 2.1.0 · Flyway |
+| 前端 | Vue 3.5 · TypeScript 5.6 · Vite 6 · Pinia · Vue Router 4 · Naive UI 2.41 · ECharts 5 · md-editor-v3 |
+| 数据库 | MySQL 8 · `kaoyan` 库内 `studio_` 前缀表，共 61 张业务表 |
+| 代码规模 | 321 个跟踪文件：Java 147 个文件约 2.46 万行、Vue 69 个文件约 2.41 万行、TS 26 个文件约 2800 行、SQL 迁移 50 个 |
+| 运行拓扑 | 前端静态服务 `:5180`（代理 `/api` `/uploads` `/reports`）→ 后端 API `:8788` → MySQL `:3306` |
+
+---
+
+## 2. 界面速览
+
+### 2.1 登录与主题
+
+登录页采用「纸墨书斋」视觉：左侧是产品主张（题库纯净·归属清晰 / 首刷复现·精准复盘 / 纸墨视图·自在书写），右侧是登录/注册分段页签，右上角可切换主题。
+
+![登录页](images/ui-login.png)
+
+全站内置 **12 套主题（6 套明色 + 6 套暗色）**：纸墨书斋、青瓷雨前、宣纸朱砂、松烟入墨、海棠春晓、琥珀秋笺；墨夜灯窗、靛蓝夜读、绛紫夜阑、松风夜雨、炉火暖夜、玄墨流金。主题由统一调色板引擎（`resolvePalette`）派生全部 CSS 令牌与 Naive UI themeOverrides，卡片预览使用真实配色，正文与按钮对比度经实测达标。
+
+![主题中心](images/ui-theme.png)
+
+### 2.2 视图研习：一张卷子的完整做题体验
+
+`/view/:viewKey` 是主战场：顶部是卷名、题数/满分、批次与首刷状态；左侧是**答题卡**（逐题着色、可跳转、可收起）；中间是**原卷题干**与选项/作答区；右侧是**判卷依据**（本批次得分、作答与判定、正确路径、官方答案与评分、资料与标签、历史、笔记、AI 精讲）。
+
+![视图研习：2012 年 408 试卷](images/ui-study-408.png)
+
+页面支持「作答研习 / 错题复现 / 批次与报告」三段视图，按 全部 / 未判 / 错题（池内）/ 答对 / 加星 筛选，题卡可全展全收，判卷结果与 AI 讲评以 Markdown 表格、公式（KaTeX）与 SVG 图示渲染。
+
+### 2.3 题库管理：题目只是普通容器里的成员
+
+左侧是**分类（展示层）→ 题库**的树形列表，可拖拽调整顺序与归组；右侧是当前题库的题单与操作区：题库设置、挂载本库到视图、新建题目到此库、跨库选题加入、跨库移入、标签管理、按科目/题型/星标/错题池筛选，题与题之间还能做「与多题库取交集」。
+
+![题库管理工作台](images/ui-bank-admin.png)
+
+### 2.4 视图管理：研习卷与菜单挂载
+
+所有视图统一为「研习卷」：按自定义分组收纳（可拖拽排序），支持新建、复制、管理题单、挂到菜单、查看题量/满分/菜单入口数。视图的题目来源有两种：**挂载整个题库**（跟随库成员实时联动）与**直挂单题**（跨库任选、固定题序）。
+
+![视图管理](images/ui-views.png)
+
+### 2.5 共享题库：题包市场
+
+「发现共享包 / 发布共享包 / 我的发布」三个页签。每张卡片展示包名、简介、包标签、题目标签、发布者头像、题量；支持关键词与科目筛选、包标签筛选、只看未引入。包是**不可变快照**：有撤回、撤回后重新上架、归档、以旧包新建等完整生命周期；他人引入后生成本地副本，原包撤回不影响已引入内容。
+
+![共享题库](images/ui-shared.png)
+
+### 2.6 错题复现：按科目独立成轮
+
+错题复现先按科目选队列（展示当前在池错题数与手动移出数），进入后题目锁定在当前科目，避免跨科混刷。每道题在一轮中必须落成 **OK / WRONG / SKIP** 之一，跳过可撤回；复现支持图片作答、AI 复核，以及「重新作答」的盲答态。
+
+![错题复现：科目选择](images/ui-drill.png)
+
+### 2.7 统计看板
+
+全部指标来自后端实时聚合：题库题目总数、首刷已判题数、错题池在池题数、累计学习时长、题内笔记、加星收藏、题库均得分率；图表包括各套试卷得分走势（408 实得分 vs 数学二已录题得分）、科目模块得分率、题型得分结构、错题闭环漏斗。支持按科目筛选，并可导出批改 PDF 报告。
+
+![统计看板](images/ui-stats.png)
+
+### 2.8 AI 工作台与 AI 工坊
+
+**AI 工作台**（`/ai/chat`）是带上下文的对话入口：会话列表持久化，可选「通用书斋上下文（注入系统真实菜单与页面清单）」或绑定具体题目；消息发送后立即上屏，流式回复实时渲染 Markdown 与公式，可随时停止生成。
+
+![AI 工作台](images/ui-ai-chat.png)
+
+**AI 工坊**（`/ai/studio`）用于管理每个用户自己的模型与 API Key：可新增/测试/停用/编辑/移除模型，设置当前激活模型。Key 加密存储、仅本人可用，系统不提供公共密钥；未设置个人模型前，判卷、AI 精讲与复现看图判题均不会越权调用他人密钥。
+
+![AI 工坊](images/ui-ai-studio.png)
+
+---
+
+## 3. 功能地图
+
+| 模块 | 入口 / 页面 | 关键能力 |
+| --- | --- | --- |
+| 空间与导航 | 左侧空间轨 + 菜单树 | 每个空间（子系统）有独立菜单树；公共空间共享、私人空间仅所有者可见；菜单可挂系统页面或自定义研习视图 |
+| 书斋首页 | `/` | 数据总览、功能速览、每日一句（精品句库 + 核对意见） |
+| 视图研习 | `/view/:viewKey` | 整卷作答、答题卡、判卷依据、批次与报告、AI 精讲、笔记、收藏 |
+| 错题复现 | `/drill` | 分科目队列、四态流转、图片作答、AI 复核、轮次报告 |
+| 错题池管理 | `/pool` | 全局唯一错题库的移入/移出、手动移出标记与原因 |
+| 题库管理 | `/bank-admin` | 分类/题库树、拖拽排序、跨库选题/移入、标签管理、我的科目 |
+| 视图管理 | `/views` | 研习卷分组、题单管理、复制、挂菜单、题量/满分统计 |
+| 共享题库 | `/shared` | 共享包市场、发布/撤回/重上架/归档、引入与已引入记录 |
+| 我的科目 | `/subject-type-admin` | 科目字典与科目代码（408 / 数学二 / 英语二等）管理 |
+| 学习中心 | `/my` | 个人学习入口与个人菜单层（USER 层菜单） |
+| 考点索引 | `/kpmap` | 按知识点/章节索引题目 |
+| 判分记录 | `/judge-log` | 历次判分流水 |
+| 统计看板 | `/stats` | 得分走势、模块得分率、题型结构、错题漏斗、学习时长 |
+| 批改报告 | `/report-center` | 归档的 PDF 批改报告列表与下载 |
+| 笔记 / 收藏 | `/notes` `/favorites` | 与题目绑定的纯 Markdown 笔记、个人收藏夹（不归属任何空间） |
+| 个人中心 | `/profile` | 头像、个人信息、学习偏好 |
+| AI 工作台 | `/ai/chat` | 多会话、上下文选择（全站菜单/题目）、流式回复、停止生成 |
+| AI 工坊 | `/ai/studio` | 个人模型与 API Key 管理、激活模型切换 |
+| 提示词治理 | `/ai/prompts` `/my/prompts` | 系统提示词对象化 CRUD + 版本；个人提示词复用同一套双模板与变量契约 |
+| 菜单管理 | `/menus` | 菜单树拖拽排序、挂载视图、权限层 |
+| 系统治理 | `/system` | 用户、角色、权限、子系统（空间）治理；管理员只能写公共空间和本人空间 |
+| 运行与审计日志 | `/logs` | 操作审计、运行日志、回撤批次 |
+| 主题中心 | `/theme` | 12 套主题切换与实时预览，明暗分组 |
+
+---
+
+## 4. 系统架构
+
+![系统架构图](images/diagram-architecture.png)
+
+### 4.1 前后端运行分离
+
+- **前端静态服务 `:5180`**：`vite preview` 伺服 `frontend/dist`，把 `/api`、`/uploads`、`/reports` 反向代理到后端 `:8788`，其余路径回落 `index.html` 以支持 History 路由。
+- **后端 API `:8788`**：Spring Boot 4.2 Web 应用，只提供 REST/JSON/SSE 接口与 `/uploads/**`、`/reports/**` 文件访问，不再托管前端页面。
+- **数据库 `:3306`**：MySQL 8，库 `kaoyan`，所有业务表以 `studio_` 为前缀（MyBatis-Plus 全局 `table-prefix: studio_`），Flyway 历史表独立为 `studio_flyway_schema_history`。
+- **运行数据外置**：`../运行数据/kaoyan-studio/` 存放上传题图与头像、AI 主密钥、PDF 报告、日志、备份、Maven 本地仓库与构建临时目录；项目目录只保留源码与工具，仓库内不存任何运行期数据或凭据。
+
+### 4.2 后端分层
+
+| 层 | 组成 |
+| --- | --- |
+| 安全与接入 | Spring Security 7：`DaoAuthenticationProvider` + BCrypt、`CookieCsrfTokenRepository`（XSRF-TOKEN 头）、Spring Session JDBC（会话列表、超时、强制下线）、`@PreAuthorize` 方法级权限、`AssetAccessFilter`（私有题图与共享包资产按归属放行）、登录失败锁定（8 次 / 15 分钟） |
+| Web 控制器 | 28 个 Controller，覆盖认证、空间菜单、题库、题目、视图、学习会话、复现轮次、共享包、AI 精讲、AI 对话、笔记、收藏、每日一句、学习洞察、提示词、回撤、审计、权限、档案、运维 |
+| 领域服务 | 15 个业务模块：`auth` `subsystem` `bank` `paper` `study` `undo` `ai` `tutor` `note` `favorite` `daily` `governance` `rbac` `profile` `audit` `ops` |
+| 数据访问 | MyBatis-Plus：`TenantLineInnerInterceptor` 按 `uid` 自动注入隔离条件、`MetaObjectHandler` 自动填充时间、`table-prefix: studio_` |
+| 支撑能力 | 异步 AI 任务线程池 + `ai_task`/`ai_task_step` 状态机；flexmark-java 做 HTML↔Markdown 转换；openhtmltopdf 生成 PDF 批改报告；Jasypt/Crypto 加密外部模型 API Key |
+
+### 4.3 前端结构
+
+- `layout/AppShell.vue`：空间轨 + 菜单树 + 顶栏（全局搜索、管理、用户）。
+- `views/`：27 个页面视图 + `renderers/QuestionSetView.vue` 题卡渲染器。
+- `components/`：39 个业务组件，包括题卡 `ArchiveQuestionCard`、复现面板 `DrillRoundPanel`、判卷/精讲 `TutorPanel`、Markdown 编辑器与渲染器、图标/颜色选择器、危险操作确认与撤回条等。
+- `stores/`：`auth`（登录态/权限）、`app`（空间与菜单上下文）、`theme`（调色板引擎与 12 套预设）。
+- `utils/`：Markdown 净化、题目选项解析、图宽处理、科目范围、排序等。
+
+---
+
+## 5. 核心设计
+
+![核心数据模型](images/diagram-data-model.png)
+
+### 5.1 题库与视图彻底解耦
+
+- **题目表 `question` 没有 `paper_id` 之类归属外键**，原卷出处只作为 `source_note` 备注；题目归属完全由成员关系 `bank_item(bank_id, question_id, sort_order)` 决定（联合唯一），取消归属就是删一行并可回撤。
+- **题库 `bank` 只有三种 `kind`**：`WRONG`（全库唯一的全局错题库）、`PAPER`（与试卷同名的一卷一一库）、`CUSTOM`（用户自建）。没有科目隔离列。
+- **`bank_group` 是纯展示层分类**：自定义名称、颜色、折叠、拖拽归组，只决定列表怎么摆，不做数据或权限隔离。
+- **视图 `view_def` 的题目来自两处**：`view_source` 挂载整库（跟随库成员变化）+ `view_item` 直挂单题（固定题序与分值），两者合并排序即为研习卷题单。
+- **空间与菜单**：`subsystem`（空间：PUBLIC / PRIVATE）下有单棵 `menu_node` 树，菜单通过 `view_key` 指向系统页面或某份研习视图，实现「一个空间一套学习目录」。
+
+### 5.2 单一真相源与多用户隔离
+
+- 后端只读写 `studio_*` 关系表，取消文档-KV 双写；所有页面数据（包括统计与目录）都由后端 Service 实时查表返回，前端不写死数字。
+- 私有表通过 MyBatis-Plus 租户拦截器按 `uid` 自动隔离；共享字典、系统题库与试卷等表配置忽略。
+- 管理员能看到并治理所有公共空间，但**私人空间只对所有者本人开放**（列表、读写、菜单挂载一致收口）。
+
+### 5.3 首刷、复现与四态三线分离
+
+- **首刷档案 `answer_record`**：`uid + question_id` 唯一，保存首刷得分、对错、作答、判卷依据（`review_json`）、错因（`loss_json`）、订正（`fix_json`）与讲评快照。
+- **练习 / 复现尝试 `practice_attempt`**：记录二刷、复现、重做的多图作答（`images_json`）与 AI 复核结果，**永不回写首刷档案**。
+- **复现四态 `drill_state`**：`UNSEEN / OK / WRONG / SKIP` 独立存储，支持草稿、重新作答盲答态；每轮 `drill_round` 汇总逐题状态、得分与 PDF 报告。
+- **错题池**：`question_user_meta.in_pool` 与错题库成员共同决定，判错自动入池、手动移出留标记与原因，所有题库中的错题库都不可删除。
+
+### 5.4 危险操作：预演 → 确认 → 回撤
+
+删除题库/题目、移出成员、跨库移动、取消挂载、删除视图等操作，统一先调用预演接口拿到影响统计与确认令牌，前端 `useDialog` 勾选确认后再在事务中执行，同时写入 `undo_batch`（`impact_json` + 完整行快照 `snapshot_json`）。撤回接口可在 30 分钟内恢复，跨会话、重启服务后依然有效。
+
+### 5.5 共享包：不可变快照
+
+`share_pack` 是发布时从 `question` 复制出的不可变快照（题项 `share_pack_item` 存 `body_json`、内容哈希、标签与资产清单）。生命周期：发布 → 可编辑基本信息 → 撤回（可重新上架或归档）；引入记录 `share_pack_import` 记录谁在什么时候引入了哪个包，引入即在本地生成可编辑的副本。
+
+### 5.6 AI 治理
+
+- **模型**：`ai_provider` 按用户保存 provider / baseUrl / model / 加密 API Key，可测试连通性；`ChatClient` 在运行时按当前激活模型构建，不绑死单例。
+- **判卷/精讲**：`tutor_run` → `tutor_step` → `tutor_doc` 记录多步 AI 精讲；取消生成会完整回退，不留半成品。
+- **提示词**：`ai_prompt` + `ai_prompt_version`（System/User 双模板、变量契约、统一 `render` 入口），个人提示词 `prompt_personal` 复用同一套版本与变量机制。
+
+### 5.7 题卡与 Markdown
+
+题干、答案、解析、笔记统一 Markdown 字段，内嵌原卷 HTML/SVG 版式（阴影代码框、小问悬挂、复杂图示）经 DOMPurify 白名单保留；`figures_json` 支持任意多张图与插入位置。前端用 md-editor-v3 + markdown-it + KaTeX 渲染公式与代码高亮，暗色主题下图片有独立衬卡底色。
+
+### 5.8 主题系统
+
+`stores/theme.ts` 的 `SkinPreset` 描述一套主题的纸面、墨色、主色、轨道高亮、阴影等字段，`resolvePalette()` 统一派生 CSS 变量与 Naive UI themeOverrides，`presetPalette()` 供主题中心卡片做真实预览。新增的明暗主题只需补一份预设，全站组件（图表、编辑器、标签、弹层）自动跟随。
+
+---
+
+## 6. 学习闭环
+
+![学习闭环流程图](images/diagram-study-loop.png)
+
+一次完整的备考闭环：
+
+1. **视图研习**：打开某年的真题卷或章节研习卷，按答题卡逐题推进；
+2. **作答与收录**：选择题点选、主观题手写拍照上传，自动保存与计时；
+3. **AI 判卷与讲评**：按评分标准逐点给分，给出判卷依据、错因、提分路径与正确答案，支持人工改判；
+4. **首刷档案与错题入池**：结果写入首刷档案，判错题自动进入全局错题库；
+5. **错题复现**：按科目成轮复现，逐题判定 OK / WRONG / SKIP，可图片作答、AI 复核、重新盲答；
+6. **复盘统计**：看板呈现得分走势、模块得分率、错题闭环漏斗，导出 PDF 报告归档。
+
+---
+
+## 7. 工程结构
+
+```
+kaoyan-studio/
+├── backend/                 Spring Boot 后端（Maven）
+│   ├── src/main/java/com/kaoyan/studio/
+│   │   ├── common/ config/ security/     通用响应、配置、安全过滤器
+│   │   └── modules/           15 个业务模块（ai audit auth bank daily favorite
+│   │                          governance note ops paper profile rbac study subsystem undo）
+│   ├── src/main/resources/
+│   │   ├── application.yml    端口、数据源、MyBatis-Plus、Flyway、上传与 AI 配置
+│   │   └── db/migration/      Flyway 迁移 50 个版本文件（至 V61）
+│   └── src/test/java/         25 个测试类（MVC、菜单层、共享闭环、引用完整性、回退等）
+├── frontend/                Vue 3 + TS + Vite 前端
+│   └── src/{api,components,composables,layout,router,stores,utils,views}
+├── docs/                    文档与插图
+│   ├── architecture.md      全量重写架构与迁移总纲
+│   ├── introduction.md      本文件：项目介绍（含图）
+│   ├── images/              界面截图与架构图（PNG）
+│   ├── diagrams/            架构图/数据模型图/学习闭环图的 HTML 源文件
+│   └── audit-input/         重写时的旧表结构、接口与迁移核对素材
+├── tools/                   启动、构建、回滚、备份、题图闸门等 PowerShell/Node 脚本
+├── .gitignore               排除 target、node_modules、dist、运行数据、密钥与备份
+└── README.md                快速上手与运维命令
+```
+
+---
+
+## 8. 数据模型（61 张 `studio_*` 表）
+
+| 域 | 表 | 说明 |
+| --- | --- | --- |
+| 账号与权限 | `sys_user` `sys_role` `sys_permission` `sys_user_role` `sys_role_permission` + `SPRING_SESSION` `SPRING_SESSION_ATTRIBUTES` | 账号、角色、权限点与会话 |
+| 空间与菜单 | `subsystem` `menu_node` `user_space_pref` `user_subject` | 公共/私有空间、多级菜单树、用户空间偏好与科目范围 |
+| 题库与题目 | `question` `bank` `bank_item` `bank_group` `question_user_meta` `wrong_pool_item` `tag_category` `tag` `question_tag` | 题目、题库、成员关系、错题池标记与标签体系 |
+| 视图研习 | `view_def` `view_group` `view_source` `view_item` `study_session` `study_session_item` `study_time_log` | 研习卷定义、挂载来源、作答会话与计时明细 |
+| 作答复现 | `answer_record` `practice_attempt` `drill_state` `drill_state_log` `drill_round` `drill_round_item` `drill_progress` | 首刷档案、复现尝试、四态与轮次 |
+| 共享题库 | `share_pack` `share_pack_item` `share_pack_import` `share_pack_import_item` | 不可变题包快照、发布生命周期与引入记录 |
+| 笔记与收藏 | `note` `note_question` `fav_folder` `fav_item` | 题目笔记、收藏夹 |
+| AI 与精讲 | `ai_provider` `ai_prompt` `ai_prompt_version` `prompt_personal` `prompt_personal_version` `ai_chat_session` `ai_chat_message` `tutor_batch` `tutor_run` `tutor_step` `tutor_doc` | 模型配置、提示词版本、对话与精讲流水 |
+| 每日一句与报告 | `daily_category` `daily_line` `daily_draw` `daily_line_feedback` `daily_user_pref` `report_file` `sys_file` | 句库、抽句反馈、PDF 报告与文件登记 |
+| 回撤与审计 | `undo_batch` `audit_log` | 可撤回操作快照、审计日志 |
+
+> 说明：表中列出的均为 `studio_` 前缀物理表的逻辑名；统计口径以数据库为准。
+
+---
+
+## 9. 本地运行与部署
+
+### 9.1 前置条件
+
+- Windows + PowerShell 7（运维脚本为 `.ps1`）
+- JDK 21（`JAVA_HOME` 或 `tools/toolchain.ps1` 解析的默认路径）
+- Maven 3.10+（同上，优先 `MAVEN_HOME`）
+- Node.js 18+ 与 npm
+- MySQL 8（库 `kaoyan`，服务名 `MySQL80`）
+
+### 9.2 环境变量（不写入仓库）
+
+| 变量 | 用途 |
+| --- | --- |
+| `KAOYAN_DB_PASSWORD` | MySQL `kaoyan` 账号密码（必填） |
+| `KAOYAN_OWNER_PASSWORD` | 本地 owner 账号初始化/核对密码 |
+| `KAOYAN_AI_SECRET` | 可选：AI API Key 加密主密钥；留空时自动生成本机密钥文件 |
+| `KAOYAN_STUDIO_PORT` `KAOYAN_DB_NAME` `KAOYAN_STUDIO_DATA_DIR` 等 | 可选覆盖端口与数据目录 |
+
+### 9.3 常用命令（`tools/` 目录）
+
+```powershell
+# 一键启动前后端（默认 http://127.0.0.1:5180/，加 -Restart 强制重启）
+./启动考研书斋.ps1
+
+# 分别启动
+./start-backend.ps1 -Port 8788
+./start-frontend.ps1 -Port 5180 -ApiPort 8788
+
+# 打包后端（产出 backend/build/kaoyan-studio-backend-exec.jar）
+./spring.ps1 build
+
+# 前端构建（TEMP/TMP 建议指向 ..\运行数据\kaoyan-studio\tmp-fe）
+cd ../frontend; npm run build
+```
+
+### 9.4 仓库安全约定
+
+- 数据库密码、账号密码、AI 密钥全部来自系统用户级环境变量或本机运行目录，不写入仓库。
+- `.gitignore` 排除 `target/`、`node_modules/`、`dist/`、`application-local.yml`、`.local-credentials.json`、`runtime/`、`backups/`、`*.cnf`、`*.pid` 与 `.ai-master-secret`。
+- 运行数据目录位于仓库之外（工作区级 `运行数据/kaoyan-studio/`），备份与回滚快照不随仓库分发。
+
+---
+
+## 10. 质量保障与工程约定
+
+- **后端测试**：25 个测试类覆盖认证注册策略与限流、菜单层与树顺序、共享发布就绪边界、共享闭环、引用完整性、视图删除与菜单匹配、回退回滚、提示词模板与默认值契约等；其中多个为真实 MySQL 集成测试。
+- **前端校验**：`vue-tsc --noEmit` 类型检查 + `vite build` 生产构建；主题切换、对比度与关键页面均在 5180 实际运行环境复测。
+- **迁移可追溯**：50 个 Flyway 迁移文件记录从初始化到当前第 61 版 schema 的演进；历史旧系统已退役，旧表清理前做了全量备份。
+- **题图闸门**：`tools/fig-gate.cjs` 登录后有权限地扫描并验证题目中引用的 `/uploads` 图片全部 HTTP 200 且非空。
+- **约定**：提交信息用 `feat(scope): / fix(scope): / refactor:` 前缀；改动了架构、表结构或使用方式时同步更新 `docs/` 文档与 README。
+
+---
+
+## 11. 文档索引
+
+| 文档 | 内容 |
+| --- | --- |
+| [`README.md`](../README.md) | 快速上手、目录边界、运维命令、旧系统退役说明 |
+| [`docs/architecture.md`](architecture.md) | 全量重写架构与迁移总纲：选型、核心原则、ER 表清单、旧库→新库映射、端口与切换策略 |
+| [`docs/introduction.md`](introduction.md) | 本文件：图文项目介绍 |
+| [`docs/diagrams/`](diagrams/) | 架构图、核心数据模型图、学习闭环图的 HTML 源文件（可重新渲染为 PNG） |
+| [`docs/images/`](images/) | 文中使用的 11 张运行界面截图与 3 张示意图 |
+| [`docs/audit-input/`](audit-input/) | 重写基线的旧表结构 DDL、列对照、端点数与表行数快照 |
+
+---
+
+*本文档中的界面截图均来自 2026-12-29 本地实际运行环境（`http://127.0.0.1:5180`，owner 账号）；架构与数据模型依据代码、Flyway 迁移与数据库实际表结构整理。*

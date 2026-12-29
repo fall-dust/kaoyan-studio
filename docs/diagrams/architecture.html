@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>考研书斋 · 系统架构</title>
+<style>
+  :root {
+    --paper: #f6f1e7;
+    --card: #fffdf8;
+    --ink: #1f2a26;
+    --ink2: #58655f;
+    --brand: #1f4d43;
+    --brand-2: #2d6a5c;
+    --brand-soft: #e4efea;
+    --cinnabar: #b23a2e;
+    --gold: #b8893a;
+    --line: #d9d1c1;
+    --mono: Consolas, "Cascadia Mono", monospace;
+    --sans: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--paper); }
+  body { font-family: var(--sans); color: var(--ink); }
+  #canvas { width: 1600px; padding: 40px 44px 42px; background:
+      radial-gradient(circle at 12% 4%, rgba(184,137,58,.10), transparent 34%),
+      radial-gradient(circle at 92% 98%, rgba(31,77,67,.10), transparent 36%),
+      var(--paper); position: relative; }
+  .head { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 22px; }
+  .title { font-size: 34px; font-weight: 800; letter-spacing: .5px; }
+  .title small { font-size: 17px; font-weight: 600; color: var(--ink2); margin-left: 12px; letter-spacing: 0; }
+  .subtitle { font-size: 15px; color: var(--ink2); margin-top: 6px; }
+  .seal { width: 58px; height: 58px; border-radius: 10px; background: var(--cinnabar); color: #fff; display: grid; place-items: center; font-size: 34px; font-weight: 800; box-shadow: 0 4px 12px rgba(178,58,46,.25); }
+  .layer { position: relative; border-radius: 16px; border: 1.5px solid var(--line); background: var(--card); padding: 14px 18px 14px; box-shadow: 0 3px 10px rgba(31,42,38,.05); }
+  .layer-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .num { flex: 0 0 auto; width: 26px; height: 26px; border-radius: 50%; background: var(--brand); color: #fff; font-size: 14px; font-weight: 700; display: grid; place-items: center; }
+  .lname { font-size: 19px; font-weight: 800; }
+  .ltech { font-size: 13.5px; color: var(--ink2); margin-left: 4px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { font-size: 13.5px; padding: 4px 10px; border-radius: 999px; background: var(--brand-soft); color: #17423a; border: 1px solid #cfe2da; white-space: nowrap; }
+  .chip.warm { background: #f7ecdc; color: #7a4d12; border-color: #ecd8b9; }
+  .chip.red { background: #f8e7e4; color: #8f2a20; border-color: #eccbc5; }
+  .chip.plain { background: #fff; color: var(--ink2); border-color: var(--line); }
+  .note { font-size: 12.5px; color: var(--ink2); margin-top: 8px; line-height: 1.6; }
+  .connector { height: 34px; display: flex; align-items: center; justify-content: center; gap: 12px; color: var(--ink2); font-size: 13px; position: relative; }
+  .connector::before { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 0; border-left: 2px dashed #9aa7a1; transform: translateX(-50%); }
+  .connector span { background: var(--paper); padding: 2px 12px; position: relative; z-index: 1; border-radius: 999px; border: 1px solid var(--line); color: var(--ink2); font-size: 12.5px; }
+  .arrow-tip { position: absolute; left: 50%; bottom: -2px; transform: translateX(-50%); width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 9px solid #9aa7a1; z-index: 2; }
+  .svc { display: flex; align-items: center; gap: 14px; padding: 12px 18px; }
+  .svc .num { background: var(--gold); }
+  .svc .lname { font-size: 18px; }
+  .svc .ltech { font-size: 13.5px; }
+  .backend { border-color: #bfd3cb; background: linear-gradient(180deg, #fffdf8, #fbf8f0); }
+  .band { border-radius: 12px; border: 1.2px solid var(--line); background: #fffdfb; padding: 10px 12px; margin-top: 10px; }
+  .band:first-of-type { margin-top: 4px; }
+  .band-title { font-size: 14px; font-weight: 800; color: var(--brand); margin-bottom: 8px; display: flex; align-items: center; gap: 8px; }
+  .band-title i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; background: var(--brand-2); }
+  .band-title em { font-style: normal; font-weight: 500; color: var(--ink2); font-size: 12.5px; }
+  .bottom { display: grid; grid-template-columns: 1.08fr 1fr 0.72fr; gap: 14px; margin-top: 0; }
+  .storage { padding: 12px 16px; }
+  .storage .lname { font-size: 17px; }
+  .kv { font-size: 13px; color: var(--ink2); line-height: 1.75; }
+  .kv b { color: var(--ink); font-weight: 700; }
+  .mono { font-family: var(--mono); font-size: 12.5px; }
+  .external-card { border-style: dashed; border-color: #c9a46a; background: #fff9ee; }
+  .external-card .num { background: #b8893a; }
+  .external-card .lname { color: #7a4d12; }
+  .external-card .kv { font-size: 12.5px; }
+  .external-card .kv .mono { font-size: 12px; }
+  .foot { margin-top: 18px; display: flex; justify-content: space-between; font-size: 12.5px; color: #7d8883; }
+</style>
+</head>
+<body>
+<div id="canvas">
+  <div class="head">
+    <div>
+      <div class="title">考研书斋 · Kaoyan Studio<small>系统架构</small></div>
+      <div class="subtitle">前后端分离 · 单一真相源（MySQL studio_* 表） · 多用户数据隔离 · 所有页面数据由后端运行时供给</div>
+    </div>
+    <div class="seal">研</div>
+  </div>
+
+  <!-- 1 浏览器端 -->
+  <div class="layer">
+    <div class="layer-head">
+      <div class="num">1</div>
+      <div class="lname">浏览器端 · Vue 3 单页应用</div>
+      <div class="ltech">TypeScript · Vite 6 · Pinia · Vue Router 4 · Naive UI 2 · ECharts 5</div>
+    </div>
+    <div class="chips">
+      <span class="chip">空间轨 + 侧边菜单轨</span>
+      <span class="chip">书斋首页</span>
+      <span class="chip">视图研习（题卡 / 答题卡 / 判卷依据）</span>
+      <span class="chip">题库管理</span>
+      <span class="chip">视图管理</span>
+      <span class="chip">错题复现</span>
+      <span class="chip">共享题库</span>
+      <span class="chip">统计看板</span>
+      <span class="chip">AI 工作台 / AI 工坊 / 提示词治理</span>
+      <span class="chip">主题中心（6 明 + 6 暗）</span>
+      <span class="chip plain">md-editor-v3 · markdown-it · KaTeX · DOMPurify</span>
+      <span class="chip plain">axios（自动注入 CSRF）</span>
+    </div>
+  </div>
+
+  <div class="connector"><span>HTTP · 127.0.0.1:5180（页面 + 静态资源）</span><i class="arrow-tip" style="bottom:2px"></i></div>
+
+  <!-- 2 前端静态服务 -->
+  <div class="layer svc">
+    <div class="num">2</div>
+    <div>
+      <div class="lname">前端静态服务 <span class="mono">:5180</span></div>
+      <div class="ltech">Vite preview 伺服 <span class="mono">frontend/dist</span>；将 <span class="mono">/api</span>、<span class="mono">/uploads</span>、<span class="mono">/reports</span> 反向代理到后端 <span class="mono">:8788</span>，空路径回落 index.html（History 路由）</div>
+    </div>
+  </div>
+
+  <div class="connector"><span>反向代理 → <span class="mono">/api/**</span> · Cookie 会话 <span class="mono">KS_SESSION</span> · CSRF Token</span><i class="arrow-tip" style="bottom:2px"></i></div>
+
+  <!-- 3 后端 -->
+  <div class="layer backend">
+    <div class="layer-head">
+      <div class="num">3</div>
+      <div class="lname">后端 API <span class="mono">:8788</span></div>
+      <div class="ltech">Spring Boot 4.2 · Java 21（虚拟线程）· MyBatis-Plus 3.5 · Flyway 迁移（V1–V61）· Spring AI</div>
+    </div>
+
+    <div class="band">
+      <div class="band-title"><i></i>安全与接入层 <em>Spring Security 7</em></div>
+      <div class="chips">
+        <span class="chip red">DaoAuthenticationProvider + BCrypt</span>
+        <span class="chip red">CookieCsrfTokenRepository（XSRF）</span>
+        <span class="chip red">Spring Session JDBC（会话列表 / 强制下线）</span>
+        <span class="chip red">@PreAuthorize 方法级权限</span>
+        <span class="chip red">AssetAccessFilter（私有题图 / 共享资产保护）</span>
+        <span class="chip red">登录失败锁定（8 次 / 15 分钟）</span>
+      </div>
+    </div>
+
+    <div class="band">
+      <div class="band-title"><i></i>Web 控制器层 <em>28 个 Controller · REST / JSON · SSE 流式</em></div>
+      <div class="chips">
+        <span class="chip">Auth</span><span class="chip">Subsystem / Menu</span><span class="chip">Bank</span><span class="chip">Question</span><span class="chip">View</span>
+        <span class="chip">Study / Session</span><span class="chip">DrillRound</span><span class="chip">SharePack</span><span class="chip">Tutor</span>
+        <span class="chip">AI / Chat</span><span class="chip">Note</span><span class="chip">Favorite</span><span class="chip">Daily</span><span class="chip">StudyInsight</span>
+        <span class="chip">PromptAdmin / PersonalPrompt</span><span class="chip">Undo</span><span class="chip">Audit</span><span class="chip">Rbac / Profile / Ops</span>
+      </div>
+    </div>
+
+    <div class="band">
+      <div class="band-title"><i></i>领域服务层 <em>15 个业务模块</em></div>
+      <div class="chips">
+        <span class="chip warm">auth 认证</span><span class="chip warm">subsystem 空间菜单</span><span class="chip warm">bank 题库</span><span class="chip warm">paper 视图研习</span>
+        <span class="chip warm">study 作答/复现</span><span class="chip warm">undo 回撤</span><span class="chip warm">ai AI 治理</span><span class="chip warm">tutor AI 精讲</span>
+        <span class="chip warm">note 笔记</span><span class="chip warm">favorite 收藏</span><span class="chip warm">daily 每日一句</span><span class="chip warm">governance 属性治理</span>
+        <span class="chip warm">rbac 权限</span><span class="chip warm">profile 档案</span><span class="chip warm">audit 审计</span><span class="chip warm">ops 运维</span>
+      </div>
+    </div>
+
+    <div class="band">
+      <div class="band-title"><i></i>数据访问与任务支撑 <em>单一真相源：后端只读写关系表</em></div>
+      <div class="chips">
+        <span class="chip plain">MyBatis-Plus TenantLineInnerInterceptor（私有表自动注入 uid）</span>
+        <span class="chip plain">MetaObjectHandler 自动填充时间</span>
+        <span class="chip plain">全局 table-prefix = studio_</span>
+        <span class="chip plain">ThreadPoolTaskExecutor 异步 AI 任务</span>
+        <span class="chip plain">flexmark-java HTML ↔ Markdown</span>
+        <span class="chip plain">openhtmltopdf 批改报告 PDF</span>
+        <span class="chip plain">Jasypt / Crypto 加密 API Key</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="connector"><span>JDBC（HikariCP 连接池）· 文件读写 · HTTPS 调用外部模型（SSE 流式）</span><i class="arrow-tip" style="bottom:-4px"></i></div>
+
+  <div class="bottom">
+    <div class="layer storage">
+      <div class="layer-head" style="margin-bottom:6px">
+        <div class="num" style="background:var(--brand-2)">4</div>
+        <div class="lname">MySQL 8 · <span class="mono">kaoyan</span> 库</div>
+        <div class="ltech">61 张 <span class="mono">studio_*</span> 表</div>
+      </div>
+      <div class="kv">
+        <b>账号权限</b> sys_user / sys_role / sys_permission · SPRING_SESSION<br />
+        <b>空间菜单</b> subsystem · menu_node（单棵 parent_id 树）<br />
+        <b>题库题目</b> question · bank · bank_item · bank_group · tag / tag_category · question_user_meta<br />
+        <b>视图研习</b> view_def · view_group · view_source / view_item · study_session · study_session_item<br />
+        <b>作答复现</b> answer_record（首刷）· practice_attempt · drill_state（四态）· drill_round / drill_round_item<br />
+        <b>共享与治理</b> share_pack / share_pack_item / share_pack_import · undo_batch · audit_log · note · fav_* · ai_* · tutor_* · daily_* · report_file
+      </div>
+    </div>
+    <div class="layer storage">
+      <div class="layer-head" style="margin-bottom:6px">
+        <div class="num" style="background:var(--brand-2)">5</div>
+        <div class="lname">本机运行数据目录</div>
+        <div class="ltech mono">../运行数据/kaoyan-studio/</div>
+      </div>
+      <div class="kv">
+        <b>data/uploads/</b> 题图、共享包资产、用户头像（受 AssetAccessFilter 保护）<br />
+        <b>data/.ai-master-secret</b> 本机 AI 密钥主密钥（不入库、不进仓库）<br />
+        <b>报告/</b> AI 批改 PDF 报告（408 / 数学 / 英语）<br />
+        <b>logs/</b> 前后端运行日志 · <b>backups/</b> 回滚快照与 MySQL 备份<br />
+        <b>m2-repo/ · tmp/ · tmp-fe/</b> Maven 本地仓库与构建临时目录
+      </div>
+      <div class="note">项目目录只保留源码与工具；运行期数据、密钥、日志一律外置。</div>
+    </div>
+    <div class="layer storage external-card">
+      <div class="layer-head" style="margin-bottom:6px">
+        <div class="num">6</div>
+        <div class="lname">AI 大模型服务</div>
+      </div>
+      <div class="kv">
+        <b>外部 · OpenAI 兼容 API</b><br />
+        DeepSeek 官方 / 火山方舟豆包等<br />
+        密钥加密存 <span class="mono">ai_provider</span>，按用户隔离、仅本人可用<br />
+        Spring AI <span class="mono">ChatClient</span> 运行时按激活模型构建<br />
+        <b>HTTPS · SSE 流式回传</b>
+      </div>
+    </div>
+  </div>
+
+  <div class="foot">
+    <span>考研书斋 · kaoyan-studio · 架构图（2026-12-29）</span>
+    <span>端口：前端 5180 · 后端 8788 · MySQL 3306</span>
+  </div>
+</div>
+</body>
+</html>

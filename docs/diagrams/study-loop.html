@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>考研书斋 · 学习闭环</title>
+<style>
+  :root {
+    --paper: #f6f1e7; --card: #fffdf8; --ink: #1f2a26; --ink2: #58655f;
+    --brand: #1f4d43; --brand-2: #2d6a5c; --brand-soft: #e4efea;
+    --cinnabar: #b23a2e; --gold: #b8893a; --line: #d9d1c1;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--paper); }
+  body { font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif; color: var(--ink); }
+  #canvas { width: 1600px; padding: 40px 44px 34px; position: relative; background:
+      radial-gradient(circle at 10% 6%, rgba(184,137,58,.10), transparent 32%),
+      radial-gradient(circle at 94% 96%, rgba(31,77,67,.10), transparent 34%), var(--paper); }
+  .head { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 26px; }
+  .title { font-size: 32px; font-weight: 800; }
+  .title small { font-size: 16px; color: var(--ink2); font-weight: 600; margin-left: 12px; }
+  .sub { font-size: 15px; color: var(--ink2); margin-top: 6px; }
+  .seal { width: 58px; height: 58px; border-radius: 10px; background: var(--cinnabar); color: #fff; display: grid; place-items: center; font-size: 34px; font-weight: 800; }
+  .flow { display: grid; grid-template-columns: repeat(6, 1fr); gap: 30px; position: relative; }
+  .step { position: relative; background: var(--card); border: 1.5px solid var(--line); border-radius: 14px; padding: 14px 14px 14px; min-height: 216px; box-shadow: 0 3px 9px rgba(31,42,38,.06); }
+  .step:not(:last-child)::after { content: "→"; position: absolute; right: -25px; top: 50%; transform: translateY(-50%); font-size: 24px; font-weight: 800; color: #8ea39b; }
+  .step .no { width: 28px; height: 28px; border-radius: 50%; background: var(--brand); color: #fff; font-size: 14px; font-weight: 800; display: grid; place-items: center; margin-bottom: 8px; }
+  .step .st { font-size: 17px; font-weight: 800; margin-bottom: 6px; }
+  .step .desc { font-size: 12.8px; line-height: 1.65; color: var(--ink2); }
+  .step .desc b { color: var(--ink); font-weight: 700; }
+  .step .tag { display: inline-block; margin-top: 8px; font-size: 11.5px; font-family: Consolas, monospace; color: #7a4d12; background: #f7ecdc; border: 1px solid #ecd8b9; border-radius: 999px; padding: 1px 8px; }
+  .step.hl { border-color: var(--gold); }
+  .step.hl .no { background: var(--gold); }
+  .step.key { border-color: var(--brand); }
+  .loopback { margin-top: 16px; position: relative; height: 46px; }
+  .loopback .line { position: absolute; left: 8.3%; right: 8.3%; top: 14px; border-top: 1.8px dashed #b8893a; }
+  .loopback .v-left { position: absolute; left: 8.3%; top: 14px; height: 20px; border-left: 1.8px dashed #b8893a; }
+  .loopback .v-right { position: absolute; right: 8.3%; top: 14px; height: 20px; border-right: 1.8px dashed #b8893a; }
+  .loopback .tip { position: absolute; left: 50%; top: 3px; transform: translateX(-50%); background: var(--paper); padding: 2px 14px; border-radius: 999px; border: 1px solid #ead3ab; font-size: 12.5px; color: #8a6a2c; z-index: 2; }
+  .loopback .cap-l { position: absolute; left: 4.6%; bottom: -2px; font-size: 11.5px; color: #8a6a2c; }
+  .loopback .cap-r { position: absolute; right: 4.2%; bottom: -2px; font-size: 11.5px; color: #8a6a2c; }
+  .side { margin-top: 20px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .card { background: var(--card); border: 1.4px solid var(--line); border-radius: 12px; padding: 12px 16px; }
+  .card .ct { font-size: 15px; font-weight: 800; color: var(--brand); margin-bottom: 5px; display: flex; align-items: center; gap: 8px; }
+  .card .ct i { width: 8px; height: 8px; background: var(--brand-2); border-radius: 2px; display: inline-block; }
+  .card .cb { font-size: 12.6px; line-height: 1.7; color: var(--ink2); }
+  .card .cb b { color: var(--ink); }
+  .foot { margin-top: 18px; display: flex; justify-content: space-between; font-size: 12px; color: #7d8883; }
+</style>
+</head>
+<body>
+<div id="canvas">
+  <div class="head">
+    <div>
+      <div class="title">学习闭环<small>研习 → 判卷 → 归档 → 复现 → 复盘</small></div>
+      <div class="sub">首刷与复现严格分表，复现绝不回写首刷档案；每一步的题目、分数与状态都以数据库和原卷为准</div>
+    </div>
+    <div class="seal">研</div>
+  </div>
+
+  <div class="flow">
+    <div class="step key">
+      <div class="no">1</div>
+      <div class="st">视图研习</div>
+      <div class="desc">打开 <b>研习卷/视图</b>：历年真题卷、课后习题、模拟卷。<br />题单有序，左侧<b>答题卡</b>逐题跳转；支持全题展开、按错题/答对/加星筛选。</div>
+      <span class="tag">view_def · view_item</span>
+    </div>
+    <div class="step">
+      <div class="no">2</div>
+      <div class="st">作答与收录</div>
+      <div class="desc">选择题点选，主观题手写后<b>上传作答图</b>（多图）；作答自动保存，支持按题计时。<br />占位与判卷互不干扰，可随时修改。</div>
+      <span class="tag">study_session_item</span>
+    </div>
+    <div class="step hl">
+      <div class="no">3</div>
+      <div class="st">AI 判卷与讲评</div>
+      <div class="desc">按评分标准<b>逐点给分</b>：判卷依据、错因分析、提分路径、正确答案与 AI 精讲；流式返回。<br />提示词可治理，支持人工改判。</div>
+      <span class="tag">tutor_run · ai_prompt</span>
+    </div>
+    <div class="step key">
+      <div class="no">4</div>
+      <div class="st">首刷档案与错题入池</div>
+      <div class="desc">每题得分、对错、作答与讲评写入 <b>answer_record</b> 首刷档案，不回写不丢失。<br />判错的题目自动进入<b>全局唯一错题库</b>。</div>
+      <span class="tag">answer_record · bank(WRONG)</span>
+    </div>
+    <div class="step hl">
+      <div class="no">5</div>
+      <div class="st">错题复现</div>
+      <div class="desc">按科目独立成轮（不跨科混刷），逐题判定 <b>OK / WRONG / SKIP</b>；<br />支持图片作答 + AI 复核、重新作答盲答态、跳过可撤回。</div>
+      <span class="tag">drill_round · drill_state</span>
+    </div>
+    <div class="step">
+      <div class="no">6</div>
+      <div class="st">复盘统计</div>
+      <div class="desc"><b>统计看板</b>：各卷得分走势、科目模块得分率、题型结构、错题闭环漏斗、累计学习时长。<br />可导出 <b>PDF 批改报告</b> 归档。</div>
+      <span class="tag">stats · report_file</span>
+    </div>
+  </div>
+
+  <div class="loopback">
+    <div class="tip">复现未通过（WRONG）→ 下一轮继续复现；OK 退出队列；首刷档案始终保留</div>
+    <div class="line"></div>
+    <div class="v-left"></div>
+    <div class="v-right"></div>
+    <div class="cap-l">↺ 回到第 2 步 · 重新作答</div>
+    <div class="cap-r">↺ 回到第 5 步 · 再刷一轮</div>
+  </div>
+
+  <div class="side">
+    <div class="card">
+      <div class="ct"><i></i>共享题库 · 题包流通</div>
+      <div class="cb">把整理好的题目<b>发布为不可变「共享包」</b>（快照 + 资产清单）；其他人浏览市场后<b>一键引入</b>，复制为本地副本。原包撤回不影响已引入的题目；可编辑基本信息、撤回后重新上架或归档。</div>
+    </div>
+    <div class="card">
+      <div class="ct"><i></i>危险操作预演 + 回撤</div>
+      <div class="cb">删除题库/题目、移出成员、跨库移动、取消挂载、删除视图：<b>先预演影响统计并二次确认</b>，执行时写入 <b>undo_batch</b> 完整行快照，<b>30 分钟内可一键撤回</b>；跨会话、重启服务后仍可撤。</div>
+    </div>
+    <div class="card">
+      <div class="ct"><i></i>AI 工坊 · 模型与提示词治理</div>
+      <div class="cb">每个用户配置自己的<b>模型与 API Key</b>（加密存储、仅本人可用，系统不提供公共密钥）；提示词走<b>对象化 CRUD + System/User 双模板 + 版本</b>，保证可测试、可回溯。</div>
+    </div>
+  </div>
+
+  <div class="foot">
+    <span>考研书斋 · kaoyan-studio · 学习闭环（2026-12-29）</span>
+    <span>首刷 answer_record ｜ 复现 practice_attempt / drill_state ｜ 互不覆盖</span>
+  </div>
+</div>
+</body>
+</html>

@@ -2,6 +2,8 @@
 
 全新独立前后端工程，题库与视图在数据结构上彻底解耦。**前后端运行分离**：后端 8788 只提供 API 与上传/报告文件，前端由独立静态服务 5180 提供并代理 API。
 
+> 项目详细介绍（含界面截图、系统架构图、核心数据模型图与学习闭环图）：[`docs/introduction.md`](docs/introduction.md)
+
 ## 目录边界
 
 `kaoyan-studio/` 内只放项目文件：
@@ -10,7 +12,7 @@
 kaoyan-studio/
 ├── backend/    Spring Boot 后端源码与 pom.xml
 ├── frontend/   Vue 3 + TypeScript + Vite 前端源码、dist 与依赖
-├── docs/       架构与设计文档
+├── docs/       架构与设计文档；introduction.md 为图文项目介绍，diagrams/ 为图源 HTML，images/ 为插图 PNG
 ├── tools/      启动、构建、回滚、备份等运维脚本
 ├── .gitignore
 └── README.md
