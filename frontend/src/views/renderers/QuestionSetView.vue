@@ -588,6 +588,14 @@ function runInitialBrowseRestore() {
       const box = readScrollContainer()
       if (box && box.scrollHeight > box.clientHeight + 2) {
         box.scrollTop = Math.min(box.scrollHeight - box.clientHeight, Math.max(0, snap.scrollTop))
+        // 存档的 scrollTop 是上次布局下的像素值：限高、字体、窗口尺寸一变就会失准。
+        // 恢复后用同一判定线复核目标题是否真的贴在判定线处，偏离则按题号重新定位，读位置不再受布局参数影响。
+        const el = document.getElementById('qcard-' + qid)
+        if (el) {
+          const line = box.getBoundingClientRect().top + anchorOffsetForBox(box)
+          const off = el.getBoundingClientRect().top - line
+          if (off < -8 || off > 24) positionCardNow(qid)
+        }
       } else positionCardNow(qid)
     }
     if (!exact) ensureInode(qid).catch(() => {})
@@ -640,9 +648,26 @@ watch(qsStickyRef, (el) => {
     qsStickyH.value = 0
   }
 })
-function anchorOffset() { return qsCardAnchor.value }
+/** 吸顶工具条与卡片之间留出的呼吸间距（px）。 */
+const QS_ANCHOR_GAP = 12
+/**
+ * 判定线/定位锚点的唯一来源：按吸顶工具条的「真实几何位置」现算，不再依赖缓存的测高值。
+ * 贴顶时取元素自身高度，未贴顶时取元素底边在容器内的位置，二者取小后加间距——
+ * 这样工具条换行、字体缩放、限高调整、统计文字变长都自动跟随，不会像固定 px 缓存那样漂移。
+ */
+function anchorOffsetForBox(box: HTMLElement | null): number {
+  const boxTop = box ? box.getBoundingClientRect().top : 0
+  const el = qsStickyRef.value
+  if (!el) return QS_SCROLL_ANCHOR_OFFSET
+  const r = el.getBoundingClientRect()
+  const covered = Math.max(0, Math.min(r.height, r.bottom - boxTop))
+  return Math.round(covered + QS_ANCHOR_GAP)
+}
 /** 点击答题卡跳题/用户显式操作后的滚动锁定截止时间戳：跳转、展开与异步重排不得把当前题高亮改回旧题号。 */
 let anchorSpyLockUntil = 0
+/** 用户是否在本次跳题后亲手滚动过：一旦亲手滚动，就不再自动校正位置，避免和用户抢滚动条。 */
+let userScrolledManually = false
+function onUserScrollIntent() { userScrolledManually = true }
 let spyRefreshTimer: any = null
 /** 统一维护「当前题目」：答题卡高亮与浏览位置记忆共用一个出口，避免交互改了计时/记忆却漏掉高亮。 */
 function setCurrentQuestion(id: number | string | null | undefined) {
@@ -679,7 +704,8 @@ function positionCardNow(id: number): boolean {
   if (!el) return false
   const box = findScrollContainer(el)
   if (box) {
-    const delta = el.getBoundingClientRect().top - box.getBoundingClientRect().top - anchorOffset()
+    const boxRect = box.getBoundingClientRect()
+    const delta = el.getBoundingClientRect().top - boxRect.top - anchorOffsetForBox(box)
     box.scrollTop = Math.max(0, box.scrollTop + delta)
   } else el.scrollIntoView({ behavior: 'auto', block: 'start' })
   return true
@@ -693,6 +719,7 @@ function scrollToQ(q: any) {
   cardPage.value = Math.floor(idx / cardPageSize) + 1
   expandedMap[q.id] = true
   anchorSpyLockUntil = Date.now() + 900
+  userScrolledManually = false
   timerFocusQid.value = Number(q.id)
   setCurrentQuestion(q.id)
   showSheetMobile.value = false
@@ -712,6 +739,7 @@ function onCardPageChange(p: number) {
   const first = pagedCards.value[0]
   if (!first) return
   anchorSpyLockUntil = Date.now() + 700
+  userScrolledManually = false
   setCurrentQuestion(first.id)
   scrollCardDomIntoView(first.id)
   setTimeout(() => {
@@ -734,10 +762,9 @@ function computeVisibleCurrent(): number | null {
   const firstEl = document.getElementById('qcard-' + cards[0].id)
   const box = firstEl ? findScrollContainer(firstEl) : null
   const boxRect = box ? box.getBoundingClientRect() : null
-  const vpTop = boxRect ? boxRect.top : 0
   const vpBottom = boxRect ? boxRect.bottom : window.innerHeight
-  // 与 positionCardNow 同一判定线：按容器顶部 + 锚点偏移判断，避免跳题后因视口阈值不一致把高亮算到上一题
-  const line = vpTop + anchorOffset() + 2
+  // 与 positionCardNow 同一判定线：实时读取吸顶工具条的真实底边，避免跳题后因视口阈值不一致把高亮算到上一题
+  const line = (boxRect ? boxRect.top : 0) + anchorOffsetForBox(box) + 2
   const canScroll = box ? box.scrollHeight > box.clientHeight + 2 : document.documentElement.scrollHeight > window.innerHeight + 2
   const atBottom = canScroll && (box
     ? box.scrollTop + box.clientHeight >= box.scrollHeight - 2
@@ -780,10 +807,27 @@ function scheduleSpyRefresh(delay = 80) {
 /** 题卡容器尺寸变化监听：卡片展开/收起、详情与图片异步加载都会重排，需复核当前题。 */
 const qsCardsRef = ref<HTMLElement | null>(null)
 let qsCardsRO: ResizeObserver | null = null
+let cardsRealignTimer: any = null
+/**
+ * 跳题锁定期内若卡片区因展开、详情或图片加载而重排，上方题卡高度变化会把已定位好的目标题挤走。
+ * 此时按当前题重新贴一次判定线（去抖，且只在锁定期内、用户未手动滚动时执行），避免「点过去又被顶偏」。
+ */
+function realignActiveCardIfLocked() {
+  if (!initialPositionSettled || mainTab.value !== 'paper') return
+  if (Date.now() >= anchorSpyLockUntil || userScrolledManually) return
+  const qid = Number(activeAnchorId.value || 0)
+  if (!qid) return
+  if (cardsRealignTimer) clearTimeout(cardsRealignTimer)
+  cardsRealignTimer = setTimeout(() => {
+    cardsRealignTimer = null
+    if (userScrolledManually || Date.now() >= anchorSpyLockUntil) return
+    positionCardNow(qid)
+  }, 130)
+}
 watch(qsCardsRef, (el) => {
   if (qsCardsRO) { qsCardsRO.disconnect(); qsCardsRO = null }
   if (el && typeof ResizeObserver !== 'undefined') {
-    qsCardsRO = new ResizeObserver(() => scheduleSpyRefresh())
+    qsCardsRO = new ResizeObserver(() => { scheduleSpyRefresh(); realignActiveCardIfLocked() })
     qsCardsRO.observe(el)
   }
 })
@@ -1433,6 +1477,9 @@ onMounted(async () => {
   if (qNum) { initialPositionSettled = true; scrollToQById(qNum) }
   else runInitialBrowseRestore()
   window.addEventListener('scroll', onScrollSpy, { passive: true, capture: true })
+  window.addEventListener('wheel', onUserScrollIntent, { passive: true, capture: true })
+  window.addEventListener('touchstart', onUserScrollIntent, { passive: true, capture: true })
+  window.addEventListener('keydown', onUserScrollIntent, { passive: true, capture: true })
   window.addEventListener('pagehide', onPageHide)
   recoverRunningBatch().catch(() => {})
   checkSingleAiRuns().catch(() => {})
@@ -1441,7 +1488,11 @@ onBeforeUnmount(() => {
   saveBrowseSnapshot(true)
   cancelPendingRestore()
   window.removeEventListener('scroll', onScrollSpy, { capture: true })
+  window.removeEventListener('wheel', onUserScrollIntent, { capture: true } as any)
+  window.removeEventListener('touchstart', onUserScrollIntent, { capture: true } as any)
+  window.removeEventListener('keydown', onUserScrollIntent, { capture: true } as any)
   window.removeEventListener('pagehide', onPageHide)
+  if (cardsRealignTimer) { clearTimeout(cardsRealignTimer); cardsRealignTimer = null }
   if (qsStickyRO) { qsStickyRO.disconnect(); qsStickyRO = null }
   if (qsCardsRO) { qsCardsRO.disconnect(); qsCardsRO = null }
   if (spyRefreshTimer) { clearTimeout(spyRefreshTimer); spyRefreshTimer = null }
