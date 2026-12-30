@@ -554,7 +554,10 @@ function onTickTime(id: number, seconds: number) {
 function onReloadInode(id: number) { ensureInode(id, true); refreshDirectorySoft() }
 function onNoteSaved(payload: { questionId: number; noteMd: string }) {
   const si = sessionItemByQid.value.get(Number(payload.questionId))
-  if (si) si.noteMd = payload.noteMd
+  if (si) {
+    si.noteMd = payload.noteMd
+    if (si.review && typeof si.review === 'object') si.review = { ...si.review, noteEditedByUser: true }
+  }
   refreshDirectorySoft().catch(() => {})
 }
 

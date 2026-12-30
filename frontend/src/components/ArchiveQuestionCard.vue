@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
-  NButton, NTag, NModal, NInputNumber, NInput, NSelect, NSkeleton, NSpin, NDescriptions, NDescriptionsItem, NAlert, NTabs, NTab, NPopconfirm, useMessage, useDialog,
+  NButton, NTag, NModal, NInputNumber, NInput, NSelect, NSkeleton, NSpin, NDescriptions, NDescriptionsItem, NAlert, NTabs, NTab, NPopconfirm, NRadioGroup, NRadioButton, useMessage, useDialog,
 } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
 import { questionApi, studyApi, noteApi, sessionApi } from '@/api'
@@ -16,6 +16,7 @@ import OptionContent from './OptionContent.vue'
 import QuestionFigures from './QuestionFigures.vue'
 import ImageAnswerInput from './ImageAnswerInput.vue'
 import { normalizeOptions, isChoiceType, standardLettersFallback, userLettersFromAnswer } from '@/utils/questionOptions'
+import { parseJudgeNote, composeJudgeNoteMarkdown } from '@/utils/judgeNote'
 
 /**
  * 试卷子模块题卡（目录 dentry + inode 按需数据）：
@@ -275,26 +276,10 @@ function onTextAnswer(v: string) {
 }
 
 // ---------------- 四要素讲评拆分 ----------------
-const noteSections = computed(() => {
-  const text = String(rec.value.noteMd || '').trim()
-  if (!text) return []
-  const re = /([①②③④⑤⑥])\s*([^：:\n<]{1,16})[：:]\s*/g
-  const matches = Array.from(text.matchAll(re))
-  if (matches.length < 2) return []
-  const out: { icon: string; title: string; body: string; kind: string }[] = []
-  matches.forEach((m, i) => {
-    const start = (m.index || 0) + m[0].length
-    const end = i + 1 < matches.length ? matches[i + 1].index! : text.length
-    const title = m[2].trim()
-    let kind = 'plain'
-    if (title.includes('断点') || title.includes('错因')) kind = 'loss'
-    else if (title.includes('判定') || title.includes('作答')) kind = 'judge'
-    else if (title.includes('提醒') || title.includes('易错')) kind = 'tip'
-    else if (title.includes('路径') || title.includes('正解')) kind = 'path'
-    out.push({ icon: m[1], title, body: text.slice(start, end).trim(), kind })
-  })
-  return out
-})
+const parsedJudgeNote = computed(() => parseJudgeNote(String(rec.value.noteMd || '')))
+const noteSections = computed(() => parsedJudgeNote.value.sections)
+/** 四要素卡片之后的 Markdown 尾部（如修订后并入讲评全文的「### 详细判分解析」） */
+const judgeNoteTail = computed(() => parsedJudgeNote.value.tail)
 const judgeNoteEdited = computed(() => rec.value.review?.noteEditedByUser === true)
 const reviewExtra = computed(() => {
   const rev = rec.value.review
@@ -477,14 +462,18 @@ async function saveManualScore() {
 }
 
 
-// ---------------- 判卷诊断与讲评修订（支持把内置 AI 讲评改为外部批改报告内容；不改分数/作答/封存状态） ----------------
+// ---------------- 判卷诊断与讲评修订（整块 Markdown：四要素正文 + 详细判分解析 + 具体失分点；不改分数/作答/封存状态） ----------------
 const canEditJudgeNote = computed(() => !props.drillContext && !!props.sessionId && !!props.sessionItem
   && (isGraded.value || !!String(rec.value.noteMd || '').trim()))
 const showNoteModal = ref(false)
 const noteEditVal = ref('')
+const noteEditMode = ref<'edit' | 'split' | 'preview'>('split')
 const noteEditSaving = ref(false)
+const notePreview = computed(() => parseJudgeNote(noteEditVal.value))
 function openNoteEdit() {
-  noteEditVal.value = String(rec.value.noteMd || '')
+  // 编辑器载入「判卷依据」整块内容：正文 + 旧 AI 详细判分解析（HTML→Markdown）+ 未并入正文的失分点
+  noteEditVal.value = composeJudgeNoteMarkdown(rec.value)
+  noteEditMode.value = 'split'
   showNoteModal.value = true
 }
 async function saveNoteEdit() {
@@ -782,6 +771,10 @@ function onHeaderClick() { emit('toggle') }
                 <MarkdownView :text="rec.noteMd" compact />
               </div>
 
+              <div v-if="judgeNoteTail" class="review-extra judge-note-tail">
+                <MarkdownView :text="judgeNoteTail" compact />
+              </div>
+
               <div v-if="reviewExtra" class="review-extra">
                 <div class="muted-sm" style="margin-bottom:4px; font-weight:600">详细判分解析</div>
                 <MarkdownView :text="reviewExtra" compact />
@@ -789,7 +782,7 @@ function onHeaderClick() { emit('toggle') }
                 <div class="fc-title">🔍 具体失分点</div>
                 <ol class="diag-lost-list"><li v-for="(p, i) in extraLostPoints" :key="i">{{ p }}</li></ol>
               </div>
-              <div v-if="!noteSections.length && !rec.noteMd && !reviewExtra" class="muted-sm" style="padding:8px 2px">
+              <div v-if="!noteSections.length && !rec.noteMd && !reviewExtra && !judgeNoteTail" class="muted-sm" style="padding:8px 2px">
                 {{ showGradedStyle ? '本题已判分，暂无四要素讲评文字；可切到「官方答案与评分」核对解析。' : '作答后点击题干下方「判本题」或右上角「判卷」出分；判错的题目会自动进入错题库。' }}
               </div>
             </div>
@@ -924,12 +917,42 @@ function onHeaderClick() { emit('toggle') }
       </template>
     </NModal>
 
-    <!-- 判卷诊断与讲评编辑弹窗 -->
-    <NModal v-model:show="showNoteModal" preset="card" title="编辑判卷诊断与讲评" style="width:min(880px, 94vw)" :bordered="false">
-      <p class="muted-sm" style="margin:0 0 8px; line-height:1.7">
-        可直接修改本题「判卷依据」中的判卷诊断与讲评（支持 Markdown），用于把系统内置 AI 讲评改为导入的外部批改报告内容或手工修订。保存后只更新讲评文字并以此修订稿为准，<b>不改动得分、对错、作答原文与批次封存状态</b>。
-      </p>
-      <MdEditor v-model="noteEditVal" height="420px" placeholder="填写或粘贴本题的判卷诊断与讲评（支持 Markdown）…" />
+    <!-- 判卷诊断与讲评编辑弹窗：整块 Markdown 编辑 + 与判卷依据页同源的实时预览 -->
+    <NModal v-model:show="showNoteModal" preset="card" title="编辑判卷诊断与讲评" style="width:min(1160px, 96vw)" :bordered="false">
+      <div class="note-edit-head">
+        <p class="muted-sm" style="margin:0; line-height:1.7">
+          以下已载入本题「判卷依据」整块分析：四要素讲评、详细判分解析（原 HTML 已转为 Markdown 表格/段落）与具体失分点，均支持 Markdown 编辑与粘贴外部批改报告。保存后只更新讲评并以修订稿为准，<b>不改动得分、对错、作答原文与批次封存状态</b>。
+        </p>
+        <NRadioGroup v-model:value="noteEditMode" size="small" class="note-edit-mode">
+          <NRadioButton value="edit">编辑</NRadioButton>
+          <NRadioButton value="split">分屏预览</NRadioButton>
+          <NRadioButton value="preview">预览</NRadioButton>
+        </NRadioGroup>
+      </div>
+      <div class="note-edit-grid" :class="'mode-' + noteEditMode">
+        <div v-show="noteEditMode !== 'preview'" class="note-edit-pane">
+          <MdEditor v-model="noteEditVal" height="480px" :hide-preview-toggle="true" placeholder="填写或粘贴本题整块判卷诊断与讲评（支持 Markdown 标题、列表、表格、LaTeX 公式与图片）…" />
+        </div>
+        <div v-if="noteEditMode !== 'edit'" class="note-preview-pane">
+          <div class="note-preview-title muted-sm">预览 · 判卷依据页最终展示效果</div>
+          <div class="note-preview-scroll judge-note-preview">
+            <template v-if="notePreview.sections.length">
+              <div v-for="(s, i) in notePreview.sections" :key="i" class="four-card" :class="'fc-' + s.kind">
+                <div class="fc-title">{{ s.icon }} {{ s.title }}</div>
+                <MarkdownView :text="s.body" compact />
+              </div>
+              <div v-if="notePreview.tail" class="review-extra judge-note-tail">
+                <MarkdownView :text="notePreview.tail" compact />
+              </div>
+            </template>
+            <div v-else-if="noteEditVal.trim()" class="four-card fc-judge">
+              <div class="fc-title">📝 判卷诊断与讲评</div>
+              <MarkdownView :text="noteEditVal" compact />
+            </div>
+            <AppEmpty v-else size="small" description="暂无讲评内容，可在左侧直接输入 Markdown" />
+          </div>
+        </div>
+      </div>
       <template #footer>
         <div style="display:flex; justify-content:flex-end; gap:8px">
           <NButton size="small" @click="showNoteModal = false">取消</NButton>
@@ -1054,6 +1077,20 @@ function onHeaderClick() { emit('toggle') }
 .fc-plain { border-color: var(--brand); }
 
 .review-extra { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border-soft); font-size: 13px; }
+.judge-note-tail :deep(.q-md h1), .judge-note-tail :deep(.q-md h2), .judge-note-tail :deep(.q-md h3) { margin-top: 0; }
+.note-edit-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; margin-bottom: 10px; }
+.note-edit-mode { flex: none; }
+.note-edit-grid.mode-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+.note-edit-grid.mode-edit, .note-edit-grid.mode-preview { display: block; }
+.note-edit-pane { min-width: 0; }
+.note-preview-pane { min-width: 0; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--paper-bg); padding: 10px 12px; }
+.note-preview-title { margin-bottom: 8px; font-weight: 600; }
+.note-preview-scroll { height: 480px; overflow-y: auto; padding-right: 4px; }
+@media (max-width: 860px) {
+  .note-edit-head { flex-direction: column; }
+  .note-edit-grid.mode-split { grid-template-columns: 1fr; }
+  .note-preview-scroll { height: auto; max-height: 340px; }
+}
 .mod-src-line { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; color: var(--ink-secondary); margin-bottom: 10px; }
 .note-view-card { background: var(--paper-bg); padding: 12px 14px; border-radius: 8px; border: 1px dashed var(--border-soft); }
 .related-notes-box { margin-top:14px; padding-top:12px; border-top:1px dashed var(--border-soft); }

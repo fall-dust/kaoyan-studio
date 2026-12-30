@@ -46,12 +46,15 @@ const props = withDefaults(defineProps<{
   previewOnly?: boolean
   simple?: boolean
   defaultPreview?: boolean
+  /** 隐藏编辑器内置的预览/仅预览切换（由外层提供与应用同源的自定义预览时使用） */
+  hidePreviewToggle?: boolean
 }>(), {
   height: '320px',
   placeholder: '使用 Markdown 记录题目内容，可直接粘贴或拖入图片…',
   previewOnly: false,
   simple: false,
   defaultPreview: false,
+  hidePreviewToggle: false,
 })
 
 const emit = defineEmits<{ (e: 'update:modelValue', v: string): void }>()
@@ -128,9 +131,13 @@ async function handlePaste(e: ClipboardEvent) {
   }
 }
 
-const toolbarsExclude = computed<ToolbarNames[]>(() => (props.simple
-  ? (['github', 'catalog'] as ToolbarNames[])
-  : (['github', 'catalog', 'html'] as ToolbarNames[])))
+const toolbarsExclude = computed<ToolbarNames[]>(() => {
+  const list: ToolbarNames[] = props.simple
+    ? (['github', 'catalog'] as ToolbarNames[])
+    : (['github', 'catalog', 'html'] as ToolbarNames[])
+  if (props.hidePreviewToggle) list.push('preview', 'previewOnly')
+  return list
+})
 
 // 在默认工具栏的「图片」按钮后插入分隔符与自定义「图片尺寸」按钮（0 对应 #defToolbars 第 1 个子节点）
 const toolbarLayout = computed<ToolbarNames[]>(() => {
