@@ -43,17 +43,6 @@ public class TutorController {
         return ApiResult.ok();
     }
 
-    @PostMapping("/versions/{versionId}/publish")
-    public ApiResult<Map<String, Object>> publish(@PathVariable long versionId) {
-        return ApiResult.ok(tutorService.publishToSystem(versionId));
-    }
-
-    @PostMapping("/versions/{versionId}/unpublish")
-    public ApiResult<Void> unpublish(@PathVariable long versionId) {
-        tutorService.unpublishSystemVersion(versionId);
-        return ApiResult.ok();
-    }
-
     @PostMapping("/runs/{runId}/cancel")
     public ApiResult<Void> cancel(@PathVariable long runId) {
         tutorService.cancelRun(runId);

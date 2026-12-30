@@ -172,14 +172,12 @@ export const backgroundTaskApi = {
 export const tutorApi = {
   overview: (questionId: number) => apiGet<any>(`/api/tutor/question/${questionId}`),
   stepDetail: (stepId: number) => apiGet<any>(`/api/tutor/steps/${stepId}`),
-  generate: async (questionId: number, data: { feedback?: string; share?: boolean }) => {
+  generate: async (questionId: number, data: { feedback?: string }) => {
     const res = await apiPost<any>(`/api/tutor/question/${questionId}/generate`, data)
     notifyBackgroundTaskRefresh()
     return res
   },
   activate: (versionId: number) => apiPost<void>(`/api/tutor/versions/${versionId}/activate`, {}),
-  publish: (versionId: number) => apiPost<any>(`/api/tutor/versions/${versionId}/publish`, {}),
-  unpublish: (versionId: number) => apiPost<void>(`/api/tutor/versions/${versionId}/unpublish`, {}),
   cancel: async (runId: number) => {
     const res = await apiPost<void>(`/api/tutor/runs/${runId}/cancel`, {})
     notifyBackgroundTaskRefresh()
@@ -191,7 +189,7 @@ export const tutorApi = {
     return res
   },
   runs: (limit = 80) => apiGet<any[]>(`/api/tutor/runs?limit=${limit}`),
-  startBatch: async (data: { questionIds: number[]; feedback?: string; share?: boolean; force?: boolean }) => {
+  startBatch: async (data: { questionIds: number[]; feedback?: string; force?: boolean }) => {
     const res = await apiPost<any>('/api/tutor/batch', data)
     notifyBackgroundTaskRefresh()
     return res

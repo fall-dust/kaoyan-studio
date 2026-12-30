@@ -116,13 +116,13 @@ private final QuestionUserMetaMapper metaMapper;
             bankMap.computeIfAbsent(((Number) b.get("qid")).longValue(), k -> new ArrayList<>()).add(ref);
         }
 
-        // AI 精讲角标：本人 USER 生效版或 SYSTEM 公共生效版任一存在即为有精讲（与 TutorService.overview 的 effective 判定口径一致）
+        // AI 精讲角标：只认本人生效的个人精讲（题目私有，精讲不存在全站共享形态；与 TutorService.overview 的 effective 口径一致）
         Set<Long> aiQids = new HashSet<>();
         List<Object> aiArgs = new ArrayList<>();
         aiArgs.add(uid != null ? uid : "__anon__");
         aiArgs.addAll(ids);
         for (Long qid : jdbc.queryForList(
-                "SELECT DISTINCT question_id FROM studio_tutor_doc WHERE is_active=1 AND ((scope='SYSTEM' AND uid='') OR (scope='USER' AND uid=?)) AND question_id IN " + in,
+                "SELECT DISTINCT question_id FROM studio_tutor_doc WHERE is_active=1 AND scope='USER' AND uid=? AND question_id IN " + in,
                 Long.class, aiArgs.toArray())) {
             if (qid != null) aiQids.add(qid);
         }

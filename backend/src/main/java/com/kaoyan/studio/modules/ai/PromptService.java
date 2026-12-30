@@ -135,7 +135,7 @@ public class PromptService implements ApplicationRunner {
     /**
      * 显式指定学习者上下文与是否合并个人定制：
      * - 个人业务调用传目标学习者 uid 且 applyPersonal=true；
-     * - 全站公共精讲（SYSTEM 范围）传 learnerUid=null、applyPersonal=false，避免触发者个人偏好污染共享资产。
+     * - 需要「不合并任何个人定制」的公共渲染传 learnerUid=null、applyPersonal=false。
      */
     public RenderedPrompt renderForLearner(String slotKey, Map<String, Object> vars, String learnerUid, boolean applyPersonal) {
         return render(slotKey, vars, learnerUid, applyPersonal);

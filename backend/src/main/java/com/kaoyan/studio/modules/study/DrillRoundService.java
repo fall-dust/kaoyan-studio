@@ -206,14 +206,14 @@ public class DrillRoundService {
         Map<Long, Map<String, Object>> pInfo = poolService.poolInfoMap(uid, qids);
         Map<Long, List<Map<String, Object>>> tagMap = tagsFor(qids);
         Map<Long, List<String>> bankMap = bankNamesFor(uid, qids);
-        // AI 精讲角标：与 QuestionService.enrich 完全同口径（本人 USER 生效版或 SYSTEM 公共生效版任一存在才算有），
+        // AI 精讲角标：与 QuestionService.enrich 完全同口径（只认本人生效的个人精讲），
         // 不默认点亮——没有生效精讲时页签角标必须不显示。
         Set<Long> aiQids = new HashSet<>();
         List<Object> aiArgs = new ArrayList<>();
         aiArgs.add(uid != null ? uid : "__anon__");
         aiArgs.addAll(qids);
         for (Long qid : jdbc.queryForList(
-                "SELECT DISTINCT question_id FROM studio_tutor_doc WHERE is_active=1 AND ((scope='SYSTEM' AND uid='') OR (scope='USER' AND uid=?)) AND question_id IN (" + in + ")",
+                "SELECT DISTINCT question_id FROM studio_tutor_doc WHERE is_active=1 AND scope='USER' AND uid=? AND question_id IN (" + in + ")",
                 Long.class, aiArgs.toArray())) {
             if (qid != null) aiQids.add(qid);
         }

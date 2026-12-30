@@ -23,7 +23,8 @@ import java.util.regex.Pattern;
  * 核心设计：
  * 1. 每次生成为固定 DAG：facts（读题+视觉读图锚点） → plan（独立推导+按本题定制块序列） → 各定制块写作（并行上下文摘要） → review（交叉核验+定点修订） → 成稿新版本并原子激活。
  * 2. 绝不写回 question.analysis_md / answer_md，原卷解析与 AI 精讲物理隔离；激活/回滚只翻转 is_active 指针，历史版本永不丢失。
- * 3. 双层作用域：scope='USER' 个人精讲（任何登录学习者均可为自己生成，uid 隔离）；scope='SYSTEM' 全站共享精讲（仅 content:write 可发布）。
+ * 3. 单一作用域：scope='USER' 个人精讲（任何登录学习者均可为自己生成，uid 严格隔离）。题目本身私有、不对他人可见，
+ *    因此精讲不存在「全站共享 / 发布到全站」形态；历史遗留的 scope='SYSTEM' 行已由迁移统一停用且不再被任何读取路径读取。
  * 4. 每步模型调用的 prompt / output / reasoning 全部落 studio_tutor_step，支持单步失败重试、中途取消、服务重启恢复。
  */
 @Service
@@ -85,30 +86,22 @@ public class TutorService {
         guard.assertQuestionReadable(questionId);
         String uid = CurrentUser.uid();
         Map<String, Object> out = new LinkedHashMap<>();
-        Map<String, Object> userActive = findActiveDoc(questionId, "USER", uid);
-        Map<String, Object> sysActive = findActiveDoc(questionId, "SYSTEM", "");
+        Map<String, Object> userActive = findActiveDoc(questionId, uid);
         out.put("userActive", userActive);
-        out.put("systemActive", sysActive);
-        out.put("effective", userActive != null ? userActive : sysActive);
-        out.put("effectiveSource", userActive != null ? "USER" : sysActive != null ? "SYSTEM" : "NONE");
-        boolean canShare = guard.canManageContent() || guard.isAdmin();
-        out.put("canShareGlobal", canShare);
+        out.put("effective", userActive);
+        out.put("effectiveSource", userActive != null ? "USER" : "NONE");
 
-        // 普通学习者只看「我的个人版本 + 当前上架的全站共享版」；未上架/已撤回的历史全站版仅内容管理员可见，用于重新上架。
-        String verWhere = canShare ? "(d.scope='SYSTEM' OR (d.scope='USER' AND d.uid=?))" : "(d.scope='USER' AND d.uid=? OR (d.scope='SYSTEM' AND d.is_active=1))";
+        // 精讲是严格私有的：题目本身不对他人可见，所以只列本人的个人版本，没有任何跨人共享形态。
         List<Map<String, Object>> verRows = jdbc.queryForList(
-                "SELECT d.id, d.question_id, d.version_no, d.scope, d.uid, d.run_id, d.label, d.model, d.is_active, d.created_at, " +
-                        "COALESCE(NULLIF(u.display_name,''), u.username, IF(d.uid<>'', d.uid, d.created_by)) AS author_name, u.avatar_url AS author_avatar " +
-                        "FROM studio_tutor_doc d LEFT JOIN studio_sys_user u ON u.id=COALESCE(NULLIF(d.uid,''), d.created_by) " +
-                        "WHERE d.question_id=? AND " + verWhere + " ORDER BY d.id DESC LIMIT 40", questionId, uid);
+                "SELECT d.id, d.question_id, d.version_no, d.scope, d.uid, d.run_id, d.label, d.model, d.is_active, d.created_at " +
+                        "FROM studio_tutor_doc d WHERE d.question_id=? AND d.scope='USER' AND d.uid=? ORDER BY d.id DESC LIMIT 40", questionId, uid);
         for (Map<String, Object> v : verRows) {
-            v.put("mine", uid.equals(String.valueOf(v.get("uid"))));
+            v.put("mine", true);
             v.put("doc", readDocById(((Number) v.get("id")).longValue()));
-            attachVersionRun(v, uid, canShare);
+            attachVersionRun(v);
         }
         out.put("versions", verRows);
-        if (userActive != null) attachVersionRun(userActive, uid, canShare);
-        if (sysActive != null) attachVersionRun(sysActive, uid, canShare);
+        if (userActive != null) attachVersionRun(userActive);
 
         // 取消即完全回退：已取消的运行不再进入面板的最近运行，避免 latestRun 变成 CANCELLED 残留黄条/断点续跑入口；
         // 这样 latestRun 自然回退到生成前的上一次运行，「生成链路」与讲义版本重新对齐。历史审计行仍保留在库中供后台排查。
@@ -134,8 +127,8 @@ public class TutorService {
                 "CHAR_LENGTH(output_text) AS out_len, CHAR_LENGTH(reasoning_text) AS reason_len FROM studio_tutor_step WHERE run_id=? ORDER BY step_order ASC, id ASC", runId);
     }
 
-    /** 给版本附上其生成运行摘要（含步骤列表），使「生成链路」始终对应当前阅读的版本而非最近一次运行。 */
-    private void attachVersionRun(Map<String, Object> v, String viewerUid, boolean canShare) {
+    /** 给自己的个人版本附上其生成运行摘要（含步骤列表），使「生成链路」始终对应当前阅读的版本而非最近一次运行。 */
+    private void attachVersionRun(Map<String, Object> v) {
         if (v == null) return;
         Long runId = v.get("run_id") instanceof Number n ? n.longValue() : null;
         if (runId == null) {
@@ -150,106 +143,39 @@ public class TutorService {
                 runId);
         if (rows.isEmpty()) return;
         Map<String, Object> r = rows.get(0);
-        boolean isOwner = viewerUid.equals(String.valueOf(r.get("uid")));
-        boolean publishedSystem = "SYSTEM".equals(String.valueOf(v.get("scope"))) && toBool(v.get("is_active"));
-        if (!isOwner && !canShare && !publishedSystem) return;
-        if (!isOwner && !canShare) r.put("feedback", ""); // 他人仅看共享版的过程时，不外泄原作者私人重编反馈
         r.put("steps", listStepSummaries(runId));
         v.put("run", r);
     }
 
     public Map<String, Object> stepDetail(long stepId) {
         String uid = CurrentUser.uid();
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT s.*, r.uid AS run_uid, r.question_id AS run_question_id FROM studio_tutor_step s JOIN studio_tutor_run r ON r.id=s.run_id WHERE s.id=?", stepId);
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT s.*, r.uid AS run_uid FROM studio_tutor_step s JOIN studio_tutor_run r ON r.id=s.run_id WHERE s.id=?", stepId);
         if (rows.isEmpty()) throw new BizException(404, "步骤不存在");
         Map<String, Object> s = rows.get(0);
         Object runUid = s.get("run_uid");
-        Object runQuestionId = s.get("run_question_id");
         s.remove("run_uid");
-        s.remove("run_question_id");
-        boolean isOwner = uid.equals(String.valueOf(runUid)) || guard.isAdmin();
-        if (isOwner) return s;
-        // 非本人查看「当前上架的全站共享版」对应步骤：允许看产出，但不公开含首刷档案/私人反馈的 Prompt 与思考原文
-        Object runIdObj = s.get("run_id");
-        Integer publishedCnt = runIdObj instanceof Number rn
-                ? jdbc.queryForObject("SELECT COUNT(*) FROM studio_tutor_doc WHERE run_id=? AND scope='SYSTEM' AND is_active=1", Integer.class, rn.longValue())
-                : 0;
-        if (publishedCnt != null && publishedCnt > 0 && runQuestionId != null) {
-            guard.assertQuestionReadable(((Number) runQuestionId).longValue());
-            Map<String, Object> safe = new LinkedHashMap<>();
-            for (String k : List.of("id", "run_id", "step_key", "title", "step_order", "state", "error_msg", "retry_count", "started_at", "finished_at", "model", "finish_reason", "raw_output_text", "output_text")) {
-                safe.put(k, s.get(k));
-            }
-            safe.put("shared_redacted", true);
-            return safe;
-        }
-        throw new BizException(403, "无权查看他人的生成过程记录");
+        if (uid.equals(String.valueOf(runUid)) || guard.isAdmin()) return s;
+        throw new BizException(403, "只能查看本人精讲生成过程的步骤详情");
     }
 
     public Map<String, Object> versionDetail(long versionId) {
         String uid = CurrentUser.uid();
-        List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT d.*, COALESCE(NULLIF(u.display_name,''), u.username, IF(d.uid<>'', d.uid, d.created_by)) AS author_name, u.avatar_url AS author_avatar " +
-                        "FROM studio_tutor_doc d LEFT JOIN studio_sys_user u ON u.id=COALESCE(NULLIF(d.uid,''), d.created_by) WHERE d.id=?", versionId);
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM studio_tutor_doc WHERE id=?", versionId);
         if (rows.isEmpty()) throw new BizException(404, "版本不存在");
         Map<String, Object> v = rows.get(0);
         boolean mine = uid.equals(String.valueOf(v.get("uid")));
-        if ("USER".equals(v.get("scope")) && !mine) throw new BizException(403, "只能查看本人的个人精讲版本");
+        if (!mine && !guard.isAdmin()) throw new BizException(403, "只能查看本人的个人精讲版本");
         guard.assertQuestionReadable(((Number) v.get("question_id")).longValue());
-        boolean canShare = guard.canManageContent() || guard.isAdmin();
-        if ("SYSTEM".equals(v.get("scope")) && !toBool(v.get("is_active")) && !canShare) {
-            throw new BizException(403, "该全站共享版本已下架");
-        }
         v.put("mine", mine);
         v.put("doc", readDocById(versionId));
-        attachVersionRun(v, uid, canShare);
+        attachVersionRun(v);
         return v;
     }
 
-    /** 把指定的个人版本快照直接发布为全站共享版（不重新调用模型、不消耗 token，原个人版保持不变）。 */
-    public Map<String, Object> publishToSystem(long versionId) {
-        if (!guard.canManageContent() && !guard.isAdmin()) throw new BizException(403, "发布全站共享精讲需要内容管理权限");
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM studio_tutor_doc WHERE id=?", versionId);
-        if (rows.isEmpty()) throw new BizException(404, "版本不存在");
-        Map<String, Object> src = rows.get(0);
-        guard.assertQuestionReadable(((Number) src.get("question_id")).longValue());
-        if ("USER".equals(src.get("scope")) && !CurrentUser.uid().equals(String.valueOf(src.get("uid"))) && !guard.isAdmin()) {
-            throw new BizException(403, "只能发布本人的个人精讲版本");
-        }
-        Map<String, Object> doc = readDocById(versionId);
-        Map<String, Object> newDoc = new LinkedHashMap<>(doc);
-        Map<String, Object> meta = new LinkedHashMap<>();
-        Object mObj = doc.get("meta");
-        if (mObj instanceof Map<?, ?> mm) for (Map.Entry<?, ?> e : mm.entrySet()) if (e.getKey() != null) meta.put(String.valueOf(e.getKey()), e.getValue());
-        meta.put("scope", "SYSTEM");
-        meta.put("publishedFromDocId", versionId);
-        meta.put("publishedFromVersion", src.get("version_no"));
-        newDoc.put("meta", meta);
-        long questionId = ((Number) src.get("question_id")).longValue();
-        final long[] newId = new long[1];
-        tx.executeWithoutResult(st -> {
-            Integer maxV = jdbc.queryForObject("SELECT COALESCE(MAX(version_no),0) FROM studio_tutor_doc WHERE question_id=? AND scope='SYSTEM' AND uid=''", Integer.class, questionId);
-            int vno = (maxV == null ? 0 : maxV) + 1;
-            jdbc.update("UPDATE studio_tutor_doc SET is_active=0 WHERE question_id=? AND scope='SYSTEM' AND uid=''", questionId);
-            String label = "v" + vno + " · " + src.get("model") + ("USER".equals(src.get("scope")) ? "（发布自个人 v" + src.get("version_no") + "）" : "");
-            jdbc.update("INSERT INTO studio_tutor_doc(question_id, version_no, scope, uid, run_id, label, model, doc_json, is_active, created_by) VALUES(?,?,'SYSTEM','',?,?,?,?,1,?)",
-                    questionId, vno, src.get("run_id"), label, src.get("model"), writeJson(newDoc), CurrentUser.uid());
-            newId[0] = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-        });
-        return versionDetail(newId[0]);
-    }
-
-    /** 撤回当前上架的全站共享版（不删除版本，管理员仍可预览或重新上架）。 */
-    public void unpublishSystemVersion(long versionId) {
-        if (!guard.canManageContent() && !guard.isAdmin()) throw new BizException(403, "撤回全站共享精讲需要内容管理权限");
-        int n = jdbc.update("UPDATE studio_tutor_doc SET is_active=0 WHERE id=? AND scope='SYSTEM'", versionId);
-        if (n == 0) throw new BizException("该版本不是全站共享版本，无法撤回共享");
-    }
-
-    private Map<String, Object> findActiveDoc(long questionId, String scope, String uidPart) {
+    private Map<String, Object> findActiveDoc(long questionId, String uid) {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT id, question_id, version_no, scope, uid, run_id, label, model, is_active, created_at FROM studio_tutor_doc " +
-                        "WHERE question_id=? AND scope=? AND uid=? AND is_active=1 ORDER BY version_no DESC LIMIT 1", questionId, scope, uidPart);
+                        "WHERE question_id=? AND scope='USER' AND uid=? AND is_active=1 ORDER BY version_no DESC LIMIT 1", questionId, uid);
         if (rows.isEmpty()) return null;
         Map<String, Object> m = rows.get(0);
         m.put("doc", readDocById(((Number) m.get("id")).longValue()));
@@ -260,10 +186,6 @@ public class TutorService {
     public Map<String, Object> startRun(long questionId, Map<String, Object> body) {
         guard.assertQuestionReadable(questionId);
         String uid = CurrentUser.uid();
-        boolean share = Boolean.TRUE.equals(body.get("share"));
-        if (share && !guard.canManageContent() && !guard.isAdmin()) throw new BizException(403, "共享到全站精讲需要内容管理权限");
-        String scope = share ? "SYSTEM" : "USER";
-        String uidPart = share ? "" : uid;
 
         // 同一题同一用户同一时间只允许一个运行中的任务（超过 30 分钟未推进的遗留任务自动标记中断）
         jdbc.update("UPDATE studio_tutor_step SET state='FAILED', error_msg='超时中断，可重试', finished_at=NOW(3) WHERE state IN ('PENDING','RUNNING') AND run_id IN (SELECT id FROM (SELECT id FROM studio_tutor_run WHERE question_id=? AND uid=? AND state='RUNNING' AND started_at < DATE_SUB(NOW(3), INTERVAL 30 MINUTE)) t)", questionId, uid);
@@ -279,7 +201,7 @@ public class TutorService {
         if (q == null) throw new BizException(404, "题目不存在");
 
         String feedback = body.get("feedback") != null ? String.valueOf(body.get("feedback")).trim() : "";
-        long runIdLong = insertRunRow(questionId, uid, scope, feedback, null, cfg);
+        long runIdLong = insertRunRow(questionId, uid, "USER", feedback, null, cfg);
         Long runId = runIdLong;
 
         runningIds.add(runId);
@@ -290,7 +212,7 @@ public class TutorService {
         Map<String, Object> r = new LinkedHashMap<>();
         r.put("runId", runId);
         r.put("state", "RUNNING");
-        r.put("scope", scope);
+        r.put("scope", "USER");
         r.put("model", cfg.model());
         return r;
     }
@@ -352,9 +274,7 @@ public class TutorService {
 
     public Map<String, Object> startBatch(Map<String, Object> body) {
         String uid = CurrentUser.uid();
-        boolean share = Boolean.TRUE.equals(body.get("share"));
-        if (share && !guard.canManageContent() && !guard.isAdmin()) throw new BizException(403, "共享到全站精讲需要内容管理权限");
-        String scope = share ? "SYSTEM" : "USER";
+        String scope = "USER";
         AiEngine.ProviderConfig cfg = aiService.activeProvider();
         if (cfg == null || cfg.apiKey() == null || cfg.apiKey().isBlank()) {
             throw new BizException(AiEngine.NO_PRIVATE_KEY_MSG);
@@ -382,7 +302,7 @@ public class TutorService {
             it.put("questionId", qid);
             it.put("runId", null);
             it.put("docVersionId", null);
-            if (!force && (findActiveDoc(qid, "USER", uid) != null || findActiveDoc(qid, "SYSTEM", "") != null)) {
+            if (!force && findActiveDoc(qid, uid) != null) {
                 it.put("status", "SKIPPED");
                 it.put("message", "已有生效 AI 精讲");
             } else {
@@ -936,8 +856,7 @@ public class TutorService {
         List<String> imageUrls = extractImageUrls(q);
         String stemContext = buildQuestionContext(q, run, imageUrls, false);
         String contextHead = buildQuestionContext(q, run, imageUrls, true);
-        boolean tutorSystemScope = "SYSTEM".equals(String.valueOf(run.get("scope")));
-        String tutorLearnerUid = tutorSystemScope ? null : String.valueOf(run.get("uid"));
+        String tutorLearnerUid = String.valueOf(run.get("uid"));
 
         switch (stepKey) {
             case "facts" -> {
@@ -945,7 +864,7 @@ public class TutorService {
                 vars.put("subjectCode", q.getSubjectCode());
                 vars.put("questionContext", stemContext);
                 vars.put("stem", nvl(q.getStemMd()));
-                PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_facts", vars, tutorLearnerUid, !tutorSystemScope);
+                PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_facts", vars, tutorLearnerUid, true);
                 String sys = rp.system();
                 String p = rp.user();
                 saveInputPrompt(runId, stepKey, sys, p);
@@ -961,9 +880,7 @@ public class TutorService {
             }
             case "plan" -> {
                 String factsJson = run.get("facts_json") != null ? String.valueOf(run.get("facts_json")) : "{}";
-                String personalCtx = "SYSTEM".equals(String.valueOf(run.get("scope")))
-                        ? "（全站公共精讲：面向全体考生做通用讲解，不引用任何个人首刷得分、作答或私人评语）"
-                        : personalAnswerContext(q.getId(), String.valueOf(run.get("uid")));
+                String personalCtx = personalAnswerContext(q.getId(), String.valueOf(run.get("uid")));
                 Map<String, Object> vars = new LinkedHashMap<>();
                 vars.put("subjectCode", q.getSubjectCode());
                 vars.put("questionContext", contextHead);
@@ -973,7 +890,7 @@ public class TutorService {
                 vars.put("personalCtx", personalCtx);
                 vars.put("feedback", feedback.isBlank() ? "无" : feedback);
                 vars.put("imageUrlsJson", writeJson(imageUrls));
-                PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_plan", vars, tutorLearnerUid, !tutorSystemScope);
+                PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_plan", vars, tutorLearnerUid, true);
                 String sys = rp.system();
                 String p = rp.user();
                 saveInputPrompt(runId, stepKey, sys, p);
@@ -1053,7 +970,7 @@ public class TutorService {
                 vars.put("factsJson", factsJson);
                 vars.put("feedback", feedback.isBlank() ? "无" : feedback);
                 vars.put("blocksBrief", brief.toString());
-                PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_review", vars, tutorLearnerUid, !tutorSystemScope);
+                PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_review", vars, tutorLearnerUid, true);
                 String sys = rp.system();
                 String p = rp.user();
                 saveInputPrompt(runId, stepKey, sys, p);
@@ -1097,9 +1014,7 @@ public class TutorService {
                     }
                     String factsJson = run.get("facts_json") != null ? String.valueOf(run.get("facts_json")) : "{}";
                     String derived = String.valueOf(readRunJsonMap(runId, "derived_json").getOrDefault("derivedAnswer", ""));
-                    String personalCtx = "SYSTEM".equals(String.valueOf(run.get("scope")))
-                        ? "（全站公共精讲：面向全体考生做通用讲解，不引用任何个人首刷得分、作答或私人评语）"
-                        : personalAnswerContext(q.getId(), String.valueOf(run.get("uid")));
+                    String personalCtx = personalAnswerContext(q.getId(), String.valueOf(run.get("uid")));
 
                     String diagramSpec = spec != null ? String.valueOf(spec.getOrDefault("diagramSpec", "")) : "";
                     String diagramReason = spec != null ? String.valueOf(spec.getOrDefault("diagramReason", "")) : "";
@@ -1124,7 +1039,7 @@ public class TutorService {
                     vars.put("needDiagram", String.valueOf(needDia));
                     vars.put("diagramReason", diagramReason);
                     vars.put("diagramSpec", diagramSpec.isBlank() ? "本块核心几何/结构关系及事实锚点中的关键数值" : diagramSpec);
-                    PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_write", vars, tutorLearnerUid, !tutorSystemScope);
+                    PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_write", vars, tutorLearnerUid, true);
                     String sys = rp.system();
                     String p = rp.user();
                     saveInputPrompt(runId, stepKey, sys, p);
@@ -1160,7 +1075,7 @@ public class TutorService {
                     vars.put("diagramReason", reason);
                     vars.put("diagramSpec", diagramSpec.isBlank() ? "本块核心几何/结构关系及关键标注" : diagramSpec);
                     vars.put("body", body);
-                    PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_fixdia", vars, tutorLearnerUid, !tutorSystemScope);
+                    PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_fixdia", vars, tutorLearnerUid, true);
                     String sys = rp.system();
                     String p = rp.user();
                     saveInputPrompt(runId, stepKey, sys, p);
@@ -1217,7 +1132,7 @@ public class TutorService {
                     vars.put("instruction", instruction);
                     vars.put("oldDiagramCount", String.valueOf(oldDiagrams.size()));
                     vars.put("oldBody", oldBodyPlain);
-                    PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_fix", vars, tutorLearnerUid, !tutorSystemScope);
+                    PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_fix", vars, tutorLearnerUid, true);
                     String sys = rp.system();
                     String p = rp.user();
                     saveInputPrompt(runId, stepKey, sys, p);
@@ -1301,8 +1216,7 @@ public class TutorService {
             Map<String, Object> run = jdbc.queryForMap("SELECT * FROM studio_tutor_run WHERE id=? FOR UPDATE", runId);
             if (!"RUNNING".equals(String.valueOf(run.get("state"))) || toBool(run.get("cancel_requested"))) return;
             long questionId = ((Number) run.get("question_id")).longValue();
-            String scope = String.valueOf(run.get("scope"));
-            String uidPart = "SYSTEM".equals(scope) ? "" : String.valueOf(run.get("uid"));
+            String uidPart = String.valueOf(run.get("uid"));
 
             List<Map<String, Object>> draft = draftBlocks(runId);
             Map<String, Object> plan = readRunJsonMap(runId, "plan_json");
@@ -1337,7 +1251,7 @@ public class TutorService {
             Map<String, Object> meta = new LinkedHashMap<>();
             meta.put("model", String.valueOf(run.get("model")));
             meta.put("runId", runId);
-            meta.put("scope", scope);
+            meta.put("scope", "USER");
             meta.put("visionUsed", toBool(run.get("vision_used")));
             meta.put("derivedAnswer", derived.get("derivedAnswer"));
             meta.put("officialMatch", derived.get("officialMatch"));
@@ -1346,12 +1260,12 @@ public class TutorService {
             doc.put("meta", meta);
             doc.put("blocks", ordered);
 
-            Integer maxV = jdbc.queryForObject("SELECT COALESCE(MAX(version_no),0) FROM studio_tutor_doc WHERE question_id=? AND scope=? AND uid=?", Integer.class, questionId, scope, uidPart);
+            Integer maxV = jdbc.queryForObject("SELECT COALESCE(MAX(version_no),0) FROM studio_tutor_doc WHERE question_id=? AND scope='USER' AND uid=?", Integer.class, questionId, uidPart);
             int vno = (maxV == null ? 0 : maxV) + 1;
-            jdbc.update("UPDATE studio_tutor_doc SET is_active=0 WHERE question_id=? AND scope=? AND uid=?", questionId, scope, uidPart);
+            jdbc.update("UPDATE studio_tutor_doc SET is_active=0 WHERE question_id=? AND scope='USER' AND uid=?", questionId, uidPart);
             String label = "v" + vno + " · " + (String.valueOf(run.get("model"))) + (run.get("feedback") != null && !String.valueOf(run.get("feedback")).isBlank() ? " · 按反馈优化" : "");
-            jdbc.update("INSERT INTO studio_tutor_doc(question_id, version_no, scope, uid, run_id, label, model, doc_json, is_active, created_by) VALUES(?,?,?,?,?,?,?,?,1,?)",
-                    questionId, vno, scope, uidPart, runId, label, String.valueOf(run.get("model")), writeJson(doc), uidPart.isBlank() ? String.valueOf(run.get("uid")) : uidPart);
+            jdbc.update("INSERT INTO studio_tutor_doc(question_id, version_no, scope, uid, run_id, label, model, doc_json, is_active, created_by) VALUES(?,?,'USER',?,?,?,?,?,1,?)",
+                    questionId, vno, uidPart, runId, label, String.valueOf(run.get("model")), writeJson(doc), uidPart);
             Long vid = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
             jdbc.update("UPDATE studio_tutor_run SET state='SUCCESS', doc_version_id=?, current_step='已完成', finished_at=NOW(3) WHERE id=?", vid, runId);
         });
@@ -1362,12 +1276,8 @@ public class TutorService {
         if (rows.isEmpty()) throw new BizException(404, "版本不存在");
         Map<String, Object> v = rows.get(0);
         String uid = CurrentUser.uid();
-        String scope = String.valueOf(v.get("scope"));
-        if ("SYSTEM".equals(scope)) {
-            if (!guard.canManageContent() && !guard.isAdmin()) throw new BizException(403, "切换全站共享精讲需要内容管理权限");
-        } else {
-            if (!uid.equals(String.valueOf(v.get("uid")))) throw new BizException(403, "只能切换自己的个人精讲版本");
-        }
+        String scope = "USER";
+        if (!uid.equals(String.valueOf(v.get("uid")))) throw new BizException(403, "只能切换自己的个人精讲版本");
         tx.executeWithoutResult(st -> {
             jdbc.update("UPDATE studio_tutor_doc SET is_active=0 WHERE question_id=? AND scope=? AND uid=?",
                     v.get("question_id"), scope, v.get("uid"));

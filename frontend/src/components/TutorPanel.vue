@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   NButton, NSpace, NTag, NAlert, NSpin, NModal, NInput, NProgress, NTabs, NTab,
-  NRadioGroup, NRadioButton, NPopconfirm, NSelect, NSwitch,
+  NPopconfirm, NSelect, NSwitch,
   useMessage,
 } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
@@ -29,7 +29,6 @@ const showVersions = ref(false)
 const showGenModal = ref(false)
 const genFeedback = ref('')
 const genError = ref('')
-const viewSource = ref<'user' | 'system'>('user')
 // 防膨胀阅读控制：默认单块阅读（一次只展示一个讲义块），可切全文连读或进右侧大抽屉沉浸阅读
 const fullTextMode = ref(false)
 const activeBlockIdx = ref(0)
@@ -50,11 +49,7 @@ let pollTimer: any = null
 let lastRunningEmitted = false
 const runStateSeen = new Map<number, string>()
 
-const activeDisplayDoc = computed<any>(() => {
-  if (ov.value?.userActive && viewSource.value === 'user') return ov.value.userActive
-  if (ov.value?.systemActive && viewSource.value === 'system') return ov.value.systemActive
-  return ov.value?.userActive || ov.value?.systemActive || null
-})
+const activeDisplayDoc = computed<any>(() => ov.value?.userActive || null)
 const currentDocRow = computed<any>(() => previewVer.value || activeDisplayDoc.value)
 const blocks = computed<any[]>(() => {
   const doc = currentDocRow.value?.doc
@@ -75,8 +70,7 @@ const viewRun = computed<any>(() => {
   if (!d) return latestRun.value?.state === 'SUCCESS' ? latestRun.value : null
   return null
 })
-const userVersions = computed<any[]>(() => (ov.value?.versions || []).filter((v: any) => v.scope === 'USER'))
-const systemVersions = computed<any[]>(() => (ov.value?.versions || []).filter((v: any) => v.scope === 'SYSTEM'))
+const userVersions = computed<any[]>(() => ov.value?.versions || [])
 const chainRun = computed<any>(() => {
   const runs = [...(ov.value?.recentRuns || [])]
   if (currentDocRow.value?.run) runs.push(currentDocRow.value.run)
@@ -129,21 +123,13 @@ function stepElapsed(s: any) {
 }
 function isVersionActive(v: any) {
   if (!ov.value) return false
-  return ov.value.userActive?.id === v.id || ov.value.systemActive?.id === v.id
-}
-function canActivateVer(v: any) {
-  if (v.scope === 'USER') return true
-  return Boolean(ov.value?.canShareGlobal)
+  return ov.value.userActive?.id === v.id
 }
 
 async function load(silent = false) {
   if (!silent) loading.value = true
   try {
     const data = await tutorApi.overview(props.questionId)
-    const savedSrc = localStorage.getItem(`tutor_view_src_${props.questionId}`)
-    if (viewSource.value === 'user' && savedSrc !== 'user' && savedSrc === 'system' && data.systemActive) viewSource.value = 'system'
-    else if (viewSource.value === 'user' && !data.userActive && data.systemActive) viewSource.value = 'system'
-    else if (viewSource.value === 'system' && !data.systemActive && data.userActive) viewSource.value = 'user'
     ov.value = data
     for (const r of (data.recentRuns || [])) {
       const prev = runStateSeen.get(Number(r.id))
@@ -252,44 +238,12 @@ function openGenerate() {
   showGenModal.value = true
 }
 
-function setViewSource(s: 'user' | 'system') {
-  viewSource.value = s
-  localStorage.setItem(`tutor_view_src_${props.questionId}`, s)
-  previewVer.value = null
-}
-
 function isViewingVersion(v: any) {
   return currentDocRow.value && Number(currentDocRow.value.id) === Number(v.id)
 }
 
 function errMsg(e: any, fallback: string) {
   return e?.response?.data?.message || e?.message || fallback
-}
-
-async function onPublish(v: any) {
-  busy.value = true
-  try {
-    const nv = await tutorApi.publish(v.id)
-    viewSource.value = 'system'
-    localStorage.setItem(`tutor_view_src_${props.questionId}`, 'system')
-    previewVer.value = null
-    showVersions.value = false
-    await load(true)
-    message.success(`已发布为全站共享 v${nv.version_no}（直接复用内容快照，未调用模型），原个人版保留`)
-  } catch (e: any) { message.error(errMsg(e, '发布到全站失败')) }
-  finally { busy.value = false }
-}
-
-async function onUnpublish(v: any) {
-  busy.value = true
-  try {
-    await tutorApi.unpublish(v.id)
-    if (viewSource.value === 'system') viewSource.value = 'user'
-    previewVer.value = null
-    await load(true)
-    message.success('已撤回该全站共享版；学习者将不再看到它，你仍可在本列表中预览或重新上架')
-  } catch (e: any) { message.error(errMsg(e, '撤回共享失败')) }
-  finally { busy.value = false }
 }
 
 // 生成接口成功后立刻把新任务（含新的步骤列表）放到 recentRuns 首位，
@@ -329,7 +283,7 @@ async function submitGenerate() {
   genError.value = ''
   previewVer.value = null
   try {
-    const res = await tutorApi.generate(props.questionId, { feedback, share: false })
+    const res = await tutorApi.generate(props.questionId, { feedback })
     applyStartedRun(res, feedback)
     showGenModal.value = false
     message.success('已开始生成 AI 精讲，已在「生成链路」为你打开实时过程')
@@ -374,18 +328,14 @@ async function onRetry(runId: number, stepKey?: string) {
   } catch (e: any) { message.error(e?.message || '重试失败') }
 }
 
-async function onActivate(versionId: number, targetSource?: 'user' | 'system') {
+async function onActivate(versionId: number) {
   busy.value = true
   try {
     await tutorApi.activate(versionId)
-    if (targetSource) {
-      viewSource.value = targetSource
-      localStorage.setItem(`tutor_view_src_${props.questionId}`, targetSource)
-    }
     previewVer.value = null
     showVersions.value = false
     await load(true)
-    message.success(targetSource === 'system' ? '已设为全站生效共享版，所有学习者将看到这一版' : '已切换生效版本，旧版本仍完整保留可随时回滚')
+    message.success('已切换生效版本，旧版本仍完整保留可随时回滚')
   } catch (e: any) { message.error(errMsg(e, '切换版本失败')) }
   finally { busy.value = false }
 }
@@ -509,15 +459,11 @@ onBeforeUnmount(() => { if (pollTimer) clearTimeout(pollTimer); if (scrollRaf) c
 <template>
   <div ref="wrapEl" class="tp-wrap" @scroll.capture.passive="onWrapScroll">
     <NSpin :show="loading">
-      <!-- 顶部工具行：一行收敛版本/来源/核对状态与操作，把首屏空间还给讲义正文 -->
+      <!-- 顶部工具行：一行收敛版本/核对状态与操作，把首屏空间还给讲义正文 -->
       <div class="tp-bar">
         <div class="tp-meta">
           <template v-if="currentDocRow">
-            <NRadioGroup v-if="ov?.userActive && ov?.systemActive && !previewVer" size="small" :value="viewSource" class="tp-src-switch" @update:value="(s: any) => setViewSource(s)">
-              <NRadioButton value="user">个人 v{{ ov.userActive.version_no }}</NRadioButton>
-              <NRadioButton value="system">全站 v{{ ov.systemActive.version_no }}</NRadioButton>
-            </NRadioGroup>
-            <span v-else class="tp-meta-src">{{ currentDocRow.scope === 'USER' ? '个人精讲' : '全站共享' }}</span>
+            <span class="tp-meta-src">{{ previewVer ? '预览个人精讲' : '我的个人精讲' }}</span>
             <span class="tp-meta-sep">·</span>
             <span :title="currentDocRow.created_at ? '生成于 ' + fmtTime(currentDocRow.created_at) : ''">v{{ currentDocRow.version_no }}</span>
             <template v-if="currentDocRow.model">
@@ -529,7 +475,7 @@ onBeforeUnmount(() => { if (pollTimer) clearTimeout(pollTimer); if (scrollRaf) c
           <span v-else class="tp-meta-empty">尚未生成新版 AI 精讲（原卷解析与官方答案保持原样）</span>
         </div>
         <div class="tp-ops">
-          <NButton v-if="(ov?.versions || []).length || ov?.canShareGlobal" size="small" quaternary @click="showVersions = true">版本({{ (ov?.versions || []).length }})</NButton>
+          <NButton v-if="(ov?.versions || []).length" size="small" quaternary @click="showVersions = true">版本({{ (ov?.versions || []).length }})</NButton>
           <NButton v-if="blocks.length" size="small" quaternary @click="openReaderModal">弹窗阅读</NButton>
           <NButton v-if="blocks.length" size="small" quaternary @click="copyMarkdown">复制讲义</NButton>
           <NButton size="small" :type="isRunning ? 'info' : 'default'" :quaternary="!isRunning" :secondary="isRunning" :title="isRunning ? '本题正在生成精讲，点击查看实时生成链路与思考/产出' : '查看当前这份讲义对应的生成步骤与思考过程'" @click="openStepsModal()">
@@ -544,20 +490,10 @@ onBeforeUnmount(() => { if (pollTimer) clearTimeout(pollTimer); if (scrollRaf) c
       <!-- 版本预览提示条 -->
       <NAlert v-if="previewVer" type="warning" :bordered="false" class="tp-alert">
         <div class="tp-row-between">
-          <span>正在预览{{ previewVer.scope === 'USER' ? '个人版本' : '全站共享版本' }} v{{ previewVer.version_no }}（{{ previewVer.label }}），尚未改变生效或共享状态。</span>
+          <span>正在预览个人版本 v{{ previewVer.version_no }}（{{ previewVer.label }}），尚未改变生效版本。</span>
           <NSpace size="small">
             <NButton size="tiny" quaternary @click="previewVer = null">回到当前版本</NButton>
-            <NButton v-if="previewVer.scope === 'USER' && !isVersionActive(previewVer)" size="tiny" type="primary" secondary :loading="busy" @click="onActivate(previewVer.id, 'user')">设为我的默认</NButton>
-            <template v-if="previewVer.scope === 'SYSTEM'">
-              <NButton v-if="previewVer.is_active" size="tiny" secondary @click="previewVer = null; setViewSource('system')">查看该全站版</NButton>
-              <NButton v-if="ov?.canShareGlobal && previewVer.is_active" size="tiny" type="warning" secondary :loading="busy" @click="onUnpublish(previewVer)">撤回全站共享</NButton>
-            </template>
-            <NPopconfirm v-if="ov?.canShareGlobal && previewVer.scope === 'USER'" @positive-click="onPublish(previewVer)">
-              <template #trigger>
-                <NButton size="tiny" type="primary" secondary :loading="busy">发布到全站</NButton>
-              </template>
-              直接把这版内容发布为全站共享版？不会重新生成，你的个人版保留。
-            </NPopconfirm>
+            <NButton v-if="!isVersionActive(previewVer)" size="tiny" type="primary" secondary :loading="busy" @click="onActivate(previewVer.id)">设为我的默认</NButton>
           </NSpace>
         </div>
       </NAlert>
@@ -632,7 +568,7 @@ onBeforeUnmount(() => { if (pollTimer) clearTimeout(pollTimer); if (scrollRaf) c
         </NAlert>
         <div class="tp-label">你的特别要求（可选，如“重点讲第二问的放缩”“补一张受力分析示意图”）：</div>
         <NInput v-model:value="genFeedback" type="textarea" :rows="4" placeholder="留空则由模型按本题特点自主设计讲义结构…" />
-        <div class="muted-sm" style="margin-top:8px; font-size:12px">生成结果默认只写入你的个人精讲；如需共享给全站，生成后在「版本」列表点「发布到全站」即可，无需重新生成。</div>
+        <div class="muted-sm" style="margin-top:8px; font-size:12px">生成结果只写入你的个人精讲（仅你本人可见，题目与精讲都不会共享给他人）。</div>
         <div class="tp-modal-ops">
           <NButton @click="showGenModal = false">取消</NButton>
           <NButton type="primary" :loading="busy" @click="submitGenerate">开始生成</NButton>
@@ -640,57 +576,26 @@ onBeforeUnmount(() => { if (pollTimer) clearTimeout(pollTimer); if (scrollRaf) c
       </div>
     </NModal>
 
-    <!-- 版本与共享管理弹窗：生成归个人、共享按版本发布/撤回，无需重跑模型 -->
-    <NModal v-model:show="showVersions" preset="card" title="版本与共享管理" style="width: min(760px, 95vw)" :bordered="false">
+    <!-- 我的精讲版本弹窗：全部为本人的私人版本，按需设为默认或回滚，无需重跑模型 -->
+    <NModal v-model:show="showVersions" preset="card" title="我的精讲版本" style="width: min(760px, 95vw)" :bordered="false">
       <div class="tp-ver-wrap">
         <div class="tp-ver-sec-title">我的个人精讲（仅自己可见）</div>
         <div v-if="userVersions.length" class="tp-ver-list">
           <div v-for="v in userVersions" :key="v.id" class="tp-ver-item">
             <div class="tp-ver-main">
               <div>
-                <b>个人 v{{ v.version_no }}</b>
+                <b>v{{ v.version_no }}</b>
                 <NTag v-if="ov?.userActive?.id === v.id" size="tiny" type="success" :bordered="false" style="margin-left:6px">我的默认</NTag>
               </div>
               <div class="muted-sm" style="margin-top:4px">{{ v.label }} · {{ fmtTime(v.created_at) }}</div>
             </div>
             <NSpace size="small" align="center">
               <NButton size="tiny" secondary @click="previewVersion(v)">{{ isViewingVersion(v) ? '回到默认' : '预览' }}</NButton>
-              <NButton v-if="ov?.userActive?.id !== v.id" size="tiny" secondary :loading="busy" @click="onActivate(v.id, 'user')">设为我的默认</NButton>
-              <NPopconfirm v-if="ov?.canShareGlobal" @positive-click="onPublish(v)">
-                <template #trigger>
-                  <NButton size="tiny" type="primary" secondary :loading="busy">发布到全站</NButton>
-                </template>
-                把这版直接发布为新的全站共享版？不会重新生成、不消耗模型调用，原个人版保留。
-              </NPopconfirm>
+              <NButton v-if="ov?.userActive?.id !== v.id" size="tiny" secondary :loading="busy" @click="onActivate(v.id)">设为我的默认</NButton>
             </NSpace>
           </div>
         </div>
         <div v-else class="muted-sm" style="padding:6px 0 10px">还没有个人精讲版本，可点击「生成 AI 精讲」创建。</div>
-
-        <div class="tp-ver-sec-title" style="margin-top:14px">全站共享精讲（所有能读到本题的学习者可见）</div>
-        <div v-if="systemVersions.length" class="tp-ver-list">
-          <div v-for="v in systemVersions" :key="v.id" class="tp-ver-item">
-            <div class="tp-ver-main">
-              <div>
-                <b>全站 v{{ v.version_no }}</b>
-                <NTag v-if="v.is_active" size="tiny" type="success" :bordered="false" style="margin-left:6px">当前全站生效</NTag>
-                <NTag v-else size="tiny" :bordered="false" style="margin-left:6px">未上架 / 已撤回</NTag>
-              </div>
-              <div class="muted-sm" style="margin-top:4px">{{ v.label }} · {{ fmtTime(v.created_at) }}</div>
-            </div>
-            <NSpace size="small" align="center">
-              <NButton size="tiny" secondary @click="previewVersion(v)">预览</NButton>
-              <NButton v-if="!v.is_active" size="tiny" type="primary" secondary :loading="busy" @click="onActivate(v.id, 'system')">设为全站生效</NButton>
-              <NPopconfirm v-if="v.is_active && ov?.canShareGlobal" @positive-click="onUnpublish(v)">
-                <template #trigger>
-                  <NButton size="tiny" type="warning" secondary :loading="busy">撤回共享</NButton>
-                </template>
-                撤回后其他学习者将不再看到这版全站共享精讲（记录保留，可重新上架）。确定撤回？
-              </NPopconfirm>
-            </NSpace>
-          </div>
-        </div>
-        <div v-else class="muted-sm" style="padding:6px 0 10px">当前本题还没有全站共享精讲；可在上方选择任一我的个人版本点击「发布到全站」。</div>
       </div>
     </NModal>
 
@@ -720,7 +625,7 @@ onBeforeUnmount(() => { if (pollTimer) clearTimeout(pollTimer); if (scrollRaf) c
         <div class="tp-chain-subbar">
           <span class="muted-sm">
             <template v-if="viewRun && Number(chainRun.id) === Number(viewRun.id) && currentDocRow">
-              当前查看运行对应当前阅读讲义：{{ currentDocRow.scope === 'SYSTEM' ? '全站共享' : '个人精讲' }} v{{ currentDocRow.version_no }}
+              当前查看运行对应当前阅读讲义：个人精讲 v{{ currentDocRow.version_no }}
             </template>
             <template v-else-if="isRunning && Number(chainRun.id) !== Number(viewRun?.id)">
               正在展示本题最新运行 #{{ chainRun.id }}（与当前讲义运行 #{{ viewRun?.id || '—' }} 区分）
@@ -776,11 +681,8 @@ onBeforeUnmount(() => { if (pollTimer) clearTimeout(pollTimer); if (scrollRaf) c
                   错误原文：{{ chainStepDetail.error_msg }}
                   <NButton v-if="chainStepDetail.state === 'FAILED' && !isRunning" size="tiny" type="primary" secondary style="margin-left:8px" @click="onRetry(chainRun.id, chainStepDetail.step_key)">重试本步</NButton>
                 </NAlert>
-                <NAlert v-if="chainStepDetail.shared_redacted" type="info" :bordered="false" style="margin-bottom:8px">
-                  这是共享精讲的过程记录。为保护原作者的首刷得分、个人作答与私人修改反馈，思考原文与 Prompt 不公开；下方仅展示模型产出原文。
-                </NAlert>
-                <div class="tp-live-grid" :class="{ 'one-col': chainStepDetail.shared_redacted }">
-                  <div v-if="!chainStepDetail.shared_redacted" class="tp-live-card">
+                <div class="tp-live-grid">
+                  <div class="tp-live-card">
                     <div class="tp-live-head">
                       <span>模型思考过程（reasoning_content 原文）</span>
                       <span v-if="expandedStepIsRunning" class="tp-live-badge">● 实时更新中</span>
@@ -797,7 +699,7 @@ onBeforeUnmount(() => { if (pollTimer) clearTimeout(pollTimer); if (scrollRaf) c
                     <div v-else class="tp-fact-none" style="margin:10px">{{ expandedStepIsRunning ? '尚未开始输出正文（模型仍在思考阶段）…' : '（暂无产出原文）' }}</div>
                   </div>
                 </div>
-                <details v-if="!chainStepDetail.shared_redacted && chainStepDetail.input_prompt" class="tp-live-extra">
+                <details v-if="chainStepDetail.input_prompt" class="tp-live-extra">
                   <summary>展开查看完整输入 Prompt（System + User 原文）</summary>
                   <pre class="tp-reason-box" style="max-height:240px; margin-top:6px">{{ chainStepDetail.input_prompt }}</pre>
                 </details>
@@ -819,7 +721,7 @@ onBeforeUnmount(() => { if (pollTimer) clearTimeout(pollTimer); if (scrollRaf) c
         <div class="tp-rm-head">
           <b>AI 精讲讲义</b>
           <NTag size="tiny" :type="previewVer ? 'warning' : 'primary'" :bordered="false">
-            {{ previewVer ? '预览 ' : '' }}{{ currentDocRow?.scope === 'SYSTEM' ? '全站共享' : '个人精讲' }} v{{ currentDocRow?.version_no || '' }}
+            {{ previewVer ? '预览 ' : '' }}个人精讲 v{{ currentDocRow?.version_no || '' }}
           </NTag>
           <span class="tp-rm-sub">{{ currentDocRow?.model || '' }}<template v-if="docMeta.officialMatch === true"> · ✓ 与官方答案核对一致</template></span>
         </div>
@@ -839,7 +741,7 @@ onBeforeUnmount(() => { if (pollTimer) clearTimeout(pollTimer); if (scrollRaf) c
         <div ref="rmScrollRef" class="tp-rm-scroll" @scroll.passive="onReaderScroll">
           <NAlert v-if="previewVer" type="warning" :bordered="false" style="margin-bottom:12px">
             正在预览历史版本 v{{ previewVer.version_no }}（当前尚未改变生效版本）
-            <NButton v-if="canActivateVer(previewVer) && (previewVer.scope !== 'SYSTEM' || ov?.canShareGlobal)" size="tiny" type="primary" secondary style="margin-left:10px" @click="onActivate(previewVer.id, previewVer.scope === 'SYSTEM' ? 'system' : 'user')">{{ previewVer.scope === 'SYSTEM' ? '设为全站生效' : '设为我的默认' }}</NButton>
+            <NButton v-if="!isVersionActive(previewVer)" size="tiny" type="primary" secondary style="margin-left:10px" @click="onActivate(previewVer.id)">设为我的默认</NButton>
           </NAlert>
           <article class="tp-doc">
             <section v-for="(b, i) in blocks" :key="'rm' + (b.key || i)" :data-rm-idx="i" class="tp-block">
@@ -896,7 +798,6 @@ onBeforeUnmount(() => { if (pollTimer) clearTimeout(pollTimer); if (scrollRaf) c
 .tp-modal-ops { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
 .tp-ver-list { display: flex; flex-direction: column; gap: 8px; max-height: 64vh; overflow-y: auto; }
 .tp-ver-sec-title { font-size: 13px; font-weight: 700; color: var(--ink-primary); margin-bottom: 8px; }
-.tp-src-switch :deep(.n-radio-button) { font-size: 12px !important; }
 .tp-pm-body { display: grid; grid-template-columns: 290px minmax(0, 1fr); height: 72vh; min-height: 380px; border: 1px solid var(--border-soft); border-radius: 10px; overflow: hidden; }
 .tp-pm-list { background: var(--paper-bg-soft); border-right: 1px solid var(--border-soft); padding: 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
 .tp-pm-list-tip { font-size: 12px; color: var(--ink-muted); padding: 2px 4px 4px; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
