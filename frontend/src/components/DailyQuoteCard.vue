@@ -6,7 +6,7 @@ import {
 import { dailyApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
-import { useDanger, refreshTick } from '@/composables/useDanger'
+import { useDanger } from '@/composables/useDanger'
 import DailyFeedbackModal from '@/components/DailyFeedbackModal.vue'
 
 const message = useMessage()
@@ -84,7 +84,7 @@ function openLibrary() {
   appStore.openDailyLibrary('mine')
 }
 
-watch(refreshTick, () => loadToday(true))
+watch(() => appStore.dailySavedTick, () => loadToday(true))
 onMounted(() => loadToday())
 </script>
 

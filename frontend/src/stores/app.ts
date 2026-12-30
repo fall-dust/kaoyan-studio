@@ -35,6 +35,7 @@ export const useAppStore = defineStore('app', {
     dailyPanelTab: 'mine' as string,
     dailyPanelJobId: '' as string,
     dailyPanelTick: 0,
+    dailySavedTick: 0,
     loadedNav: false,
   }),
   actions: {
@@ -141,6 +142,10 @@ export const useAppStore = defineStore('app', {
         window.removeEventListener('studio-bg-tasks-refresh', bgRefreshHandler)
         bgRefreshHandler = null
       }
+    },
+    /** 每日一句数据变更专用信号（不借用题库全局 refreshTick，避免误触发题库管理/题卡抽屉刷新） */
+    notifyDailySaved() {
+      this.dailySavedTick += 1
     },
     /** 全局单例句库抽屉：任意页面/全局通知点击都可定位到指定 tab 与生成任务 jobId。 */
     openDailyLibrary(tab = 'mine', jobId = '') {

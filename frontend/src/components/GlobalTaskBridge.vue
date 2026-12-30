@@ -2,7 +2,6 @@
 import { computed, h, onBeforeUnmount, onMounted } from 'vue'
 import { NButton, useNotification } from 'naive-ui'
 import { useAppStore } from '@/stores/app'
-import { notifyDataChanged } from '@/composables/useDanger'
 import DailyLibraryPanel from '@/components/DailyLibraryPanel.vue'
 
 /**
@@ -24,15 +23,23 @@ function openJobResult(task: any, bar: any) {
   appStore.openDailyLibrary('studio', jobId)
 }
 
+function notifyContent(lines: string[]) {
+  return () => h('div', { style: 'display:flex;flex-direction:column;gap:4px;line-height:1.5;word-break:break-word' },
+    lines.filter(Boolean).map(s => h('div', s)))
+}
+
 function onTaskFinished(e: Event) {
   const task: any = (e as CustomEvent).detail
   if (!task) return
-  // 若用户此刻正开着这个抽屉并且它自己在轮询，抽屉内已有实时提示，这里依然弹全局通知以保证可见性
   const jobId = String(task.jobId || task.taskId || '')
   if (task.status === 'FAILED') {
     const bar = notification.error({
       title: '后台任务失败：每日一句 AI 生成候选',
-      content: `${task.subtitle || ''}${task.detail || task.error ? '\n' + (task.detail || task.error) : ''}\n（失败记录已保留，不会丢失，可随时查看重试）`,
+      content: notifyContent([
+        task.subtitle || '',
+        task.detail || task.error || '',
+        '失败记录已保留，不会丢失，可随时查看重试。',
+      ]),
       duration: 0,
       action: () => h(NButton, {
         size: 'small', type: 'primary', secondary: true,
@@ -42,7 +49,10 @@ function onTaskFinished(e: Event) {
   } else {
     const bar = notification.success({
       title: '每日一句 AI 候选已生成',
-      content: `${task.subtitle || ''}\n${task.detail || '候选已生成，点击「查看结果」确认后入库'}`,
+      content: notifyContent([
+        task.subtitle || '',
+        task.detail || '候选已生成，点击「查看结果」确认后入库',
+      ]),
       duration: 15000,
       action: () => h(NButton, {
         size: 'small', type: 'primary',
@@ -59,7 +69,7 @@ function onBridgeOpenLibrary(e: Event) {
 }
 
 function onPanelSaved() {
-  notifyDataChanged()
+  appStore.notifyDailySaved()
 }
 
 onMounted(() => {

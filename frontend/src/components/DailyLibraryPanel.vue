@@ -686,7 +686,6 @@ function similarBrief(s: any) {
 
 let applyingGenJobSnapshot = false
 let genPollTimer: any = null
-let genNotifiedJobId = ''
 const genJobId = ref('')
 const genPercent = ref(0)
 const genError = ref('')
@@ -722,8 +721,9 @@ function syncGenFormFromJob(job: any) {
   nextTick(() => { applyingGenJobSnapshot = false })
 }
 
-function applyGenJobSnapshot(job: any, opts?: { silent?: boolean }) {
+function applyGenJobSnapshot(job: any, opts?: { silent?: boolean; switchTab?: boolean }) {
   if (!job) return
+  const switchTab = opts?.switchTab !== false
   const status = String(job.status || '')
   const jid = String(job.jobId || '')
   if (status === 'RUNNING') {
@@ -731,7 +731,7 @@ function applyGenJobSnapshot(job: any, opts?: { silent?: boolean }) {
     if (changed) { genCandidates.value = []; genNotice.value = '' }
     genJobId.value = jid
     syncGenFormFromJob(job)
-    activeTab.value = 'studio'
+    if (switchTab) activeTab.value = 'studio'
     genLoading.value = true
     genPercent.value = Math.max(5, Number(job.percent || 20))
     genError.value = ''
@@ -745,7 +745,7 @@ function applyGenJobSnapshot(job: any, opts?: { silent?: boolean }) {
     genPercent.value = 100
     genJobId.value = jid
     syncGenFormFromJob(job)
-    activeTab.value = 'studio'
+    if (switchTab) activeTab.value = 'studio'
     genError.value = ''
     const r = job.result || {}
     const items = Array.isArray(r.items) ? r.items : []
@@ -761,10 +761,6 @@ function applyGenJobSnapshot(job: any, opts?: { silent?: boolean }) {
     const cnt = Number(r.count ?? items.length)
     genNote.value = cnt > 0 ? `已生成 ${cnt} 条候选（均未入库），勾选并确认文本后点「采纳到句库」；重复内容已自动跳过。` : ''
     if (jid) markJobSeenAndRefresh(jid)
-    if (!opts?.silent && jid && jid !== genNotifiedJobId && visible.value) {
-      genNotifiedJobId = jid
-      message.success(`生成 ${cnt} 条候选（尚未入库），确认后点「采纳到句库」`)
-    }
     return
   }
   if (status === 'FAILED') {
@@ -773,7 +769,7 @@ function applyGenJobSnapshot(job: any, opts?: { silent?: boolean }) {
     genPercent.value = 0
     genJobId.value = jid
     syncGenFormFromJob(job)
-    activeTab.value = 'studio'
+    if (switchTab) activeTab.value = 'studio'
     genNote.value = ''
     genError.value = String(job.error || job.detail || 'AI 生成失败，请点击下方「重试」重新生成')
     // 失败记录持久保留在后端与面板 NAlert 中，绝不自动删除导致回来一片空白
@@ -807,18 +803,20 @@ async function restoreJobOnOpen() {
   try {
     if (props.jobId) {
       const job: any = await dailyApi.genJob(props.jobId)
-      applyGenJobSnapshot(job, { silent: true })
+      applyGenJobSnapshot(job, { silent: true, switchTab: true })
       if (job.status === 'RUNNING') startGenPolling(String(job.jobId))
       return
     }
     const job: any = await dailyApi.latestGenJob()
     if (!job) return
-    // 若面板已经在展示同一次任务结果，不重复覆盖用户勾选状态；否则恢复后端最新一次（含失败记录）
+    // 若面板已经在展示同一次任务结果，不重复覆盖用户勾选状态；否则恢复后端最新一次（含失败记录）。
+    // 普通从「我的句子」入口打开时：旧的成功/失败记录只在后台预填 studio 数据，不强行把用户从当前 Tab 拽走。
+    const switchTab = activeTab.value === 'studio' || job.status === 'RUNNING'
     if (!genLoading.value && genJobId.value && genJobId.value === String(job.jobId)) {
       if (job.status === 'RUNNING') startGenPolling(String(job.jobId))
       return
     }
-    applyGenJobSnapshot(job)
+    applyGenJobSnapshot(job, { switchTab })
     if (job.status === 'RUNNING') startGenPolling(String(job.jobId))
   } catch (e: any) {
     if (props.jobId) genError.value = '加载指定生成任务失败：' + String(e?.message || '任务可能已被删除')

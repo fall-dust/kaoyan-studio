@@ -793,6 +793,15 @@ public class DailyService {
             item.put("categoryCode", itemCode);
             String text = str(item.get("text")).trim();
             if (text.isEmpty()) continue;
+            // 批量入库只写入已存在分类，绝不因脏 code 静默新建个人分类（mapOrCreateMyCategory 会造出垃圾分类）
+            boolean catExists = ownerUid.isEmpty()
+                    ? (myCategoryByCode(CurrentUser.uid(), itemCode) != null || myCategoryByCode("", itemCode) != null)
+                    : myCategoryByCode(ownerUid, itemCode) != null;
+            if (!catExists) {
+                skipped++;
+                skipReasons.add("分类「" + cut(itemCode, 20) + "」不存在，未自动新建");
+                continue;
+            }
             String hash = DailyLibrarySeeder.normHash(text);
             if (!batchSeen.add(hash)) { duplicates++; continue; }
             List<Long> exist = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE uid=? AND norm_hash=?", Long.class, ownerUid, hash);
@@ -954,7 +963,6 @@ public class DailyService {
      */
     public Map<String, Object> startGenJob(Map<String, Object> body, String targetScope) {
         String requesterUid = CurrentUser.uid();
-        requireProvider();
         PreparedGen prep = prepareGen(requesterUid, body, targetScope);
         AiEngine.ProviderConfig cfg = requireProvider();
 

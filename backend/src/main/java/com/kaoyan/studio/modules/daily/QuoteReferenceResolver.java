@@ -46,6 +46,8 @@ public class QuoteReferenceResolver {
     private static final int MAX_BLOCK_CHARS = 7000;
     private static final long CACHE_TTL_MS = 6L * 60 * 60 * 1000;
     private static final long MISS_TTL_MS = 10L * 60 * 1000;
+    private static final long ERR_TTL_MS = 30L * 1000; // 网络/WAF 临时失败只短暂缓存 30s，避免一次抖动卡用户 10 分钟
+    private static final int MAX_CACHE_SIZE = 2000;
 
     private static final Pattern TYPE_LINE = Pattern.compile("^\\|\\s*语音类型\\s*=\\s*(.+)$");
     private static final Pattern CONTENT_LINE = Pattern.compile("^\\|\\s*语音内容\\s*=\\s*(.+)$");
@@ -62,7 +64,7 @@ public class QuoteReferenceResolver {
         }
     }
 
-    private record CachedRef(CharacterReference ref, long at) {}
+    private record CachedRef(CharacterReference ref, long at, long ttlMs) {}
 
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(4))
@@ -135,16 +137,19 @@ public class QuoteReferenceResolver {
         String cacheKey = wiki.base() + "|" + core;
         CachedRef hit = cache.get(cacheKey);
         if (hit != null) {
-            long ttl = hit.ref() == null ? MISS_TTL_MS : CACHE_TTL_MS;
-            if (System.currentTimeMillis() - hit.at() < ttl) return hit.ref();
+            if (System.currentTimeMillis() - hit.at() < hit.ttlMs()) return hit.ref();
+            cache.remove(cacheKey, hit);
         }
         CharacterReference ref = null;
+        long ttl = MISS_TTL_MS;
         try {
             ref = fetchCharacterRef(wiki, core);
         } catch (Exception e) {
-            LOG.warn("每日一句角色语音参考检索失败（theme={}）：{}", core, e.getMessage());
+            ttl = ERR_TTL_MS;
+            LOG.warn("每日一句角色语音参考检索临时异常（30 秒后可重试，theme={}）：{}", core, e.getMessage());
         }
-        cache.put(cacheKey, new CachedRef(ref, System.currentTimeMillis()));
+        if (cache.size() >= MAX_CACHE_SIZE) cache.clear();
+        cache.put(cacheKey, new CachedRef(ref, System.currentTimeMillis(), ttl));
         return ref;
     }
 
@@ -157,11 +162,11 @@ public class QuoteReferenceResolver {
                 if (!lines.isEmpty()) return buildRef(wiki, title, core, lines);
             }
         }
-        // 同音错字/别称容错：仅对单个短角色名尝试，避免普通短语误撞角色条目
-        if (core.length() > 8) return null;
+        // 同音错字/别称容错：仅对短角色名（≤6 字）尝试，避免普通短语多轮网络请求阻塞提交
+        if (core.length() > 6) return null;
         int tried = 0;
         for (String title : searchTitles(base, core, 8)) {
-            if (tried >= 3 || !isPlainCharacterTitle(title)) continue;
+            if (tried >= 2 || !isPlainCharacterTitle(title)) continue;
             tried++;
             String candidate = title + "语音";
             List<String> lines = extractPureLines(fetchWikitext(base, candidate));
