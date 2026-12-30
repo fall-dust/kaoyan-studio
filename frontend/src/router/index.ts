@@ -32,8 +32,9 @@ const routes: RouteRecordRaw[] = [
       { path: 'ai/prompts', name: 'ai-prompts', component: () => import('@/views/AiPromptView.vue'), meta: { title: '提示词治理', permsAny: ['system:admin'] } },
       { path: 'stats', name: 'stats', component: () => import('@/views/StatsView.vue'), meta: { title: '统计看板' } },
       { path: 'report-center', name: 'reports', component: () => import('@/views/ReportsView.vue'), meta: { title: '批改报告' } },
-      { path: 'system', name: 'system', component: () => import('@/views/SystemAdminView.vue'), meta: { title: '系统治理', permsAny: ['user:manage', 'role:manage', 'system:admin'] } },
+      { path: 'system', name: 'system', component: () => import('@/views/SystemAdminView.vue'), meta: { title: '系统治理', permsAny: ['user:manage', 'role:manage', 'audit:read', 'ops:system', 'system:admin'] } },
       { path: 'logs', name: 'logs', component: () => import('@/views/LogsView.vue'), meta: { title: '运行与审计日志', permsAny: ['audit:read', 'ops:system', 'system:admin'] } },
+      { path: '403', name: 'forbidden', component: () => import('@/views/ForbiddenView.vue'), meta: { title: '无权访问' } },
       { path: 'theme', name: 'theme', component: () => import('@/views/ThemeView.vue'), meta: { title: '主题中心' } },
       // 菜单里的自定义 viewKey 承接页：映射到对应功能，找不到时给明确引导页，绝不静默回首页
       { path: '/menu-view/:viewKey', name: 'menu-view', component: () => import('@/views/GenericViewLanding.vue'), meta: { title: '功能视图' } },
@@ -81,6 +82,15 @@ router.beforeEach(async (to) => {
   }
   if (!auth.user) {
     return { path: '/login', query: { redirect: to.fullPath } }
+  }
+  // 被标记 mustChange 的账号仅允许停留在个人中心改密，改密后重新登录
+  if (auth.user.mustChange && to.path !== '/profile') {
+    return { path: '/profile', query: { mustChange: '1' } }
+  }
+  const permsAny = to.meta.permsAny as string[] | undefined
+  if (Array.isArray(permsAny) && permsAny.length > 0 && !permsAny.some(p => auth.hasPerm(p))) {
+    if (to.path === '/403') return true
+    return { path: '/403', query: { from: to.fullPath } }
   }
   return true
 })

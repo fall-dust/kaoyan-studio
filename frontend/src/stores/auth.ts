@@ -10,7 +10,8 @@ export const useAuthStore = defineStore('auth', {
   }),
   getters: {
     isLoggedIn: (s) => !!s.user,
-    isAdmin: (s) => !!s.user?.permissions?.includes('system:admin') || !!s.user?.roles?.includes('OWNER') || !!s.user?.roles?.includes('ADMIN'),
+    // 统一平台超管口径：仅拥有 system:admin（OWNER 角色由后端隐式下发全部权限码）
+    isAdmin: (s) => !!s.user?.permissions?.includes('system:admin'),
   },
   actions: {
     async fetchMe() {
@@ -46,7 +47,7 @@ export const useAuthStore = defineStore('auth', {
     hasPerm(code?: string) {
       if (!code) return true
       if (!this.user) return false
-      return this.isAdmin || this.user.permissions?.includes(code)
+      return !!this.user.permissions?.includes(code)
     },
   },
 })

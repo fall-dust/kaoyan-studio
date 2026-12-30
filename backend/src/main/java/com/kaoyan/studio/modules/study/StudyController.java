@@ -1,6 +1,7 @@
 package com.kaoyan.studio.modules.study;
 
 import com.kaoyan.studio.common.ApiResult;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
@@ -33,11 +34,13 @@ public class StudyController {
         this.reportEngDir = reportEngDir;
     }
 
+    @PreAuthorize("hasAuthority('study:self')")
     @PostMapping("/api/study/grade")
     public ApiResult<Map<String, Object>> grade(@RequestBody Map<String, Object> body) {
         return ApiResult.ok(studyService.gradeFirst(body));
     }
 
+    @PreAuthorize("hasAuthority('study:self')")
     @PostMapping("/api/study/manual-score")
     public ApiResult<Map<String, Object>> manualScore(@RequestBody Map<String, Object> body) {
         Map<String, Object> copy = new java.util.HashMap<>(body);
@@ -46,26 +49,31 @@ public class StudyController {
         return ApiResult.ok(studyService.gradeFirst(copy));
     }
 
+    @PreAuthorize("hasAuthority('study:self')")
     @PostMapping("/api/drill/submit")
     public ApiResult<Map<String, Object>> drillSubmit(@RequestBody Map<String, Object> body) {
         return ApiResult.ok(drillRoundService.submitLegacy(body, false));
     }
 
+    @PreAuthorize("hasAuthority('study:self')")
     @PostMapping("/api/drill/skip")
     public ApiResult<Map<String, Object>> drillSkip(@RequestBody Map<String, Object> body) {
         return ApiResult.ok(drillRoundService.submitLegacy(body, true));
     }
 
+    @PreAuthorize("hasAuthority('study:self')")
     @PostMapping("/api/drill/reset-state")
     public ApiResult<Map<String, Object>> resetState(@RequestBody Map<String, Object> body) {
         return ApiResult.ok(drillRoundService.resetLatestProjection(Long.parseLong(String.valueOf(body.get("questionId")))));
     }
 
+    @PreAuthorize("hasAuthority('study:self')")
     @GetMapping("/api/drill/attempts")
     public ApiResult<List<Map<String, Object>>> attempts(@RequestParam Long questionId) {
         return ApiResult.ok(drillRoundService.attemptsOf(questionId));
     }
 
+    @PreAuthorize("hasAuthority('study:self')")
     @PostMapping("/api/study/time")
     public ApiResult<Void> logTime(@RequestBody Map<String, Object> body) {
         long qid = body.get("questionId") != null ? Long.parseLong(String.valueOf(body.get("questionId"))) : 0;
@@ -79,17 +87,20 @@ public class StudyController {
         return ApiResult.ok(studyService.importReportRecords(body));
     }
 
+    @PreAuthorize("hasAuthority('study:self')")
     @PostMapping("/api/reports/generate")
     public ApiResult<Map<String, Object>> generateReport(@RequestBody Map<String, Object> body) {
         String url = studyService.generateReport(body);
         return ApiResult.ok(Map.of("url", url));
     }
 
+    @PreAuthorize("hasAuthority('study:self')")
     @GetMapping("/api/reports")
     public ApiResult<List<Map<String, Object>>> reports() {
         return ApiResult.ok(studyService.reports());
     }
 
+    @PreAuthorize("hasAuthority('study:self')")
     @GetMapping("/api/reports/{id}/download")
     public ResponseEntity<Resource> download(@PathVariable Long id) throws Exception {
         Map<String, Object> r = studyService.reportFile(id);

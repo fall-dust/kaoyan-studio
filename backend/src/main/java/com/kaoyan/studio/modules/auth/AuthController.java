@@ -206,10 +206,13 @@ public class AuthController {
         if (u == null || !passwordEncoder.matches(body.oldPassword(), u.getPasswordHash())) {
             throw new BizException(400, "原密码不正确");
         }
+        RegistrationPolicy.validatePassword(body.newPassword());
         u.setPasswordHash(passwordEncoder.encode(body.newPassword()));
         u.setMustChange(false);
         userMapper.updateById(u);
         auditService.record("auth.password.change", "user", u.getId(), null);
+        // 改密成功后注销该用户全部在线会话，下次使用新密码登录
+        rbacService.kickUser(u.getId());
         return ApiResult.ok();
     }
 

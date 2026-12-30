@@ -249,6 +249,7 @@ export const opsApi = {
   updateUser: (uid: string, data: any) => apiPut(`/api/users/${uid}`, data),
   resetUserPassword: (uid: string, password: string) => apiPost(`/api/users/${uid}/reset-password`, { password }),
   kickUser: (uid: string) => apiPost(`/api/users/${uid}/kick`, {}),
+  unlockUser: (uid: string) => apiPost(`/api/users/${uid}/unlock`, {}),
   rbac: () => apiGet<any>('/api/rbac'),
   createRole: (data: any) => apiPost('/api/rbac/roles', data),
   updateRole: (id: number, data: any) => apiPut(`/api/rbac/roles/${id}`, data),

@@ -890,7 +890,8 @@ CREATE TABLE `studio_sys_role_permission` (
   `role_id` bigint NOT NULL,
   `permission_code` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   PRIMARY KEY (`role_id`,`permission_code`),
-  CONSTRAINT `fk_rp_role` FOREIGN KEY (`role_id`) REFERENCES `studio_sys_role` (`id`) ON DELETE CASCADE
+  CONSTRAINT `fk_rp_role` FOREIGN KEY (`role_id`) REFERENCES `studio_sys_role` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_rp_permission` FOREIGN KEY (`permission_code`) REFERENCES `studio_sys_permission` (`code`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;

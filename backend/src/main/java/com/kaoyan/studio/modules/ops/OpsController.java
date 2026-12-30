@@ -109,7 +109,7 @@ public class OpsController implements ApplicationRunner {
     }
 
     @GetMapping("/api/ops/logs")
-    @PreAuthorize("hasAuthority('ops:system') or hasAuthority('audit:read') or hasAuthority('system:admin')")
+    @PreAuthorize("hasAuthority('ops:system') or hasAuthority('system:admin')")
     public ApiResult<Map<String, Object>> runtimeLogs(@RequestParam(defaultValue = "out") String type,
                                                        @RequestParam(defaultValue = "200") int lines) throws Exception {
         int limit = Math.max(1, Math.min(1000, lines));

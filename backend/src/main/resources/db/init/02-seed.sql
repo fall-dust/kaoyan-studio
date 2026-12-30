@@ -14,51 +14,43 @@
 -- 1. 内置角色
 INSERT IGNORE INTO studio_sys_role (id, code, name, descr, builtin, sort_order) VALUES
   (1, 'ADMIN',   '内容管理员', '维护题库内容，查看全部报告与审计日志', 1, 0),
-  (2, 'GATE',    '构建闸门',   '契约测试专用：内容读写 + AI 管理 + 运维体检，仅本机闸门账号使用', 0, 0),
+  (2, 'GATE',    '构建闸门',   '系统内部契约测试角色：受保护，不可分配、编辑或删除', 1, 0),
   (3, 'LEARNER', '考生',       '做题、记录自己的学习数据、查看自己的报告、使用 AI', 1, 0),
-  (4, 'OWNER',   '所有者',     '隐式持有全部权限，不可编辑、不可删除', 1, 0);
+  (4, 'OWNER',   '所有者',     '隐式持有全部权限，不可编辑、不可删除、不可通过接口分配', 1, 0);
 
--- 2. 权限字典
-INSERT IGNORE INTO studio_sys_permission (code, grp, descr) VALUES
-  ('ai:admin',     '智能',   '配置 AI 提供商、密钥与 Agent 编排（系统级）'),
-  ('ai:use',       '智能',   '触发 AI 判卷与解析生成'),
-  ('audit:read',   '管理',   '查看审计日志'),
-  ('content:read', '内容面', '读取题库、视图、菜单、模块、标签、子系统'),
-  ('content:write','内容面', '新增/修改/删除内容面资产'),
+-- 2. 权限字典（与 PermissionCatalog.ALL_CODES 一致的 11 个有效权限码）
+INSERT INTO studio_sys_permission (code, grp, descr) VALUES
+  ('ai:use',       '智能',   '使用个人 AI 提供商、AI 对话、AI 精讲生成与个人提示词试跑'),
+  ('audit:read',   '管理',   '查看平台安全与操作审计日志'),
+  ('content:read', '内容面', '读取题库、视图、菜单、模块、标签与子系统内容'),
+  ('content:write','内容面', '维护题库内容与公共学习内容'),
   ('library:own',  '学习面', '创建和管理本人的私有题库、分组、试卷与视图容器'),
-  ('ops:system',   '管理',   '文档库体检、数据迁移等系统运维'),
-  ('report:any',   '报告',   '查看任意用户的批改报告'),
-  ('report:self',  '报告',   '查看本人的批改报告'),
-  ('role:manage',  '管理',   '配置角色与权限矩阵'),
-  ('study:self',   '学习面', '读写本人的学习数据（状态、题目标签、计时、上传）'),
-  ('user:manage',  '管理',   '账号管理：新增、重置、禁用');
+  ('ops:system',   '管理',   '查看后端运行日志与执行系统运维操作'),
+  ('report:any',   '报告',   '查看与下载全部用户的批改报告（不含该权限时仅本人）'),
+  ('role:manage',  '管理',   '配置自定义角色与权限矩阵、分配非受保护角色（受防提权规则约束）'),
+  ('study:self',   '学习面', '读写本人的学习作答、判分、计时与学习报告'),
+  ('system:admin', '管理',   '平台系统管理：公共骨架、空间设置、提示词治理与角色治理（仅超管可授予）'),
+  ('user:manage',  '管理',   '管理普通账号的创建、启停、重置密码与解锁（不可变更高管权限）')
+ON DUPLICATE KEY UPDATE grp = VALUES(grp), descr = VALUES(descr);
 
 -- 3. 角色-权限矩阵
 INSERT IGNORE INTO studio_sys_role_permission (role_id, permission_code)
-SELECT r.id, p.code
-FROM studio_sys_role r
-JOIN studio_sys_permission p
+SELECT r.id, p.code FROM studio_sys_role r JOIN studio_sys_permission p
 WHERE r.code = 'ADMIN'
-  AND p.code IN ('ai:admin', 'ai:use', 'audit:read', 'content:read', 'content:write',
-                 'library:own', 'report:any', 'report:self', 'study:self');
+  AND p.code IN ('ai:use', 'audit:read', 'content:read', 'content:write',
+                 'library:own', 'report:any', 'study:self');
 
 INSERT IGNORE INTO studio_sys_role_permission (role_id, permission_code)
-SELECT r.id, p.code
-FROM studio_sys_role r
-JOIN studio_sys_permission p
+SELECT r.id, p.code FROM studio_sys_role r JOIN studio_sys_permission p
 WHERE r.code = 'GATE'
-  AND p.code IN ('ai:admin', 'ai:use', 'content:read', 'content:write',
-                 'ops:system', 'report:self', 'study:self');
+  AND p.code IN ('ai:use', 'content:read', 'content:write',
+                 'ops:system', 'study:self');
 
 INSERT IGNORE INTO studio_sys_role_permission (role_id, permission_code)
-SELECT r.id, p.code
-FROM studio_sys_role r
-JOIN studio_sys_permission p
+SELECT r.id, p.code FROM studio_sys_role r JOIN studio_sys_permission p
 WHERE r.code = 'LEARNER'
-  AND p.code IN ('ai:use', 'content:read', 'library:own', 'report:self', 'study:self');
+  AND p.code IN ('ai:use', 'content:read', 'library:own', 'study:self');
 
 INSERT IGNORE INTO studio_sys_role_permission (role_id, permission_code)
-SELECT r.id, p.code
-FROM studio_sys_role r
-JOIN studio_sys_permission p
+SELECT r.id, p.code FROM studio_sys_role r CROSS JOIN studio_sys_permission p
 WHERE r.code = 'OWNER';

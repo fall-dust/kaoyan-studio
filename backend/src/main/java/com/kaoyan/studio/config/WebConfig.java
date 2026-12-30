@@ -1,8 +1,10 @@
 package com.kaoyan.studio.config;
 
+import com.kaoyan.studio.security.MustChangePasswordInterceptor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.ResourceHandlerRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
@@ -14,8 +16,19 @@ public class WebConfig implements WebMvcConfigurer {
     @Value("${kaoyan.upload-dir}")
     private String uploadDir;
 
+    private final MustChangePasswordInterceptor mustChangeInterceptor;
+
+    public WebConfig(MustChangePasswordInterceptor mustChangeInterceptor) {
+        this.mustChangeInterceptor = mustChangeInterceptor;
+    }
+
     @Value("${kaoyan.report-dir:报告}")
     private String reportDir;
+
+    @Override
+    public void addInterceptors(InterceptorRegistry registry) {
+        registry.addInterceptor(mustChangeInterceptor).addPathPatterns("/api/**");
+    }
 
     @Override
     public void addCorsMappings(CorsRegistry registry) {

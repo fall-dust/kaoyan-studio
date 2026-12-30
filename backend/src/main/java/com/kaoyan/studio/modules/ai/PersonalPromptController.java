@@ -98,6 +98,7 @@ public class PersonalPromptController {
      * - useDraft=false：直接走真实生产 renderForLearner(slotKey, vars, 当前uid, true)（含已保存个人副本/偏好与协议兜底）。
      * - useDraft=true：按草稿双模板渲染，但 extraInstruction 与协议片段均按服务端真实规则拼装，协议 key 强制取数据库绑定值。
      */
+    @PreAuthorize("hasAuthority('ai:use')")
     @PostMapping("/test-run")
     public ApiResult<Map<String, Object>> testRun(@RequestBody Map<String, Object> body) {
         String slotKey = body.get("slotKey") == null ? "" : String.valueOf(body.get("slotKey")).trim();

@@ -25,7 +25,7 @@ public class RbacController {
     }
 
     @GetMapping("/api/users")
-    @PreAuthorize("hasAuthority('user:manage') or hasRole('OWNER') or hasAuthority('system:admin')")
+    @PreAuthorize("hasAuthority('user:manage') or hasAuthority('role:manage') or hasAuthority('system:admin')")
     public ApiResult<List<Map<String, Object>>> users() {
         return ApiResult.ok(rbacService.listUsers());
     }
@@ -39,7 +39,7 @@ public class RbacController {
     }
 
     @PutMapping("/api/users/{id}")
-    @PreAuthorize("hasAuthority('user:manage') or hasAuthority('system:admin')")
+    @PreAuthorize("hasAuthority('user:manage') or hasAuthority('role:manage') or hasAuthority('system:admin')")
     public ApiResult<SysUser> updateUser(@PathVariable String id, @RequestBody Map<String, Object> body) {
         SysUser u = rbacService.updateUser(id, body);
         auditService.record("user.update", "user", id, body.keySet());
@@ -48,10 +48,13 @@ public class RbacController {
 
     @PostMapping("/api/users/{id}/reset-password")
     @PreAuthorize("hasAuthority('user:manage') or hasAuthority('system:admin')")
-    public ApiResult<Void> resetPassword(@PathVariable String id, @RequestBody Map<String, Object> body) {
-        rbacService.resetPassword(id, String.valueOf(body.getOrDefault("password", body.getOrDefault("newPassword", ""))));
+    public ApiResult<Map<String, Object>> resetPassword(@PathVariable String id, @RequestBody(required = false) Map<String, Object> body) {
+        Map<String, Object> payload = body == null ? Map.of() : body;
+        Object raw = payload.containsKey("password") ? payload.get("password") : payload.get("newPassword");
+        String password = raw == null ? "" : String.valueOf(raw);
+        String temp = rbacService.resetPassword(id, password);
         auditService.record("user.reset_password", "user", id, null);
-        return ApiResult.ok();
+        return ApiResult.ok(temp == null ? Map.of() : Map.of("temporaryPassword", temp));
     }
 
     @PostMapping("/api/users/{id}/unlock")
@@ -65,7 +68,7 @@ public class RbacController {
     @PostMapping("/api/users/{id}/kick")
     @PreAuthorize("hasAuthority('user:manage') or hasAuthority('system:admin')")
     public ApiResult<Void> kick(@PathVariable String id) {
-        rbacService.kickUser(id);
+        rbacService.kickManagedUser(id);
         auditService.record("user.kick", "user", id, null);
         return ApiResult.ok();
     }

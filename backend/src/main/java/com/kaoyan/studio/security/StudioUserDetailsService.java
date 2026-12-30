@@ -20,7 +20,7 @@ public class StudioUserDetailsService implements UserDetailsService {
     @Override
     public UserDetails loadUserByUsername(String username) throws UsernameNotFoundException {
         List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT id, username, password_hash, display_name, status, locked_until, NOW(3) AS now_ts FROM studio_sys_user WHERE username = ?",
+                "SELECT id, username, password_hash, display_name, status, locked_until, must_change, NOW(3) AS now_ts FROM studio_sys_user WHERE username = ?",
                 username);
         if (rows.isEmpty()) throw new UsernameNotFoundException("用户不存在");
         Map<String, Object> u = rows.get(0);
@@ -46,9 +46,11 @@ public class StudioUserDetailsService implements UserDetailsService {
             granted.add("system:admin");
         }
         perms = new java.util.ArrayList<>(granted);
+        boolean mustChange = u.get("must_change") instanceof Boolean b ? b
+                : u.get("must_change") != null && ((Number) u.get("must_change")).intValue() != 0;
         StudioPrincipal p = new StudioPrincipal(uid, (String) u.get("username"),
                 (String) u.get("display_name"), (String) u.get("password_hash"),
-                active && !locked, perms);
+                active && !locked, mustChange, perms);
         return p;
     }
 }

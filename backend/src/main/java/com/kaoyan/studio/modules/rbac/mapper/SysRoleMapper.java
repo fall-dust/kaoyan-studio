@@ -19,4 +19,7 @@ public interface SysRoleMapper extends BaseMapper<SysRole> {
 
     @Select("SELECT r.code FROM studio_sys_role r JOIN studio_sys_user_role ur ON ur.role_id = r.id WHERE ur.user_id = #{userId}")
     List<String> findRoleCodesByUserId(String userId);
+
+    @Select("SELECT user_id FROM studio_sys_user_role WHERE role_id = #{roleId}")
+    List<String> findUserIdsByRoleId(Long roleId);
 }

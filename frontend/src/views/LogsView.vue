@@ -8,7 +8,7 @@ import OpsLogsPanel from '@/components/OpsLogsPanel.vue'
     <div class="page-head">
       <div>
         <h1 class="page-title">运行与审计日志</h1>
-        <div class="page-subtitle">查看后端标准输出/错误日志文件，按操作类型与关键词检索安全审计记录（需系统治理权限）</div>
+        <div class="page-subtitle">按当前账号权限展示运行日志（ops:system）或安全审计记录（audit:read）</div>
       </div>
     </div>
     <NCard class="paper-card" :bordered="false">

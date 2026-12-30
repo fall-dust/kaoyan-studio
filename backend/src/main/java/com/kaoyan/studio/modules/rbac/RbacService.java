@@ -8,6 +8,7 @@ import com.kaoyan.studio.modules.rbac.entity.SysUser;
 import com.kaoyan.studio.modules.rbac.mapper.SysPermissionMapper;
 import com.kaoyan.studio.modules.rbac.mapper.SysRoleMapper;
 import com.kaoyan.studio.modules.rbac.mapper.SysUserMapper;
+import com.kaoyan.studio.security.PermissionCatalog;
 import com.kaoyan.studio.security.StudioPrincipal;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.core.session.SessionInformation;
@@ -15,6 +16,8 @@ import org.springframework.security.core.session.SessionRegistry;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
 import java.util.*;
@@ -69,34 +72,38 @@ public class RbacService {
 
     @Transactional
     public SysUser createUser(Map<String, Object> body) {
-        String username = String.valueOf(body.getOrDefault("username", "")).trim();
-        String password = String.valueOf(body.getOrDefault("password", "")).trim();
-        if (username.isEmpty() || password.length() < 6) throw new BizException("用户名不能为空且密码至少 6 位");
-        if (userMapper.selectCount(new LambdaQueryWrapper<SysUser>().eq(SysUser::getUsername, username)) > 0) {
-            throw new BizException("用户名已存在：" + username);
-        }
+        String username = com.kaoyan.studio.modules.auth.RegistrationPolicy.validateUsername(
+                body.get("username") == null ? null : String.valueOf(body.get("username")));
+        String rawPassword = body.get("password") == null ? null : String.valueOf(body.get("password"));
+        com.kaoyan.studio.modules.auth.RegistrationPolicy.validatePassword(rawPassword);
+        if (usernameExists(username)) throw new BizException(409, "用户名已存在：" + username);
         SysUser u = new SysUser();
         u.setId(UUID.randomUUID().toString().replace("-", ""));
         u.setUsername(username);
-        u.setPasswordHash(passwordEncoder.encode(password));
-        u.setDisplayName(String.valueOf(body.getOrDefault("displayName", username)));
+        u.setPasswordHash(passwordEncoder.encode(rawPassword));
+        String displayName = body.get("displayName") == null ? username : String.valueOf(body.get("displayName")).trim();
+        u.setDisplayName(displayName.isEmpty() ? username : displayName);
         u.setEmail(body.get("email") == null ? null : String.valueOf(body.get("email")));
         u.setStatus("ACTIVE");
         u.setMustChange(Boolean.TRUE.equals(body.get("mustChange")));
         u.setFailedCount(0);
-        userMapper.insert(u);
+        try {
+            userMapper.insert(u);
+        } catch (DuplicateKeyException e) {
+            throw new BizException(409, "用户名已存在：" + username);
+        }
         subjectDictService.seedDefaultsForUser(u.getId());
         Object roleIdsObj = body.get("roleIds");
-        if (!(roleIdsObj instanceof Collection<?> col) || col.isEmpty()) {
+        if (roleIdsObj instanceof Collection<?> col && !col.isEmpty()) {
+            requireRoleManage();
+            List<Long> ids = toRoleIdList(col);
+            assertManagedRoleIdsChangeAllowed(Set.of(), new LinkedHashSet<>(ids), ids);
+            assignRolesDirect(u.getId(), ids);
+        } else {
             // 新建账号未显式指定角色时默认绑定 LEARNER，避免登录后零权限连环 403
             List<SysRole> learnerRoles = roleMapper.selectList(new LambdaQueryWrapper<SysRole>().eq(SysRole::getCode, "LEARNER").last("LIMIT 1"));
-            if (!learnerRoles.isEmpty()) {
-                bindUserRoles(u.getId(), List.of(learnerRoles.get(0).getId()));
-                try { bankService.getOrCreateWrongBank(u.getId()); } catch (Exception ignored) {}
-                return u;
-            }
+            if (!learnerRoles.isEmpty()) assignRolesDirect(u.getId(), List.of(learnerRoles.get(0).getId()));
         }
-        bindUserRoles(u.getId(), roleIdsObj);
         try { bankService.getOrCreateWrongBank(u.getId()); } catch (Exception ignored) {}
         return u;
     }
@@ -132,7 +139,7 @@ public class RbacService {
         } catch (DuplicateKeyException e) {
             throw new BizException(409, "该用户名已被使用，请换一个试试");
         }
-        bindUserRoles(u.getId(), List.of(learnerRoles.get(0).getId()));
+        assignRolesDirect(u.getId(), List.of(learnerRoles.get(0).getId()));
         subjectDictService.seedDefaultsForUser(u.getId());
         bankService.getOrCreateWrongBank(u.getId());
         return u;
@@ -142,37 +149,179 @@ public class RbacService {
     public SysUser updateUser(String id, Map<String, Object> body) {
         SysUser u = userMapper.selectById(id);
         if (u == null) throw new BizException(404, "用户不存在");
-        if (body.get("displayName") != null) u.setDisplayName(String.valueOf(body.get("displayName")));
+        boolean canUserManage = hasAuthority("user:manage") || isSystemAdmin();
+        boolean canRoleManage = hasAuthority("role:manage") || isSystemAdmin();
+        boolean protectedOwner = isProtectedOwnerAccount(u);
+        if (protectedOwner && !isSystemAdmin()) {
+            throw new BizException(403, "所有者账号受保护，非超管不可修改其资料或状态");
+        }
+        Set<String> toKick = new LinkedHashSet<>();
+
+        if (body.get("status") != null) {
+            if (!canUserManage) throw new BizException(403, "修改账号状态需要用户管理权限");
+            String status = String.valueOf(body.get("status"));
+            if (!"ACTIVE".equals(status) && !"DISABLED".equals(status)) {
+                throw new BizException(400, "账号状态仅支持 ACTIVE 或 DISABLED");
+            }
+            if (protectedOwner && !"ACTIVE".equals(status)) {
+                throw new BizException(403, "所有者账号受保护，不可停用");
+            }
+            boolean becomingDisabled = "DISABLED".equals(status) && !"DISABLED".equals(u.getStatus());
+            if (becomingDisabled) toKick.add(id);
+            u.setStatus(status);
+        }
+        if (body.get("displayName") != null) u.setDisplayName(String.valueOf(body.get("displayName")).trim());
         if (body.containsKey("email")) u.setEmail(body.get("email") == null ? null : String.valueOf(body.get("email")));
-        if (body.get("status") != null) u.setStatus(String.valueOf(body.get("status")));
+
+        List<Long> validatedRoleIds = null;
+        if (body.get("roleIds") != null) {
+            if (!canRoleManage) throw new BizException(403, "调整用户角色需要角色管理权限");
+            List<Long> newIds = toRoleIdList(body.get("roleIds"));
+            Set<Long> oldSet = new LinkedHashSet<>(roleMapper.findRoleIdsByUserId(id));
+            Set<Long> newSet = new LinkedHashSet<>(newIds);
+            if (!oldSet.equals(newSet)) {
+                assertManagedRoleIdsChangeAllowed(oldSet, newSet, newIds);
+                validatedRoleIds = newIds;
+            }
+        }
         userMapper.updateById(u);
-        if (body.get("roleIds") != null) bindUserRoles(id, body.get("roleIds"));
+        if (validatedRoleIds != null) {
+            assignRolesDirect(id, validatedRoleIds);
+            toKick.add(id);
+        }
+        kickAfterCommit(toKick);
         return u;
     }
 
-    private void bindUserRoles(String userId, Object roleIdsObj) {
-        if (!(roleIdsObj instanceof Collection<?> col)) return;
-        roleMapper.clearUserRoles(userId);
-        for (Object o : col) roleMapper.addUserRole(userId, Long.valueOf(String.valueOf(o)));
+    private List<Long> toRoleIdList(Object roleIdsObj) {
+        if (!(roleIdsObj instanceof Collection<?> col)) throw new BizException(400, "roleIds 必须为角色 ID 数组");
+        Set<Long> ids = new LinkedHashSet<>();
+        for (Object o : col) {
+            if (o == null) throw new BizException(400, "角色 ID 不能为空");
+            try { ids.add(Long.valueOf(String.valueOf(o))); }
+            catch (NumberFormatException e) { throw new BizException(400, "非法的角色 ID：" + o); }
+        }
+        return new ArrayList<>(ids);
     }
 
-    public void resetPassword(String id, String newPassword) {
-        if (newPassword == null || newPassword.length() < 6) throw new BizException("新密码至少 6 位");
+    private void assignRolesDirect(String userId, Collection<Long> roleIds) {
+        roleMapper.clearUserRoles(userId);
+        for (Long rid : new LinkedHashSet<>(roleIds)) roleMapper.addUserRole(userId, rid);
+    }
+
+    private void assertManagedRoleIdsChangeAllowed(Set<Long> oldSet, Set<Long> newSet, Collection<Long> requestedIds) {
+        Set<Long> union = new LinkedHashSet<>(oldSet);
+        union.addAll(newSet);
+        List<SysRole> knownRoles = union.isEmpty() ? List.of() : roleMapper.selectBatchIds(union);
+        Set<Long> existingIds = new HashSet<>();
+        Long ownerRoleId = null;
+        Long gateRoleId = null;
+        for (SysRole r : knownRoles) {
+            existingIds.add(r.getId());
+            if ("OWNER".equals(r.getCode())) ownerRoleId = r.getId();
+            if ("GATE".equals(r.getCode())) gateRoleId = r.getId();
+        }
+        for (Long rid : requestedIds) {
+            if (!existingIds.contains(rid)) throw new BizException(400, "角色不存在：" + rid);
+        }
+        if (ownerRoleId != null && oldSet.contains(ownerRoleId) != newSet.contains(ownerRoleId)) {
+            throw new BizException(403, "OWNER 角色绑定关系不可通过接口分配或移除");
+        }
+        if (gateRoleId != null && oldSet.contains(gateRoleId) != newSet.contains(gateRoleId)) {
+            throw new BizException(403, "GATE 系统内部角色不可通过接口分配或移除");
+        }
+        if (!isSystemAdmin()) {
+            Set<Long> added = new LinkedHashSet<>(newSet);
+            added.removeAll(oldSet);
+            for (Long rid : added) {
+                List<String> perms = permMapper.findPermCodesByRoleId(rid);
+                if (perms != null && perms.stream().anyMatch(PermissionCatalog.SUPER_ADMIN_ONLY_CODES::contains)) {
+                    throw new BizException(403, "非超管不可分配包含角色/用户管理或系统管理权限的角色");
+                }
+            }
+        }
+    }
+
+    /** 管理员重置密码：统一密码强度；留空时由后端 SecureRandom 生成临时密码并仅返回一次。 */
+    @Transactional
+    public String resetPassword(String id, String newPassword) {
         SysUser u = userMapper.selectById(id);
         if (u == null) throw new BizException(404, "用户不存在");
-        u.setPasswordHash(passwordEncoder.encode(newPassword));
+        if (isProtectedOwnerAccount(u)) throw new BizException(403, "所有者账号受保护，请通过个人中心修改密码");
+        boolean generated = newPassword == null || newPassword.isBlank();
+        String plain = generated ? generateTemporaryPassword() : newPassword;
+        if (!generated) com.kaoyan.studio.modules.auth.RegistrationPolicy.validatePassword(plain);
+        u.setPasswordHash(passwordEncoder.encode(plain));
         u.setMustChange(true);
+        u.setFailedCount(0);
         userMapper.updateById(u);
-        kickUser(id);
+        userMapper.clearLockById(id);
+        kickAfterCommit(List.of(id));
+        return generated ? plain : null;
+    }
+
+    private String generateTemporaryPassword() {
+        java.security.SecureRandom random = new java.security.SecureRandom();
+        String letters = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ";
+        String digits = "23456789";
+        List<Character> chars = new ArrayList<>();
+        for (int i = 0; i < 8; i++) chars.add(letters.charAt(random.nextInt(letters.length())));
+        for (int i = 0; i < 4; i++) chars.add(digits.charAt(random.nextInt(digits.length())));
+        Collections.shuffle(chars, random);
+        StringBuilder sb = new StringBuilder("T7");
+        for (Character c : chars) sb.append(c);
+        String result = sb.toString();
+        com.kaoyan.studio.modules.auth.RegistrationPolicy.validatePassword(result);
+        return result;
     }
 
     public void unlockUser(String id) {
         SysUser u = userMapper.selectById(id);
         if (u == null) throw new BizException(404, "用户不存在");
-        u.setFailedCount(0);
-        u.setLockedUntil(null);
-        u.setStatus("ACTIVE");
-        userMapper.updateById(u);
+        if (isProtectedOwnerAccount(u) && !isSystemAdmin()) throw new BizException(403, "解锁所有者账号需要系统管理权限");
+        userMapper.clearLockById(id);
+    }
+
+    public void kickManagedUser(String id) {
+        SysUser u = userMapper.selectById(id);
+        if (u == null) throw new BizException(404, "用户不存在");
+        if (isProtectedOwnerAccount(u)) throw new BizException(403, "所有者账号不可被管理员强制踢下线");
+        kickUser(id);
+    }
+
+    private boolean hasAuthority(String code) {
+        org.springframework.security.core.Authentication auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        return auth != null && auth.getAuthorities() != null && auth.getAuthorities().stream().anyMatch(a -> code.equals(a.getAuthority()));
+    }
+
+    private boolean isSystemAdmin() {
+        return hasAuthority(PermissionCatalog.SYSTEM_ADMIN);
+    }
+
+    private void requireRoleManage() {
+        if (!hasAuthority(PermissionCatalog.ROLE_MANAGE) && !isSystemAdmin()) {
+            throw new BizException(403, "调整用户角色需要角色管理权限");
+        }
+    }
+
+    private boolean isProtectedOwnerAccount(SysUser u) {
+        if (u == null) return false;
+        if ("owner".equals(u.getUsername())) return true;
+        List<String> codes = roleMapper.findRoleCodesByUserId(u.getId());
+        return codes != null && codes.contains("OWNER");
+    }
+
+    private void kickAfterCommit(Collection<String> userIds) {
+        List<String> distinct = userIds.stream().filter(Objects::nonNull).distinct().toList();
+        if (distinct.isEmpty()) return;
+        Runnable task = () -> distinct.forEach(this::kickUser);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override public void afterCommit() { task.run(); }
+            });
+        } else {
+            task.run();
+        }
     }
 
     public void kickUser(String id) {
@@ -226,31 +375,98 @@ public class RbacService {
 
     @Transactional
     public SysRole saveRole(Long id, Map<String, Object> body) {
-        SysRole r = id == null ? new SysRole() : roleMapper.selectById(id);
-        if (r == null) throw new BizException(404, "角色不存在");
-        if (body.get("code") != null) r.setCode(String.valueOf(body.get("code")).trim());
-        if (body.get("name") != null) r.setName(String.valueOf(body.get("name")).trim());
-        if (body.get("descr") != null) r.setDescr(String.valueOf(body.get("descr")));
-        r.setBuiltin(r.getBuiltin() != null && r.getBuiltin());
-        if (r.getSortOrder() == null) r.setSortOrder(body.get("sortOrder") == null ? 100 : Integer.valueOf(String.valueOf(body.get("sortOrder"))));
-        if (id == null) {
-            if (r.getCode() == null || r.getCode().isEmpty() || r.getName() == null || r.getName().isEmpty()) throw new BizException("角色编码与名称不能为空");
-            roleMapper.insert(r);
-        } else {
-            roleMapper.updateById(r);
+        boolean systemAdmin = isSystemAdmin();
+        SysRole r;
+        Set<String> permCodes = null;
+        if (body.get("permissionCodes") != null) {
+            if (!(body.get("permissionCodes") instanceof Collection<?> rawPerms)) {
+                throw new BizException(400, "permissionCodes 必须为权限码数组");
+            }
+            Set<String> dedup = new LinkedHashSet<>();
+            for (Object p : rawPerms) {
+                String code = String.valueOf(p);
+                if (!PermissionCatalog.isKnown(code)) throw new BizException(400, "未知权限码：" + code);
+                dedup.add(code);
+            }
+            permCodes = dedup;
         }
-        if (body.get("permissionCodes") instanceof Collection<?> perms) {
-            permMapper.clearRolePerms(r.getId());
-            for (Object p : perms) permMapper.addRolePerm(r.getId(), String.valueOf(p));
+
+        if (id == null) {
+            String codeRaw = body.get("code") == null ? "" : String.valueOf(body.get("code")).trim();
+            String code = codeRaw.toUpperCase(java.util.Locale.ROOT);
+            String name = body.get("name") == null ? "" : String.valueOf(body.get("name")).trim();
+            if (code.isEmpty() || name.isEmpty()) throw new BizException(400, "角色编码与名称不能为空");
+            if (!code.matches("^[A-Z][A-Z0-9_]{1,47}$")) throw new BizException(400, "角色编码需以大写字母开头，仅含大写字母、数字或下划线（2-48位）");
+            if ("OWNER".equals(code) || "GATE".equals(code)) throw new BizException(400, "保留角色编码不可创建：" + code);
+            if (roleMapper.selectCount(new LambdaQueryWrapper<SysRole>().eq(SysRole::getCode, code)) > 0) {
+                throw new BizException(409, "角色编码已存在：" + code);
+            }
+            if (permCodes != null && !systemAdmin && permCodes.stream().anyMatch(PermissionCatalog.SUPER_ADMIN_ONLY_CODES::contains)) {
+                throw new BizException(403, "非超管不可授予角色/用户管理或系统管理权限");
+            }
+            r = new SysRole();
+            r.setCode(code);
+            r.setName(name);
+            r.setDescr(body.get("descr") == null ? null : String.valueOf(body.get("descr")));
+            r.setBuiltin(false);
+            r.setSortOrder(body.get("sortOrder") == null ? 100 : Integer.valueOf(String.valueOf(body.get("sortOrder"))));
+            try {
+                roleMapper.insert(r);
+            } catch (DuplicateKeyException e) {
+                throw new BizException(409, "角色编码已存在：" + code);
+            }
+            if (permCodes != null) applyRolePermissions(r.getId(), permCodes);
+            return r;
+        }
+
+        r = roleMapper.selectById(id);
+        if (r == null) throw new BizException(404, "角色不存在");
+        if ("GATE".equals(r.getCode())) throw new BizException(403, "GATE 系统内部角色不可编辑");
+        if (body.get("code") != null) {
+            String nextCode = String.valueOf(body.get("code")).trim().toUpperCase(java.util.Locale.ROOT);
+            if (!r.getCode().equals(nextCode)) throw new BizException(400, "角色编码创建后不可修改");
+        }
+        if ("OWNER".equals(r.getCode())) {
+            if (permCodes != null) throw new BizException(403, "OWNER 隐式持有全部权限，权限矩阵不可修改");
+            if (!systemAdmin) throw new BizException(403, "所有者角色仅超管可维护");
+        }
+        if (permCodes != null) {
+            if (!systemAdmin) {
+                if (Boolean.TRUE.equals(r.getBuiltin())) throw new BizException(403, "内置角色权限矩阵仅超管可修改");
+                List<String> existingCodes = permMapper.findPermCodesByRoleId(r.getId());
+                boolean touchesPrivileged = permCodes.stream().anyMatch(PermissionCatalog.SUPER_ADMIN_ONLY_CODES::contains)
+                        || (existingCodes != null && existingCodes.stream().anyMatch(PermissionCatalog.SUPER_ADMIN_ONLY_CODES::contains));
+                if (touchesPrivileged) throw new BizException(403, "非超管不可修改含管理权限的角色或授予管理权限");
+            }
+        }
+        if (body.get("name") != null) {
+            String name = String.valueOf(body.get("name")).trim();
+            if (name.isEmpty()) throw new BizException(400, "角色名称不能为空");
+            r.setName(name);
+        }
+        if (body.get("descr") != null) r.setDescr(String.valueOf(body.get("descr")));
+        roleMapper.updateById(r);
+        if (permCodes != null) {
+            applyRolePermissions(r.getId(), permCodes);
+            kickAfterCommit(roleMapper.findUserIdsByRoleId(r.getId()));
         }
         return r;
     }
 
+    private void applyRolePermissions(Long roleId, Set<String> permCodes) {
+        permMapper.clearRolePerms(roleId);
+        for (String p : permCodes) permMapper.addRolePerm(roleId, p);
+    }
+
+    @Transactional
     public void deleteRole(Long id) {
         SysRole r = roleMapper.selectById(id);
         if (r == null) return;
-        if (Boolean.TRUE.equals(r.getBuiltin())) throw new BizException("内置角色不可删除，可修改其名称或权限");
-        if ("OWNER".equals(r.getCode())) throw new BizException("所有者角色不可删除");
+        if (Boolean.TRUE.equals(r.getBuiltin()) || "OWNER".equals(r.getCode()) || "GATE".equals(r.getCode())) {
+            throw new BizException(403, "内置角色或系统角色不可删除");
+        }
+        List<String> affectedUsers = roleMapper.findUserIdsByRoleId(r.getId());
         roleMapper.deleteById(id);
+        kickAfterCommit(affectedUsers);
     }
 }

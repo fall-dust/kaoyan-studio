@@ -1,13 +1,23 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, watch } from 'vue'
-import { NTabs, NTabPane, NInput, NButton, NSpace, NTag, NSelect, NSpin, useMessage } from 'naive-ui'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { NTabs, NTabPane, NInput, NButton, NSpace, NTag, NSelect, NSpin, NAlert, useMessage } from 'naive-ui'
 import { opsApi } from '@/api'
+import { useAuthStore } from '@/stores/auth'
 
 const props = defineProps<{ initialTab?: 'logs' | 'audit' }>()
 const message = useMessage()
-const activeTab = ref<'logs' | 'audit'>(props.initialTab || 'logs')
+const auth = useAuthStore()
 
-// 运行日志
+const canOpsLogs = computed(() => auth.hasPerm('ops:system') || auth.hasPerm('system:admin'))
+const canAudit = computed(() => auth.hasPerm('audit:read') || auth.hasPerm('system:admin'))
+
+const activeTab = ref<'logs' | 'audit'>(
+  props.initialTab === 'logs' && canOpsLogs.value ? 'logs'
+    : props.initialTab === 'audit' && canAudit.value ? 'audit'
+      : canOpsLogs.value ? 'logs' : 'audit'
+)
+
+// 运行日志（仅 ops:system / system:admin 可见并加载）
 const logType = ref<'out' | 'err'>('out')
 const logLines = ref(300)
 const logsLoading = ref(false)
@@ -32,6 +42,7 @@ function scrollLogsToBottomOnce() {
 }
 
 async function loadLogs() {
+  if (!canOpsLogs.value) return
   logsLoading.value = true
   try {
     const r: any = await opsApi.opsLogs(logType.value, logLines.value)
@@ -42,7 +53,7 @@ async function loadLogs() {
   } finally { logsLoading.value = false }
 }
 
-// 审计日志（支持 action 类型 + keyword 关键词筛选）
+// 审计日志（仅 audit:read / system:admin 可见并加载）
 const auditLoading = ref(false)
 const auditRows = ref<any[]>([])
 const auditTotal = ref(0)
@@ -51,6 +62,7 @@ const auditAction = ref('')
 const auditKeyword = ref('')
 
 async function loadAudit() {
+  if (!canAudit.value) return
   auditLoading.value = true
   try {
     const r: any = await opsApi.audit({
@@ -71,18 +83,24 @@ function resetAudit() {
 }
 function fmtTime(v: any) { return v ? String(v).replace('T', ' ').slice(0, 19) : '—' }
 
-onMounted(() => { loadLogs(); loadAudit() })
+onMounted(() => {
+  if (activeTab.value === 'logs') loadLogs()
+  else loadAudit()
+})
 watch(activeTab, (v) => {
-  if (v === 'logs' && !initialLogScrolled) {
-    if (logsText.value) scrollLogsToBottomOnce()
-    else loadLogs()
+  if (v === 'logs' && canOpsLogs.value) {
+    if (!logsInfo.value && !logsLoading.value) loadLogs()
+    else if (!initialLogScrolled) scrollLogsToBottomOnce()
+  } else if (v === 'audit' && canAudit.value) {
+    if (!auditRows.value.length && !auditLoading.value) loadAudit()
   }
 })
 </script>
 
 <template>
-  <NTabs v-model:value="activeTab" type="line">
-    <NTabPane key="logs" name="logs" tab="运行日志（后端实时日志文件）">
+  <NAlert v-if="!canOpsLogs && !canAudit" type="warning" :bordered="false">当前账号没有日志或审计查看权限。</NAlert>
+  <NTabs v-else v-model:value="activeTab" type="line">
+    <NTabPane v-if="canOpsLogs" key="logs" name="logs" tab="运行日志（后端实时日志文件）">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px">
         <NSpace size="small" align="center">
           <span class="muted-sm">日志通道：</span>
@@ -97,7 +115,7 @@ watch(activeTab, (v) => {
       </NSpin>
     </NTabPane>
 
-    <NTabPane key="audit" name="audit" tab="安全审计（支持类型与关键词筛选）">
+    <NTabPane v-if="canAudit" key="audit" name="audit" tab="安全审计（支持类型与关键词筛选）">
       <div style="display:flex; gap:10px; margin-bottom:12px; flex-wrap:wrap; align-items:center">
         <NInput v-model:value="auditAction" size="small" placeholder="操作类型，如 login / role / grade / delete" style="width:260px" clearable @keyup.enter="auditPage = 1; loadAudit()" />
         <NInput v-model:value="auditKeyword" size="small" placeholder="详情或对象关键词" style="width:240px" clearable @keyup.enter="auditPage = 1; loadAudit()" />
@@ -107,7 +125,7 @@ watch(activeTab, (v) => {
       </div>
       <div style="max-height:52vh; overflow-y:auto">
         <div v-for="a in auditRows" :key="a.id" style="padding:8px 0; border-bottom:1px solid var(--border-soft); font-size:12.5px">
-          <div style="display:flex; justify-content:space-between">
+          <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px">
             <span><NTag size="tiny" :bordered="false" type="info">{{ a.action }}</NTag> <strong style="margin-left:6px">{{ a.username || a.uid }}</strong> <span class="muted-sm">目标 {{ a.target_type || '' }} #{{ a.target_id || '' }}</span></span>
             <span class="muted-sm">{{ fmtTime(a.created_at || a.createdAt) }} · IP {{ a.ip || '—' }}</span>
           </div>
@@ -125,5 +143,19 @@ watch(activeTab, (v) => {
 </template>
 
 <style scoped>
-.log-pre { max-height: 56vh; overflow: auto; background: #1c2321; color: #d8e6e2; padding: 14px 16px; border-radius: 8px; font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-all; margin: 0; font-family: Consolas, "Courier New", monospace; }
+.log-pre {
+  max-height: 56vh;
+  overflow: auto;
+  background: var(--paper-bg-soft);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-soft);
+  padding: 14px 16px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+  margin: 0;
+  font-family: Consolas, "Courier New", monospace;
+}
 </style>

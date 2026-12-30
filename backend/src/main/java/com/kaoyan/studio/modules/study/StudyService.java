@@ -103,13 +103,17 @@ public class StudyService {
 
     public List<Map<String, Object>> reports() {
         String uid = CurrentUser.uid();
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT id, title, kind, rel_path, scope_label, meta_json, created_at FROM studio_report_file WHERE uid=? ORDER BY id DESC LIMIT 300", uid);
+        boolean canAny = hasAuthority("report:any") || hasAuthority("system:admin");
+        List<Map<String, Object>> rows = canAny
+                ? jdbc.queryForList("SELECT id, uid, title, kind, rel_path, scope_label, meta_json, created_at FROM studio_report_file ORDER BY id DESC LIMIT 300")
+                : jdbc.queryForList("SELECT id, title, kind, rel_path, scope_label, meta_json, created_at FROM studio_report_file WHERE uid=? ORDER BY id DESC LIMIT 300", uid);
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> r : rows) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", r.get("id"));
             m.put("title", r.get("title"));
             m.put("kind", r.get("kind"));
+            if (r.get("uid") != null) m.put("uid", String.valueOf(r.get("uid")));
             m.put("scopeLabel", r.get("scope_label"));
             m.put("createdAt", String.valueOf(r.get("created_at")));
             Object mj = r.get("meta_json");
@@ -155,9 +159,17 @@ public class StudyService {
 
     public Map<String, Object> reportFile(long id) {
         String uid = CurrentUser.uid();
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM studio_report_file WHERE id=? AND uid=?", id, uid);
+        boolean canAny = hasAuthority("report:any") || hasAuthority("system:admin");
+        List<Map<String, Object>> rows = canAny
+                ? jdbc.queryForList("SELECT * FROM studio_report_file WHERE id=?", id)
+                : jdbc.queryForList("SELECT * FROM studio_report_file WHERE id=? AND uid=?", id, uid);
         if (rows.isEmpty()) throw new BizException(404, "报告不存在");
         return rows.get(0);
+    }
+
+    private boolean hasAuthority(String code) {
+        var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        return auth != null && auth.getAuthorities() != null && auth.getAuthorities().stream().anyMatch(a -> code.equals(a.getAuthority()));
     }
 
     private String generateLatestSummaryPdf(String uid, List<Long> qids, boolean english) {

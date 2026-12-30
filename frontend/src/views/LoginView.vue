@@ -5,6 +5,7 @@ import { NForm, NFormItem, NInput, NButton, NAlert, NTabs, NTab, NPopover, NSpin
 import { useAuthStore } from '@/stores/auth'
 import { useThemeStore, LIGHT_PRESETS, DARK_PRESETS } from '@/stores/theme'
 import { authApi } from '@/api'
+import { passwordPolicyError, COMMON_WEAK_PASSWORDS } from '@/utils/passwordPolicy'
 import AppIcon from '@/components/AppIcon.vue'
 
 type AuthMode = 'login' | 'register'
@@ -55,6 +56,10 @@ function switchMode(target: AuthMode) {
   router.push({ path: target === 'register' ? '/register' : '/login', query })
 }
 
+watch(() => route.query.passwordChanged, (v) => {
+  if (v === '1') message.success('密码已修改，请使用新密码重新登录')
+}, { immediate: true })
+
 watch(mode, (next, prev) => {
   if (next === prev) return
   cancelAvailability()
@@ -91,16 +96,8 @@ function localDisplayNameError(raw: string): string {
   return ''
 }
 
-const COMMON_WEAK = new Set(['12345678', '123456789', '1234567890', 'password', 'password1', 'qwertyui', 'qwerty123', '11111111', '88888888', '00000000', 'iloveyou', 'admin123', 'abc12345', '1q2w3e4r', '1qaz2wsx'])
-function localPasswordError(pw: string): string {
-  if (!pw) return '请设置登录密码'
-  const len = [...pw].length
-  if (len < 8 || len > 64 || new TextEncoder().encode(pw).length > 72) return '密码需为 8–64 位（字符总字节不超过 72）'
-  if (/^\s|\s$/.test(pw)) return '密码首尾不能包含空格'
-  if (!/[a-zA-Z\p{L}]/u.test(pw) || !/\p{N}/u.test(pw)) return '密码需同时包含字母和数字'
-  if (COMMON_WEAK.has(pw.toLowerCase())) return '密码过于常见，请换一组更不容易猜到的组合'
-  return ''
-}
+const COMMON_WEAK = COMMON_WEAK_PASSWORDS
+const localPasswordError = passwordPolicyError
 
 const passwordError = computed(() => {
   if (!submitAttempted.value && !touched.password) return ''

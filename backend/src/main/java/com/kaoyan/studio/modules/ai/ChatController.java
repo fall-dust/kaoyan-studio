@@ -248,7 +248,7 @@ class ChatService {
 
 @RestController
 @RequestMapping("/api/ai/chat")
-@PreAuthorize("hasAuthority('study:self')")
+@PreAuthorize("hasAuthority('ai:use')")
 class ChatController {
     private final ChatService service;
 

@@ -1,22 +1,25 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import {
   NInput, NSelect, NDatePicker, NInputNumber, NButton, NTag, NAvatar,
-  NForm, NFormItem, NCollapse, NCollapseItem, NSpin, NUpload, useMessage,
+  NForm, NFormItem, NCollapse, NCollapseItem, NSpin, NUpload, NAlert, useMessage,
 } from 'naive-ui'
 import { authApi, opsApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { parseEnvFromSettings } from '@/utils/spaceEnv'
+import { passwordPolicyError } from '@/utils/passwordPolicy'
 import { SUBJECT_CODE_OPTIONS, normalizeSubjectCode, refreshDictCatalog, subjectLabel } from '@/utils/subjectScope'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '@/components/AppIcon.vue'
 import RegionCascader from '@/components/RegionCascader.vue'
 
 const message = useMessage()
 const router = useRouter()
+const route = useRoute()
 const auth = useAuthStore()
 const appStore = useAppStore()
+const mustChangeMode = computed(() => !!auth.user?.mustChange || route.query.mustChange === '1')
 
 const loading = ref(false)
 const saving = ref(false)
@@ -42,6 +45,11 @@ const extraText = ref('')
 const extraError = ref('')
 const pwd = reactive({ oldPwd: '', newPwd: '', confirmPwd: '' })
 const savingPwd = ref(false)
+const pwdSubmitAttempted = ref(false)
+const pwdNewFeedback = computed(() => {
+  if (!pwdSubmitAttempted.value && !pwd.newPwd) return ''
+  return passwordPolicyError(pwd.newPwd)
+})
 const passwordCardRef = ref<HTMLElement | null>(null)
 const pwdInputRef = ref<InstanceType<typeof NInput> | null>(null)
 const targetSchoolInputRef = ref<InstanceType<typeof NInput> | null>(null)
@@ -129,6 +137,14 @@ function applyData(data: any) {
 }
 
 async function load() {
+  if (mustChangeMode.value) {
+    account.value = { username: auth.user?.username, displayName: auth.user?.displayName }
+    nextTick(() => {
+      passwordCardRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      pwdInputRef.value?.focus()
+    })
+    return
+  }
   loading.value = true
   try {
     // 每次进页都强制刷新一次科目管理字典，确保科目管理里改名/增删后这里立即同步
@@ -304,13 +320,18 @@ async function saveProfile() {
 }
 
 async function changePassword() {
-  if (!pwd.oldPwd || pwd.newPwd.length < 4) { message.warning('请填写原密码及至少 4 位的新密码'); return }
+  pwdSubmitAttempted.value = true
+  const err = passwordPolicyError(pwd.newPwd)
+  if (!pwd.oldPwd) { message.warning('请输入当前登录密码'); return }
+  if (err) { message.warning(err); return }
   if (pwd.newPwd !== pwd.confirmPwd) { message.warning('两次输入的新密码不一致'); return }
   savingPwd.value = true
   try {
     await authApi.changePassword(pwd.oldPwd, pwd.newPwd)
-    message.success('密码修改成功，下次登录请使用新密码')
     pwd.oldPwd = ''; pwd.newPwd = ''; pwd.confirmPwd = ''
+    pwdSubmitAttempted.value = false
+    auth.user = null
+    router.replace({ path: '/login', query: { passwordChanged: '1' } })
   } catch {} finally { savingPwd.value = false }
 }
 
@@ -350,7 +371,7 @@ const quickLinks = computed(() => {
         <h1 class="page-title">个人中心</h1>
         <div class="page-subtitle">管理你的账号身份、考研档案与每日目标；学习统计请前往「学习中心」</div>
       </div>
-      <div class="pc-head-actions">
+      <div v-if="!mustChangeMode" class="pc-head-actions">
         <NButton v-if="isDirty" quaternary @click="resetForm">放弃未保存修改</NButton>
         <NButton type="primary" :loading="saving" @click="saveProfile">
           {{ isDirty ? '保存修改' : '保存资料' }}
@@ -359,8 +380,11 @@ const quickLinks = computed(() => {
     </div>
 
     <NSpin :show="loading">
+      <NAlert v-if="mustChangeMode" type="warning" :bordered="false" style="margin-bottom:16px" title="请先设置新的登录密码">
+        当前账号使用的是临时密码或初始密码。为保障账号安全，必须修改密码并重新登录后才能访问题库与学习功能。
+      </NAlert>
       <!-- 名片横幅 -->
-      <div class="paper-card pc-banner">
+      <div v-if="!mustChangeMode" class="paper-card pc-banner">
         <div class="pc-banner-left">
           <NUpload :show-file-list="false" accept=".png,.jpg,.jpeg,.webp,.gif" :before-upload="beforeAvatarUpload" :custom-request="handleAvatarUpload" class="pc-avatar-uploader">
             <div class="pc-avatar-col" title="点击更换头像（PNG / JPG / WebP / GIF，≤5MB）">
@@ -413,7 +437,7 @@ const quickLinks = computed(() => {
       <!-- 分组档案卡 3x2 -->
       <div class="pc-grid">
         <!-- 1 基本身份 -->
-        <section class="paper-card pc-card">
+        <section v-if="!mustChangeMode" class="paper-card pc-card">
           <div class="pc-card-head">
             <AppIcon name="Users" :size="17" />
             <div><div class="pc-card-title">基本身份资料</div><div class="pc-card-sub">昵称会同步显示在右上角与全站署名处</div></div>
@@ -449,7 +473,7 @@ const quickLinks = computed(() => {
         </section>
 
         <!-- 2 本科背景 + 账号信息 -->
-        <section class="paper-card pc-card">
+        <section v-if="!mustChangeMode" class="paper-card pc-card">
           <div class="pc-card-head">
             <AppIcon name="GraduationCap" :size="17" />
             <div><div class="pc-card-title">本科与教育背景</div><div class="pc-card-sub">你的当前学籍与本科专业信息</div></div>
@@ -480,7 +504,7 @@ const quickLinks = computed(() => {
         </section>
 
         <!-- 3 考研目标院校 -->
-        <section id="pc-target-card" class="paper-card pc-card">
+        <section v-if="!mustChangeMode" id="pc-target-card" class="paper-card pc-card">
           <div class="pc-card-head">
             <AppIcon name="Target" :size="17" />
             <div><div class="pc-card-title">考研目标院校</div><div class="pc-card-sub">目标确定后写在这里，名片横幅会同步展示</div></div>
@@ -510,7 +534,7 @@ const quickLinks = computed(() => {
         </section>
 
         <!-- 4 考期与备考目标 -->
-        <section class="paper-card pc-card">
+        <section v-if="!mustChangeMode" class="paper-card pc-card">
           <div class="pc-card-head">
             <AppIcon name="Flag" :size="17" />
             <div><div class="pc-card-title">考期与每日备考目标</div><div class="pc-card-sub">备考科目选项实时读取「科目管理」，不写死科目</div></div>
@@ -546,18 +570,18 @@ const quickLinks = computed(() => {
         </section>
 
         <!-- 5 账号安全 -->
-        <section ref="passwordCardRef" class="paper-card pc-card">
+        <section ref="passwordCardRef" class="paper-card pc-card" :style="mustChangeMode ? 'grid-column: 1 / -1; max-width: 620px; margin: 0 auto; width: 100%' : ''">
           <div class="pc-card-head">
             <AppIcon name="Lock" :size="17" />
-            <div><div class="pc-card-title">账号安全 · 修改登录密码</div><div class="pc-card-sub">改密不会影响已保存的档案；下次登录请使用新密码</div></div>
+            <div><div class="pc-card-title">账号安全 · 修改登录密码</div><div class="pc-card-sub">新密码需 8–64 位且含字母和数字；改密成功后需重新登录</div></div>
           </div>
           <NForm label-placement="top" class="pc-form" @submit.prevent>
             <div class="pc-field-grid">
               <NFormItem label="当前登录密码" class="pc-span2">
                 <NInput ref="pwdInputRef" v-model:value="pwd.oldPwd" type="password" show-password-on="click" placeholder="输入当前正在使用的密码" :input-props="{ autocomplete: 'current-password', name: 'profileCurrentPassword' }" />
               </NFormItem>
-              <NFormItem label="新密码" :validation-status="pwd.newPwd && pwd.newPwd.length < 4 ? 'error' : undefined" :feedback="pwd.newPwd && pwd.newPwd.length < 4 ? '新密码至少 4 位' : undefined">
-                <NInput v-model:value="pwd.newPwd" type="password" show-password-on="click" placeholder="至少 4 位" :input-props="{ autocomplete: 'new-password', name: 'profileNewPassword' }" />
+              <NFormItem label="新密码" :validation-status="pwdNewFeedback ? 'error' : undefined" :feedback="pwdNewFeedback || '8–64 位，需同时包含字母和数字'">
+                <NInput v-model:value="pwd.newPwd" type="password" show-password-on="click" placeholder="8–64 位，含字母和数字" :input-props="{ autocomplete: 'new-password', name: 'profileNewPassword' }" />
               </NFormItem>
               <NFormItem label="确认新密码" :validation-status="pwd.confirmPwd && pwd.confirmPwd !== pwd.newPwd ? 'error' : undefined" :feedback="pwd.confirmPwd && pwd.confirmPwd !== pwd.newPwd ? '两次输入的新密码不一致' : undefined">
                 <NInput v-model:value="pwd.confirmPwd" type="password" show-password-on="click" placeholder="再次输入新密码" @keydown.enter="changePassword" :input-props="{ autocomplete: 'new-password', name: 'profileConfirmPassword' }" />
@@ -571,7 +595,7 @@ const quickLinks = computed(() => {
         </section>
 
         <!-- 6 偏好与快捷入口 + 高级扩展 -->
-        <section class="paper-card pc-card">
+        <section v-if="!mustChangeMode" class="paper-card pc-card">
           <div class="pc-card-head">
             <AppIcon name="Compass" :size="17" />
             <div><div class="pc-card-title">偏好与常用入口</div><div class="pc-card-sub">主题外观、AI 密钥与个人资产一键直达</div></div>

@@ -1,6 +1,7 @@
 package com.kaoyan.studio.modules.ai;
 
 import com.kaoyan.studio.common.ApiResult;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -30,6 +31,7 @@ public class TutorController {
         return ApiResult.ok(tutorService.stepDetail(stepId));
     }
 
+    @PreAuthorize("hasAuthority('ai:use')")
     @PostMapping("/question/{questionId}/generate")
     public ApiResult<Map<String, Object>> start(@PathVariable long questionId, @RequestBody(required = false) Map<String, Object> body) {
         return ApiResult.ok(tutorService.startRun(questionId, body == null ? Map.of() : body));
@@ -58,6 +60,7 @@ public class TutorController {
         return ApiResult.ok();
     }
 
+    @PreAuthorize("hasAuthority('ai:use')")
     @PostMapping("/runs/{runId}/retry")
     public ApiResult<Map<String, Object>> retry(@PathVariable long runId, @RequestBody(required = false) Map<String, Object> body) {
         return ApiResult.ok(tutorService.retryRun(runId, body == null ? Map.of() : body));
@@ -68,6 +71,7 @@ public class TutorController {
         return ApiResult.ok(tutorService.listRuns(limit));
     }
 
+    @PreAuthorize("hasAuthority('ai:use')")
     @PostMapping("/batch")
     public ApiResult<Map<String, Object>> startBatch(@RequestBody Map<String, Object> body) {
         return ApiResult.ok(tutorService.startBatch(body == null ? Map.of() : body));

@@ -5,7 +5,7 @@
 | 文件 | 内容 | 是否可重复执行 |
 | --- | --- | --- |
 | `01-schema.sql` | V61 基线结构快照：61 张 `studio_*` 业务表 + 2 张撤回归档表（`z_archive_studio_view_bank/question`）+ Flyway 历史表与 `BASELINE 61` 记录 | 否（仅用于空库） |
-| `02-seed.sql` | 4 个内置角色（ADMIN / GATE / LEARNER / OWNER）、12 项权限、33 条角色-权限关系 | 是（`INSERT IGNORE`） |
+| `02-seed.sql` | 4 个角色（3 个业务内置角色 ADMIN / LEARNER / OWNER + 1 个内置受保护系统角色 GATE）、11 项有效权限及对应角色-权限关系（GATE 已置 builtin=1） | 是（`INSERT IGNORE`） |
 
 ## 初始化步骤
 
