@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { NSpin, NTag, NRadioGroup, NRadioButton, NSelect, NTabs, NTab, NButton } from 'naive-ui'
+import { NSpin, NTag, NSelect, NTabs, NTab, NButton } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
 import * as echarts from 'echarts'
 import { opsApi, dictApi } from '@/api'
@@ -126,6 +126,11 @@ const filteredMocks = computed(() => {
 const subjectPaperYears = computed<any[]>(() => {
   const list = activeExamTrack.value?.paperYears || []
   return effectiveExamSubject.value ? list.filter((p: any) => !p.subjectCode || p.subjectCode === effectiveExamSubject.value) : list
+})
+
+const examEmptyHint = computed(() => {
+  if (examViewMode.value === 'paper') return '当前科目暂无已完成首刷判卷的整张真题记录；完成一套真题首刷后，这里会按年份展示整卷得分率'
+  return '当前科目暂无带 exam 标记的真题题目；可在题目「扩展字段 JSON」标记 meta.exam（如 {"exam":{"year":2013,"kind":"PAST"}}）后自动纳入'
 })
 
 function fmtDuration(secRaw: any): string {
@@ -568,28 +573,30 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
             <h3>真题与预测专区</h3>
             <span class="muted-sm">{{ scope === 'all' ? '当前范围：全部科目 · 只统计题目扩展字段 exam 标记（PAST 真题 / PREDICT 预测 / MOCK 模拟）' : `当前范围：${activeExamSubjectLabel} · 只统计本科目扩展字段 exam 标记数据，不混入其它科目` }}</span>
           </div>
-          <NTag v-if="scope !== 'all'" type="primary" :bordered="false">{{ activeExamSubjectLabel }}</NTag>
-          <NRadioGroup v-else-if="examSubjectOptions.length" :value="effectiveExamSubject" size="small" @update:value="onExamSubjectChange">
-            <NRadioButton v-for="o in examSubjectOptions" :key="o.value" :value="o.value">{{ o.label }}</NRadioButton>
-          </NRadioGroup>
+          <NTag v-if="scope !== 'all'" type="primary" :bordered="false" round>{{ activeExamSubjectLabel }}</NTag>
+          <NTabs v-else-if="examSubjectOptions.length" :value="effectiveExamSubject" size="small" type="segment" class="st-seg st-seg-subject" :tabs-padding="14" @update:value="onExamSubjectChange">
+            <NTab v-for="o in examSubjectOptions" :key="o.value" :name="o.value">{{ o.label }}</NTab>
+          </NTabs>
         </div>
 
         <div class="st-exam-body">
           <div class="st-exam-trend">
             <div class="st-subbar">
-              <NRadioGroup :value="examViewMode" size="small" @update:value="onExamModeChange">
-                <NRadioButton value="source">来源年份掌握度</NRadioButton>
-                <NRadioButton value="paper">真题整卷首刷</NRadioButton>
-              </NRadioGroup>
+              <NTabs :value="examViewMode" size="small" type="segment" class="st-seg" :tabs-padding="14" @update:value="onExamModeChange">
+                <NTab name="source">来源年份掌握度</NTab>
+                <NTab name="paper">真题整卷首刷</NTab>
+              </NTabs>
               <span class="muted-sm">纵轴统一为得分率（0–100%）</span>
             </div>
             <div v-show="examViewMode === 'source' ? (activeExamTrack?.sourceYears || []).length : subjectPaperYears.length" :ref="setEl('examTrend')" class="st-chart" style="height:300px" />
-            <AppEmpty
-              v-if="examViewMode === 'source' ? !(activeExamTrack?.sourceYears || []).length : !subjectPaperYears.length"
-              size="small"
-              :description="`「${activeExamSubjectLabel}」暂无对应真题数据`"
-              hint="本科目不显示其它科目的真题统计；可在题目「扩展字段 JSON」标记 meta.exam（如 {&quot;exam&quot;:{&quot;year&quot;:2013,&quot;kind&quot;:&quot;PAST&quot;}}），整卷首刷模式还需完成一次首刷判卷"
-            />
+            <div v-if="examViewMode === 'source' ? !(activeExamTrack?.sourceYears || []).length : !subjectPaperYears.length" class="st-exam-empty">
+              <AppEmpty
+                size="small"
+                :description="`「${activeExamSubjectLabel}」暂无${examViewMode === 'source' ? '真题来源年份' : '真题整卷首刷'}数据`"
+                :hint="examEmptyHint"
+              />
+              <NButton v-if="scope !== 'all'" size="small" type="primary" secondary round @click="onScopeChange('all')">查看全部科目的真题统计</NButton>
+            </div>
           </div>
 
           <div class="st-mock-box">
@@ -737,8 +744,47 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
 .st-exam-panel { margin-bottom: 14px; }
 .st-exam-head { flex-wrap: wrap; gap: 10px; align-items: center; }
 .st-exam-head h3 { margin: 0 0 3px; }
-.st-exam-panel :deep(.n-radio-button) { border: 1px solid var(--border-soft); background: var(--paper-bg); border-radius: 6px; margin-right: 6px; }
-.st-exam-panel :deep(.n-radio-button.n-radio-button--checked) { background: var(--brand); border-color: var(--brand); }
+/* 统一软胶囊分段切换器（复用 NTabs segment + 全局 --brand-soft / --brand-border 令牌，亮暗与多色主题通用） */
+.st-seg { width: fit-content; max-width: 100%; }
+.st-seg :deep(.n-tabs-nav) { width: fit-content; max-width: 100%; }
+.st-seg :deep(.n-tabs-rail) {
+  background: var(--paper-bg-soft);
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  padding: 3px;
+}
+.st-seg :deep(.n-tabs-capsule) {
+  background: var(--brand-soft) !important;
+  border: 1px solid var(--brand-border);
+  box-shadow: none !important;
+  border-radius: 8px;
+}
+.st-seg :deep(.n-tabs-tab) {
+  border-radius: 8px;
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  padding: 5px 16px !important;
+  flex: 0 0 auto !important;
+  transition: color .18s ease;
+}
+.st-seg :deep(.n-tabs-tab:hover) { color: var(--ink-primary); }
+.st-seg :deep(.n-tabs-tab.n-tabs-tab--active),
+.st-seg :deep(.n-tabs-tab--active .n-tabs-tab__label) { color: var(--brand) !important; }
+.st-seg :deep(.n-tabs-tab.n-tabs-tab--active) { font-weight: 600; }
+.st-seg :deep(.n-tabs-pane-wrapper) { display: none; }
+.st-seg-subject { flex-shrink: 0; }
+.st-exam-empty {
+  margin-top: 4px;
+  padding: 22px 16px 20px;
+  border: 1px dashed var(--border-soft);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--paper-bg-soft) 55%, transparent);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+}
 .st-exam-body { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(260px, 1fr); gap: 16px; margin-top: 10px; }
 @media (max-width: 1350px) { .st-exam-body { grid-template-columns: minmax(0, 1fr); } }
 .st-exam-trend { min-width: 0; border-right: 1px solid var(--border-soft); padding-right: 16px; }
