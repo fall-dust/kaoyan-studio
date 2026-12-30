@@ -206,8 +206,28 @@ function make(key: string, opt: any) {
     backgroundColor: isDark ? p.cardHover : '#ffffff',
     borderColor: p.tooltipBorder,
     textStyle: { color: p.tooltipText },
-    extraCssText: 'border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.18);',
+    // confine：提示框永远夹在图表画布内，贴底/贴右时不再被容器裁掉（图表页曾出现悬停低柱、提示框下半截被裁且压住年份标签）
+    confine: true,
+    // 长标题（如「考研数学（二）· 导入首刷档案（封存）」）自动换行，不靠把提示框撑宽到出界
+    extraCssText: 'border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.18);max-width:min(320px,78vw);white-space:normal;word-break:break-word;line-height:1.5;',
     ...(opt.tooltip || {}),
+  }
+  if (opt.tooltip.trigger === 'axis') {
+    // 轴触发的提示框默认落在鼠标下方，柱子低时正好压住 x 轴年份标签并溢出画布（用户反馈「被遮挡」）。
+    // 统一改成：优先显示在指针点上方 → 顶部放不下时回落到下方 → 水平居中并整块夹在画布内。
+    opt.tooltip.position = (point: number[], _params: any, _dom: any, _rect: any, size: any) => {
+      const pt = Array.isArray(point) ? point : [0, 0]
+      const cw = Number(size?.contentSize?.[0] || 220)
+      const chh = Number(size?.contentSize?.[1] || 60)
+      const vw = Number(size?.viewSize?.[0] || 320)
+      const vh = Number(size?.viewSize?.[1] || 200)
+      let x = pt[0] - cw / 2
+      let y = pt[1] - chh - 14
+      if (y < 6) y = pt[1] + 18
+      x = Math.max(6, Math.min(x, vw - cw - 6))
+      y = Math.max(6, Math.min(y, vh - chh - 6))
+      return [x, y]
+    }
   }
   const c = echarts.init(el)
   c.setOption(opt)
