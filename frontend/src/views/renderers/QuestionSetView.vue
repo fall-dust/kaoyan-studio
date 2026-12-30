@@ -278,8 +278,8 @@ const gradeMenuOptions = computed(() => [
   { label: `为全部已作答的题判卷${answeredCount.value ? `（${answeredCount.value}）` : ''}`, key: 'grade-all' },
 ])
 function onGradeMenuSelect(key: string) {
-  if (key === 'grade-ungraded') void gradeBatchByScope('ungraded')
-  else if (key === 'grade-all') void gradeBatchByScope('all')
+  if (key === 'grade-ungraded') void runBatchGrading('ungraded')
+  else if (key === 'grade-all') void runBatchGrading('all')
 }
 
 // ---------------- 用户全局错题库（错题是题目个人元数据上的全局属性，跨试卷共享，不属于某一张研习卷） ----------------
@@ -956,11 +956,7 @@ async function onAnswerChange(qid: number, value: string) {
   scheduleSave(Number(qid), sid)
 }
 
-// ---------------- 判卷（客观题/填空走快速判分，解答题走 AI；判错后端自动入错题库） ----------------
-function mergeGradedDetail(d: any, sid: number) {
-  if (d && Array.isArray(d.items)) applySessionDetail(d, true)
-  else sessionApi.detail(sid).then(nd => applySessionDetail(nd, true)).catch(() => {})
-}
+// ---------------- 判卷（唯一单题判分入口 gradeSingle；客观/填空走规则，解答题走 AI；判错后端自动入错题库） ----------------
 async function afterGradeSideEffects() {
   appStore.loadBanks().catch(() => {})
   refreshSessionList().catch(() => {})
@@ -969,43 +965,64 @@ async function afterGradeSideEffects() {
   loadReports().catch(() => {})
 }
 
-// 就地更新本次判分结果，不重置 answerDrafts，避免判卷进行中继续作答的未落库文字被覆盖
-function mergeGradedOnly(d: any) {
-  if (!d || !Array.isArray(d.items) || !activeSession.value) return
-  const map = new Map(d.items.map((it: any) => [Number(it.questionId), it]))
-  for (const it of (activeSession.value.items || [])) {
-    const src: any = map.get(Number(it.questionId))
-    if (!src) continue
-    const hasPending = Array.from(pendingAns.values()).some(p => p.questionId === Number(it.questionId))
-    for (const k of Object.keys(src)) {
-      if (k === 'userAnswer' && hasPending) continue
-      it[k] = src[k]
-    }
-    modifiedIds.delete(Number(it.questionId))
-  }
-}
-
 /**
- * 统一判卷执行通道：单题「判本题」、顶部「判卷」（待判/全部）、更多「AI 判解答题」全部经此进入。
- * 所有在途题号统一写入共享 gradingIds，同时驱动题卡按钮 loading/角标、顶部进度条与答题卡题号呼吸光效，并防止同一题被重复并发判分。
+ * 本题判分（题卡「判本题」按钮与顶部一键判卷共用的唯一判分方法，禁止另起并行判分逻辑）。
+ * 先落库本题草稿再调 /grade；就地合并明细且不重置 answerDrafts，避免判分期间继续作答的文字被覆盖。
+ * 后端对单题判分异常通过返回体 errors 返回（HTTP 仍为 200），这里统一识别并视为失败。
+ * silent=true（批量逐题调用）时不逐题弹消息、不重复拉取全量侧栏数据，由调用方统一汇总与收尾。
  */
-async function runGradeOne(qid: number, useAi: boolean, sid: number): Promise<any | null> {
-  if (gradingIds.has(qid)) return null
+async function gradeSingle(qid: number, useAi: boolean, opts?: { silent?: boolean }): Promise<{ ok: boolean; skipped?: boolean; error?: string }> {
+  const silent = !!opts?.silent
+  if (gradingIds.has(qid) || isSealedCurrent.value) return { ok: false, skipped: true }
   gradingIds.add(qid)
   try {
-    return await sessionApi.grade(sid, { questionIds: [qid], useAi })
+    const sid = await ensureWritableSession()
+    pendingAns.set(qid, { sessionId: sid, questionId: qid, userAnswer: draftOf(qid) })
+    await flushAnswers()
+    const d: any = await sessionApi.grade(sid, { questionIds: [qid], useAi })
+    if (d && Array.isArray(d.items) && activeSession.value && Number(d.id) === Number(activeSession.value.id)) {
+      const map = new Map(d.items.map((it: any) => [Number(it.questionId), it]))
+      for (const it of activeSession.value.items || []) {
+        const iqid = Number(it.questionId)
+        const src: any = map.get(iqid)
+        if (!src) continue
+        for (const k of Object.keys(src)) {
+          if (k === 'userAnswer' && (modifiedIds.has(iqid) || pendingAns.has(iqid))) continue
+          it[k] = src[k]
+        }
+      }
+      for (const k of ['totalScore', 'maxScore', 'gradedCount', 'status', 'submittedAt', 'updatedAt']) {
+        if (k in d) activeSession.value[k] = d[k]
+      }
+      modifiedIds.delete(qid)
+    } else if (d && Array.isArray(d.items)) {
+      applySessionDetail(d, true)
+    }
+    const derr = Array.isArray(d?.errors) ? d.errors.find((e: any) => Number(e?.questionId) === Number(qid)) : null
+    if (derr) throw new Error(derr.message || '判分失败')
+    const it = sessionItemByQid.value.get(qid)
+    if (!it || it.gotScore == null) throw new Error('未出分，请确认本题已作答')
+    if (!silent) {
+      await afterGradeSideEffects()
+      message.success(`本题判分 ${it.gotScore}/${it.maxScore ?? ''} 分${Number(it.gotScore) < Number(it.maxScore ?? 0) ? '（错题已自动入错题库）' : ''}`)
+    }
+    return { ok: true }
+  } catch (e: any) {
+    const msg = e?.message || '判本题失败'
+    if (!silent) message.error(msg)
+    return { ok: false, error: msg }
   } finally {
     gradingIds.delete(qid)
   }
 }
 
-// 支持三种范围：ungraded=仅为已作答未判卷的题判卷；all=为全部已作答的题判卷（含重判）；essays=仅 AI 判已作答解答题。选择/填空按规则快判，解答题走 AI（支持看图）
+// 一键判卷编排：只负责筛选待判题号、进度与停止；逐题复用上面的 gradeSingle，不新建批量判分函数。
 async function runBatchGrading(scope: 'ungraded' | 'all' | 'essays') {
   if (gradingAll.value || aiGradeState.value || isSealedCurrent.value) return
   gradingAll.value = true
   aiGradeCancelled = false
   try {
-    const sid = await ensureWritableSession()
+    await ensureWritableSession()
     await flushAnswers()
     const answered = (activeSession.value?.items || []).filter((it: any) => String(draftOf(Number(it.questionId))).trim() !== '')
     const targets = scope === 'essays'
@@ -1019,70 +1036,29 @@ async function runBatchGrading(scope: 'ungraded' | 'all' | 'essays') {
           : '当前批次还没有已作答的题目——选择/填空作答，或解答题输入文字、上传图片后即可判卷'))
       return
     }
-    const objIds = targets.filter((it: any) => isObjType(it.qType)).map((it: any) => Number(it.questionId))
-    const subIds = targets.filter((it: any) => !isObjType(it.qType)).map((it: any) => Number(it.questionId))
     aiGradeState.value = { done: 0, total: targets.length }
-    let okObj = 0, okSub = 0
-    if (objIds.length) {
-      objIds.forEach(id => gradingIds.add(id))
-      try {
-        const d: any = await sessionApi.grade(sid, { questionIds: objIds, useAi: false })
-        mergeGradedOnly(d)
-        okObj = objIds.length
-      } catch (e: any) {
-        message.warning(`客观/填空题判卷失败：${e?.message || '稍后重试'}`)
-      } finally {
-        objIds.forEach(id => gradingIds.delete(id))
-        if (aiGradeState.value) aiGradeState.value.done += objIds.length
-      }
-    }
-    for (const qid of subIds) {
+    let okCount = 0
+    const failed: string[] = []
+    for (const item of targets) {
       if (aiGradeCancelled) break
-      try {
-        const d: any = await runGradeOne(qid, true, sid)
-        if (d) { mergeGradedOnly(d); okSub++ }
-      } catch (e: any) {
-        message.warning(`第 ${qLabel(qid)} 题 AI 判分失败：${e?.message || '稍后重试'}`)
-      }
+      const qid = Number(item.questionId)
+      const r = await gradeSingle(qid, !isObjType(item.qType), { silent: true })
+      if (r.ok) okCount++
+      else if (!r.skipped) failed.push(`第 ${qLabel(qid)} 题：${r.error || '判分失败'}`)
       if (aiGradeState.value) aiGradeState.value.done++
     }
     await afterGradeSideEffects()
-    const parts: string[] = []
-    if (okObj) parts.push(`客观/填空 ${okObj} 题`)
-    if (okSub) parts.push(`解答题 ${okSub} 题`)
-    if (parts.length) message.success(`${scope === 'essays' ? 'AI 解答题判分' : `判卷（${scope === 'ungraded' ? '已作答未判题' : '全部已作答'}）`}完成：${parts.join(' + ')}${aiGradeCancelled ? '（已手动停止后续）' : ''}，错题已自动入错题库`)
+    const title = scope === 'essays' ? 'AI 解答题判分' : `判卷（${scope === 'ungraded' ? '已作答未判题' : '全部已作答'}）`
+    const failTail = failed.length ? `；失败 ${failed.length} 题：${failed.slice(0, 3).join('；')}${failed.length > 3 ? ' 等' : ''}` : ''
+    const summary = `${title}完成 ${okCount}/${targets.length} 题${aiGradeCancelled ? '（已手动停止后续）' : ''}${failTail || '，错题已自动入错题库'}`
+    if (failed.length) message.warning(summary)
+    else message.success(summary)
   } catch (e: any) {
     message.error(e?.message || '判卷失败')
   } finally {
     gradingAll.value = false
     aiGradeState.value = null
   }
-}
-
-async function gradeBatchByScope(scope: 'ungraded' | 'all') {
-  await runBatchGrading(scope)
-}
-
-async function gradeAiEssays() {
-  await runBatchGrading('essays')
-}
-
-async function gradeSingle(qid: number, useAi: boolean) {
-  if (gradingIds.has(qid) || isSealedCurrent.value) return
-  try {
-    const sid = await ensureWritableSession()
-    pendingAns.set(qid, { sessionId: sid, questionId: qid, userAnswer: draftOf(qid) })
-    await flushAnswers()
-    const d: any = await runGradeOne(qid, useAi, sid)
-    if (!d) return
-    mergeGradedDetail(d, sid)
-    modifiedIds.delete(qid)
-    await afterGradeSideEffects()
-    const it = sessionItemByQid.value.get(qid)
-    if (it && it.gotScore != null) {
-      message.success(`本题判分 ${it.gotScore}/${it.maxScore ?? ''} 分${Number(it.gotScore) < Number(it.maxScore ?? 0) ? '（错题已自动入错题库）' : ''}`)
-    } else message.success('本题判分完成')
-  } catch (e: any) { message.error(e?.message || '判本题失败') }
 }
 
 // ---------------- 批次操作：首刷一刷、研习重刷、封存、删除、导出 PDF ----------------
@@ -1221,7 +1197,7 @@ function onMainTabChange(v: string | number) {
 function onMoreSelect(key: string) {
   if (key === 'resume-first') startOrContinueFirst()
   else if (key === 'new-study') startStudyBatch(true)
-  else if (key === 'grade-ai') gradeAiEssays()
+  else if (key === 'grade-ai') void runBatchGrading('essays')
   else if ((key === 'seal-current' || key === 'seal-first') && activeSessionId.value) sealSessionById(Number(activeSessionId.value))
   else if (key === 'export-pdf') exportSessionPdf()
   else if (key === 'manage-items') showItemsDrawer.value = true
@@ -1457,7 +1433,7 @@ onBeforeUnmount(() => {
                 @update:value="onSelectBatch"
               />
               <NButtonGroup v-if="canWriteBatch">
-                <NButton size="small" type="primary" :loading="gradingAll" :disabled="gradingAll" title="为当前批次已作答但尚未判分的所有题判卷（含解答题 AI 判分）" @click="gradeBatchByScope('ungraded')">
+                <NButton size="small" type="primary" :loading="gradingAll" :disabled="gradingAll" title="为当前批次已作答但尚未判分的所有题判卷（复用单题判分方法）" @click="runBatchGrading('ungraded')">
                   {{ gradingAll ? '判卷中…' : `判卷${ungradedAnsweredCount ? `（待判 ${ungradedAnsweredCount}）` : ''}` }}
                 </NButton>
                 <NDropdown trigger="click" placement="bottom-end" :options="gradeMenuOptions" @select="onGradeMenuSelect">
