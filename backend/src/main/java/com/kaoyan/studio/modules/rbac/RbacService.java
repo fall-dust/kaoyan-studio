@@ -105,7 +105,6 @@ public class RbacService {
             List<SysRole> learnerRoles = roleMapper.selectList(new LambdaQueryWrapper<SysRole>().eq(SysRole::getCode, "LEARNER").last("LIMIT 1"));
             if (!learnerRoles.isEmpty()) assignRolesDirect(u.getId(), List.of(learnerRoles.get(0).getId()));
         }
-        try { bankService.getOrCreateWrongBank(u.getId()); } catch (Exception ignored) {}
         return u;
     }
 
@@ -142,7 +141,6 @@ public class RbacService {
         }
         assignRolesDirect(u.getId(), List.of(learnerRoles.get(0).getId()));
         subjectDictService.seedDefaultsForUser(u.getId());
-        bankService.getOrCreateWrongBank(u.getId());
         return u;
     }
 

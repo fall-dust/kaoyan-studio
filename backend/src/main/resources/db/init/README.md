@@ -1,16 +1,16 @@
 # 数据库初始化脚本（db/init）
 
-面向**全新空库**的一键初始化文件。`../migration/` 下的 61 个 `V*.sql` 是项目演进历史（含依赖旧系统遗留数据的语句），空库请勿直接让 Flyway 从 V1 开始跑。
+面向**全新空库**的一键初始化文件。`../migration/` 下的 62 个 `V*.sql` 是项目演进历史（含依赖旧系统遗留数据的语句），空库请勿直接让 Flyway 从 V1 开始跑。
 
 | 文件 | 内容 | 是否可重复执行 |
 | --- | --- | --- |
-| `01-schema.sql` | **V72 基线结构快照**：61 张 `studio_*` 业务表 + `studio_flyway_schema_history`（含 `BASELINE 72` 记录）。不含任何业务数据、账号、密钥；`AUTO_INCREMENT` 计数器已剔除 | 否（仅用于空库） |
+| `01-schema.sql` | **V73 基线结构快照**：61 张 `studio_*` 业务表 + `studio_flyway_schema_history`（含 `BASELINE 73` 记录）。不含任何业务数据、账号、密钥；`AUTO_INCREMENT` 计数器已剔除 | 否（仅用于空库） |
 | `02-seed.sql` | 4 个角色（ADMIN / LEARNER / OWNER 三个业务内置角色 + 受保护的系统角色 GATE）、11 项权限（`code/grp/label/descr/detail` 五列，含 Markdown 能力说明）、25 条角色-权限关系 | 是（`INSERT IGNORE`） |
 
 ## 与迁移链的关系
 
-- `01-schema.sql` 末尾写入 `studio_flyway_schema_history` 的 `BASELINE 72` 记录，后端启动时 Flyway 只继续执行 **V73 及以后**的迁移，不会重跑 V1..V72。
-- 迁移文件共 61 个（V1..V72），其中 V10–V20 是历史上合并后删除的空号，不影响基线跳过逻辑。
+- `01-schema.sql` 末尾写入 `studio_flyway_schema_history` 的 `BASELINE 73` 记录，后端启动时 Flyway 只继续执行 **V74 及以后**的迁移，不会重跑 V1..V73。
+- 迁移文件共 62 个（V1..V73），其中 V10–V20 是历史上合并后删除的空号，不影响基线跳过逻辑。
 - 基线版本号必须与「已应用的最新迁移版本」一致；两者不一致时，空库会重复执行已有迁移或漏掉结构。
 
 ## 初始化步骤
@@ -29,7 +29,7 @@ SOURCE backend/src/main/resources/db/init/02-seed.sql;
 
 3. 设置环境变量 `KAOYAN_OWNER_PASSWORD`（8–64 位且同时包含字母与数字）后启动后端。首次启动会自动：
 
-- 识别基线 72，跳过 V1..V72，仅执行未来新增的 V73+；
+- 识别基线 73，跳过 V1..V73，仅执行未来新增的 V74+；
 - 用 `KAOYAN_OWNER_PASSWORD` 创建 `owner` 账号并绑定 `OWNER` 角色（已存在 `owner` 时不覆盖既有密码）；
 - 播种默认子系统/菜单、AI 提示词模板、每日一句真实语录库等运行期基础数据。
 
@@ -42,7 +42,11 @@ SOURCE backend/src/main/resources/db/init/02-seed.sql;
 3. **种子保持幂等**：`02-seed.sql` 全部用 `INSERT IGNORE`，重复执行不报错；权限字典文案的唯一权威是迁移（V66 起）+ 本种子双写，由 `PermissionSemanticCatalogTest` 锁定一致。
 4. **改了初始化文件要实测**：空库导入 → 结构与生产库逐表逐列逐索引对比 → 启动后端 → `/api/health` 与 owner 登录通过。
 
-## 最近一次同步（2026-12-30，V71 → V72）
+## 最近一次同步（2026-12-30，V72 → V73）
+
+- 快照基线从 **V72** 更新为 **V73**：V73（`V73__retire_wrong_bank_kind_and_unify_wrong_center.sql`）删除 `kind='WRONG'` 的错题库壳及其 `bank_item`/`view_source` 关联行（错题池 `studio_wrong_pool_item` 与全部题目本体保留）、把 `studio_bank.kind` 注释改为普通容器口径、公共菜单 `view_key='drill'` 标题统一为「错题」。快照 `01-schema.sql` 同步了 `kind` 列注释与 `BASELINE 73` 记录。
+
+## 上一次同步（2026-12-30，V71 → V72）
 
 - 快照基线从 **V71** 更新为 **V72**：V72（`V72__detach_deleted_question_time_log_and_purge_state_log.sql`）为纯数据清理迁移——把指向已删题目的学习时长流水 `question_id` 置 NULL（时长保留、仍计入总时长），并删除指向已删题目的复现流转日志；无 DDL，61 张业务表结构与 V71 完全一致，仅同步更新快照头部说明与 `BASELINE 72` 记录（空库没有孤儿流水，标记 `BASELINE 72` 跳过 V72 安全且精确）。
 - 代码同步：`UndoService.QUESTION_DELETE` 现在对两张**没有题目外键**的流水表显式处理——`studio_study_time_log` 先快照旧值再置 `question_id=NULL`（撤回还原原关联），`studio_drill_state_log` 随题删除并快照；`SnapshotStore.PK_MAP` 同步纳入这两张表；`impact.timeLogCount` 与 warning 明示受影响的时长记录数。统计侧新增 `StudyTimeStats`，`StudyStatsDashboardService` 与 `StudyInsightController` 的核心 KPI/今日进度不再 `JOIN studio_question` 算总时长，改为按用户行为汇总流水，按科目筛选时才 `LEFT JOIN` 归类。

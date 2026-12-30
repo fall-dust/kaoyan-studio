@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { NModal, NButton, NSpace, NTag, NAlert, NSpin, NDescriptions, NDescriptionsItem, NScrollbar } from 'naive-ui'
+import { NModal, NButton, NSpace, NCheckbox, NAlert, NSpin, NDescriptions, NDescriptionsItem } from 'naive-ui'
 import { dangerState, useDanger } from '@/composables/useDanger'
 
-const { executeConfirmed } = useDanger()
+const { executeConfirmed, changeDangerOption } = useDanger()
 
 const impactEntries = computed(() => {
   const imp = dangerState.preview?.impact
@@ -18,8 +18,14 @@ const impactEntries = computed(() => {
     groupCount: '分组（个）',
     mountCount: '挂载关系（条）',
     targetBankCount: '目标题库（个）',
+    noteCount: '一并删除的笔记（篇）',
+    retainedSharedNoteCount: '保留但摘除本题关联的笔记（篇）',
+    unassignedQuestionCount: '移入「未分库」保留的私有题（道）',
+    timeLogCount: '解除题目关联的时长记录（条）',
   }
-  return Object.entries(imp).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => ({ label: labels[k] || k, value: typeof v === 'object' ? JSON.stringify(v) : String(v) }))
+  return Object.entries(imp)
+    .filter(([, v]) => v !== undefined && v !== null && !(typeof v === 'number' && v === 0))
+    .map(([k, v]) => ({ label: labels[k] || k, value: typeof v === 'object' ? JSON.stringify(v) : String(v) }))
 })
 </script>
 
@@ -34,6 +40,14 @@ const impactEntries = computed(() => {
           <NAlert v-if="dangerState.preview.warning" type="warning" :bordered="false" style="margin-bottom: 12px">
             {{ dangerState.preview.warning }}
           </NAlert>
+          <div v-if="dangerState.option" style="margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--paper-bg-soft)">
+            <NCheckbox :checked="dangerState.optionValue" :disabled="dangerState.loading || dangerState.executing" @update:checked="changeDangerOption">
+              {{ dangerState.option.label(dangerState.preview.impact || {}) }}
+            </NCheckbox>
+            <div v-if="dangerState.option.hint" style="font-size: 12px; color: var(--ink-secondary); margin-top: 4px; line-height: 1.5; padding-left: 22px">
+              {{ dangerState.option.hint }}
+            </div>
+          </div>
           <NDescriptions v-if="impactEntries.length" label-placement="left" :column="1" bordered size="small" style="margin-bottom: 12px">
             <NDescriptionsItem v-for="it in impactEntries" :key="it.label" :label="it.label">{{ it.value }}</NDescriptionsItem>
           </NDescriptions>

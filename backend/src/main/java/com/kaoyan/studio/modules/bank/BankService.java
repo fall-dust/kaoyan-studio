@@ -44,12 +44,9 @@ public class BankService {
         }
     }
 
-    /** 列出当前用户可见的题库：平台公共 SYSTEM 库 + 本人 USER 私有库；首次访问时懒创建本人私有错题总库。 */
+    /** 列出当前用户可见的普通题库：平台公共 SYSTEM 库 + 本人 USER 私有库（WRONG 错题壳已退役，错题在错题池，不属于题库容器）。 */
     public List<Map<String, Object>> listBanks() {
         String uid = CurrentUser.uidOrNull();
-        if (uid != null && !uid.isBlank()) {
-            try { getOrCreateWrongBank(uid); } catch (Exception ignored) {}
-        }
         LambdaQueryWrapper<Bank> q = new LambdaQueryWrapper<>();
         if (uid != null && !uid.isBlank()) {
             q.and(w -> w.eq(Bank::getScopeType, OwnershipGuard.SYSTEM)
@@ -57,6 +54,7 @@ public class BankService {
         } else {
             q.eq(Bank::getScopeType, OwnershipGuard.SYSTEM);
         }
+        q.ne(Bank::getKind, "WRONG");
         q.orderByAsc(Bank::getSortOrder, Bank::getId);
         List<Bank> banks = bankMapper.selectList(q);
         List<Map<String, Object>> out = new ArrayList<>();
@@ -137,7 +135,7 @@ public class BankService {
         return b;
     }
 
-    /** 每个用户名下有且仅有一个私有 WRONG 错题总库；按 uid 隔离，不复用他人或旧全局错题库。 */
+    /** 历史兼容保留：错题层已与普通题库容器解耦，列表、注册与启动流程均不再调用此方法建错题库壳。 */
     public Bank getOrCreateWrongBank(String uid) {
         synchronized (("wrong-bank-create:" + uid).intern()) {
             return getOrCreateWrongBankLocked(uid);
@@ -276,13 +274,24 @@ public class BankService {
             jdbc.update("INSERT INTO studio_bank_item(bank_id, question_id, sort_order, created_by) VALUES(?,?,?,?)", bankId, qid, order, uid);
             added.add(qid);
         }
-        if (isWrongBank(bankId) && uid != null && !questionIds.isEmpty()) {
-            poolService.manualIn(uid, questionIds.stream().filter(Objects::nonNull).distinct().toList());
-        }
+        // 普通题库只维护 bank_item 成员关系，不再联动改错题池（即使历史残留 WRONG 壳也不联动）
     }
+
+    /** 虚拟入口：本人未归入任何普通题库的私有题（-1） */
+    public static final long VIRTUAL_UNASSIGNED_ID = -1L;
+    /** 虚拟入口：当前用户可读的全部题目（-2） */
+    public static final long VIRTUAL_ALL_ID = -2L;
+
+    /** 判断「是否还挂在普通题库」只看非 WRONG 库的 bank_item，与错题池在不在池完全无关。 */
+    private static final String NOT_IN_NORMAL_BANK_SQL =
+            "NOT EXISTS (SELECT 1 FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id " +
+                    "WHERE bi.question_id=q.id AND b.kind<>'WRONG')";
 
     public List<Long> resolveMemberIds(Long bankId, String uid) {
         if (bankId == null) throw new BizException("请先选择题库");
+        if (bankId == VIRTUAL_UNASSIGNED_ID || bankId == VIRTUAL_ALL_ID) {
+            return resolveVirtualMemberIds(bankId, uid);
+        }
         guard.assertBankReadable(bankId);
         Bank bank = getBank(bankId);
         String effUid = "WRONG".equals(bank.getKind()) ? bank.getUid() : uid;
@@ -317,5 +326,26 @@ public class BankService {
 
     public boolean isWrongBank(Long bankId) {
         return "WRONG".equals(getBank(bankId).getKind());
+    }
+
+    public int countUnassignedPrivate(String uid) {
+        if (uid == null || uid.isBlank()) return 0;
+        Integer n = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM studio_question q WHERE q.scope_type='USER' AND q.uid=? AND " + NOT_IN_NORMAL_BANK_SQL,
+                Integer.class, uid);
+        return n == null ? 0 : n;
+    }
+
+    private List<Long> resolveVirtualMemberIds(long virtualId, String uid) {
+        if (virtualId == VIRTUAL_UNASSIGNED_ID) {
+            if (uid == null || uid.isBlank()) return List.of();
+            return jdbc.queryForList(
+                    "SELECT q.id FROM studio_question q WHERE q.scope_type='USER' AND q.uid=? AND " + NOT_IN_NORMAL_BANK_SQL +
+                            " ORDER BY q.updated_at DESC, q.id DESC", Long.class, uid);
+        }
+        OwnershipGuard.SqlCondition rc = guard.readableQuestionsCondition("q");
+        if (rc.matchesNothing()) return List.of();
+        return jdbc.queryForList("SELECT q.id FROM studio_question q WHERE " + rc.sql() + " ORDER BY q.updated_at DESC, q.id DESC",
+                Long.class, rc.args().toArray());
     }
 }

@@ -47,12 +47,9 @@ watch(() => props.show, async (v) => {
     const res: any = await bankApi.list()
     banks.value = res?.banks || []
     bankGroups.value = res?.groups || []
-    if (!props.lockSource) {
-      const firstOwned = (props.questionBanks || [])
-        .map(qb => banks.value.find((b: any) => Number(b.id) === Number(qb.id)))
-        .find((b: any) => canEditBank(b))
-      if (firstOwned) sourceChoice.value = Number(firstOwned.id)
-      else sourceChoice.value = 'ADD_ONLY'
+    if (!props.lockSource && props.defaultSourceBankId == null) {
+      // 普通题库是多对多容器：默认「保留原库、只加入目标库」，不再默认从来源库移除
+      sourceChoice.value = 'ADD_ONLY'
     }
   } catch {
     banks.value = []

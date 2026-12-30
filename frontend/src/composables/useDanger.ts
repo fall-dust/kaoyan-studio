@@ -2,7 +2,16 @@ import { reactive, ref } from 'vue'
 import { undoApi } from '@/api'
 import { useAppStore } from '@/stores/app'
 
+export interface DangerOptionSpec {
+  key: string
+  label: (impact: any) => string
+  hint?: string
+  defaultValue?: boolean
+}
+
 export const dangerState = reactive({
+  option: null as DangerOptionSpec | null,
+  optionValue: false,
   show: false,
   loading: false,
   executing: false,
@@ -24,10 +33,12 @@ export function useDanger() {
   const appStore = useAppStore()
 
   /** 走 Undo 通道的危险操作（删除题库、移出成员、跨库移动、删题、取消挂载、删除分组、删视图） */
-  async function dangerConfirm(actionType: string, payload: any, opts?: { title?: string; onDone?: () => void | Promise<void> }) {
+  async function dangerConfirm(actionType: string, payload: any, opts?: { title?: string; onDone?: () => void | Promise<void>; option?: DangerOptionSpec }) {
     dangerState.mode = 'undo'
     dangerState.actionType = actionType
     dangerState.payload = payload
+    dangerState.option = opts?.option || null
+    dangerState.optionValue = opts?.option?.defaultValue ?? false
     dangerState.title = opts?.title || '危险操作确认'
     dangerState.content = ''
     dangerState.confirmText = '确认执行（可在右上角撤回）'
@@ -36,7 +47,7 @@ export function useDanger() {
     dangerState.show = true
     dangerState.loading = true
     try {
-      dangerState.preview = await undoApi.preview(actionType, payload)
+      dangerState.preview = await undoApi.preview(actionType, optionPayload())
       dangerState.batchCode = dangerState.preview.batchCode
     } catch (e: any) {
       dangerState.show = false
@@ -46,7 +57,29 @@ export function useDanger() {
   }
 
   /** 普通二次确认（不走 Undo 的后端接口，明确告知不可一键撤回） */
-  function plainConfirm(title: string, content: string, onDone: () => void | Promise<void>, confirmText = '确认执行') {
+  function optionPayload() {
+    return dangerState.option
+      ? { ...dangerState.payload, [dangerState.option.key]: dangerState.optionValue }
+      : dangerState.payload
+  }
+
+  /** 切换弹窗内附加勾选项：重新预演生成对应 payload 的新批次，执行时按新批次快照执行。 */
+  async function changeDangerOption(val: boolean) {
+    if (!dangerState.option || dangerState.loading) return
+    const prev = dangerState.optionValue
+    dangerState.optionValue = val
+    dangerState.loading = true
+    try {
+      dangerState.preview = await undoApi.preview(dangerState.actionType, optionPayload())
+      dangerState.batchCode = dangerState.preview.batchCode
+    } catch {
+      dangerState.optionValue = prev
+    } finally {
+      dangerState.loading = false
+    }
+  }
+
+  async function plainConfirm(title: string, content: string, onDone: () => void | Promise<void>, confirmText = '确认执行') {
     dangerState.mode = 'plain'
     dangerState.title = title
     dangerState.content = content
@@ -84,5 +117,5 @@ export function useDanger() {
     await appStore.refreshUndo()
   }
 
-  return { dangerConfirm, plainConfirm, executeConfirmed, undoBatch, dismissBatch }
+  return { dangerConfirm, changeDangerOption, plainConfirm, executeConfirmed, undoBatch, dismissBatch }
 }

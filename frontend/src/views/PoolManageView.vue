@@ -102,6 +102,13 @@ watch(activeSubject, () => { page.value = 1; stateFilter.value = ''; void loadSu
 watch([statusFilter, stateFilter], reloadFromFirstPage)
 watch(kw, () => { if (kwTimer) clearTimeout(kwTimer); kwTimer = setTimeout(reloadFromFirstPage, 350) })
 
+// 外部（错题复现 Tab）携带 scope 跳入管理 Tab 时同步当前科目
+watch(() => route.query.scope, (v) => {
+  if (!v) return
+  const code = normalizeSubjectCode(String(v))
+  if (code && code !== activeSubject.value) activeSubject.value = code
+})
+
 function goDrill() {
   const q: Record<string, any> = { scope: activeSubject.value }
   if (route.query.space) q.space = route.query.space

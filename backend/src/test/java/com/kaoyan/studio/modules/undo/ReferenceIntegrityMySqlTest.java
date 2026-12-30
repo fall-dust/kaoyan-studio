@@ -1,6 +1,8 @@
 package com.kaoyan.studio.modules.undo;
 
 import com.kaoyan.studio.common.BizException;
+import com.kaoyan.studio.modules.bank.BankService;
+import com.kaoyan.studio.modules.bank.PoolService;
 import com.kaoyan.studio.modules.governance.SharePackService;
 import com.kaoyan.studio.modules.study.StudySessionService;
 import com.kaoyan.studio.security.StudioPrincipal;
@@ -27,6 +29,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class ReferenceIntegrityMySqlTest {
     @Autowired private JdbcTemplate jdbc;
     @Autowired private UndoService undoService;
+    @Autowired private BankService bankService;
+    @Autowired private PoolService poolService;
     @Autowired private StudySessionService studySessionService;
     @Autowired private SharePackService sharePackService;
 
@@ -438,6 +442,166 @@ class ReferenceIntegrityMySqlTest {
         assertCheckRejected(() -> jdbc.update("INSERT INTO studio_daily_draw(uid, draw_date, seq, tick, line_id, comment_tried) " +
                 "VALUES(?,CURDATE(),-1,1,NULL,0)", uid));
         assertEquals(0, count("SELECT COUNT(*) FROM studio_daily_draw WHERE uid=? AND seq=-1", uid));
+    }
+
+    private void loginWithPerms(String u, List<String> perms) {
+        StudioPrincipal principal = new StudioPrincipal(u, u, u, "", true, perms);
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void privateUserCanDeleteOwnQuestionsAndNotesWithoutContentWriteButNotOthers() {
+        String ownerOnlyUid = uid;
+        loginWithPerms(ownerOnlyUid, List.of("study:self", "content:read", "library:own"));
+
+        long q1 = insertQuestion("own1", ownerOnlyUid);
+        long q2 = insertQuestion("own2", ownerOnlyUid);
+        long otherQ = insertQuestion("otherOwn", "rno" + suffix);
+        long sysQ = insertSystemQuestion("sysOwn");
+
+        // 仅本人的私有题（无 content:write）现在也可直接彻底删除；孤儿笔记默认随删，撤回完整恢复
+        long noteOnly = insertNote(ownerOnlyUid, "私有题孤儿笔记", "私有笔记正文");
+        jdbc.update("INSERT INTO studio_note_question(note_id, question_id) VALUES(?,?)", noteOnly, q1);
+
+        // 同时挂 q1 与存活题 q2 的笔记：默认保留；勾选 alsoDeleteSharedNotes 后连删且撤回时多条关联不重复
+        long noteShared = insertNote(ownerOnlyUid, "共关联笔记", "共关联正文");
+        jdbc.update("INSERT INTO studio_note_question(note_id, question_id, sort_order) VALUES(?,?,10)", noteShared, q1);
+        jdbc.update("INSERT INTO studio_note_question(note_id, question_id, sort_order) VALUES(?,?,20)", noteShared, q2);
+
+        Map<String, Object> p1 = undoService.preview("QUESTION_DELETE", Map.of("questionIds", List.of(q1)));
+        Map<String, Object> impact1 = (Map<String, Object>) p1.get("impact");
+        assertEquals(1, ((Number) impact1.get("noteCount")).intValue());
+        assertEquals(1, ((Number) impact1.get("retainedSharedNoteCount")).intValue());
+        String b1 = String.valueOf(p1.get("batchCode"));
+        batchCodes.add(b1);
+        undoService.execute(b1);
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_question WHERE id=?", q1));
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_note WHERE id=?", noteOnly));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=?", noteShared));
+
+        undoService.undo(b1);
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_question WHERE id=?", q1));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=? AND question_id=?", noteShared, q1));
+
+        // alsoDeleteSharedNotes=true：共关联笔记连同其它关联一并删除，撤回后 2 条关联全回来（无 PK 冲突）
+        Map<String, Object> p2 = undoService.preview("QUESTION_DELETE",
+                Map.of("questionIds", List.of(q1), "alsoDeleteSharedNotes", true));
+        assertEquals(2, ((Number) ((Map<String, Object>) p2.get("impact")).get("noteCount")).intValue());
+        String b2 = String.valueOf(p2.get("batchCode"));
+        batchCodes.add(b2);
+        undoService.execute(b2);
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_note WHERE id=?", noteOnly));
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_note WHERE id=?", noteShared));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_question WHERE id=?", q2));
+
+        undoService.undo(b2);
+        assertEquals(2, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=? ORDER BY id", noteShared));
+
+        // 他人私有题与公共 SYSTEM 题对仅 library:own 用户仍拒绝（403）
+        BizException e1 = assertThrows(BizException.class,
+                () -> undoService.preview("QUESTION_DELETE", Map.of("questionIds", List.of(otherQ))));
+        assertEquals(403, e1.getCode());
+        BizException e2 = assertThrows(BizException.class,
+                () -> undoService.preview("QUESTION_DELETE", Map.of("questionIds", List.of(sysQ))));
+        assertEquals(403, e2.getCode());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void bankDeleteDefaultsToKeepUnassignedAndPurgeOptionDeletesBankOnlyQuestionsAndOrphanNotes() {
+        loginWithPerms(uid, List.of("study:self", "content:read", "library:own"));
+        long bankA = insertBank("ba", uid);
+        long bankB = insertBank("bb", uid);
+        long qOnlyA = insertQuestion("onlyA", uid);
+        long qInBoth = insertQuestion("inBoth", uid);
+
+        jdbc.update("INSERT INTO studio_bank_item(bank_id, question_id) VALUES(?,?)", bankA, qOnlyA);
+        jdbc.update("INSERT INTO studio_bank_item(bank_id, question_id) VALUES(?,?)", bankA, qInBoth);
+        jdbc.update("INSERT INTO studio_bank_item(bank_id, question_id) VALUES(?,?)", bankB, qInBoth);
+
+        long noteOnlyA = insertNote(uid, "只在A的题笔记", "笔记A正文");
+        jdbc.update("INSERT INTO studio_note_question(note_id, question_id) VALUES(?,?)", noteOnlyA, qOnlyA);
+        long noteInBoth = insertNote(uid, "跨库题笔记", "跨库笔记正文");
+        jdbc.update("INSERT INTO studio_note_question(note_id, question_id) VALUES(?,?)", noteInBoth, qInBoth);
+
+        poolService.manualIn(uid, List.of(qOnlyA, qInBoth));
+        assertTrue(poolService.isInPool(uid, qOnlyA));
+
+        // 1) 默认：只删库壳，题目与笔记全留；qOnlyA 落入「未分库题目」，仍在其它库的 qInBoth 不算未分库
+        Map<String, Object> prevKeep = undoService.preview("BANK_DELETE", Map.of("ids", List.of(bankA)));
+        assertEquals(0, ((Number) ((Map<String, Object>) prevKeep.get("impact")).get("questionCount")).intValue());
+        assertEquals(1, ((Number) ((Map<String, Object>) prevKeep.get("impact")).get("unassignedQuestionCount")).intValue());
+        String keepBatch = String.valueOf(prevKeep.get("batchCode"));
+        batchCodes.add(keepBatch);
+        undoService.execute(keepBatch);
+
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_bank WHERE id=?", bankA));
+        assertEquals(2, count("SELECT COUNT(*) FROM studio_question WHERE id IN (?,?)", qOnlyA, qInBoth));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_note WHERE id=?", noteOnlyA));
+        assertTrue(bankService.resolveMemberIds(-1L, uid).contains(qOnlyA), "删库后孤儿私有题必须能在 -1 未分库视图看到");
+        assertFalse(bankService.resolveMemberIds(-1L, uid).contains(qInBoth), "仍挂在其它普通库的题不属于未分库");
+        assertEquals(1, bankService.countUnassignedPrivate(uid));
+        assertTrue(poolService.isInPool(uid, qOnlyA), "删库不影响错题池成员");
+
+        undoService.undo(keepBatch);
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_bank WHERE id=?", bankA));
+        assertTrue(bankService.resolveMemberIds(bankA, uid).contains(qOnlyA));
+        assertFalse(bankService.resolveMemberIds(-1L, uid).contains(qOnlyA));
+
+        // 2) purgeOrphanQuestions=true：只彻底删除「仅属 A」的 qOnlyA 及其孤儿笔记与池记录，跨库共有的 qInBoth 完全不动
+        Map<String, Object> prevPurge = undoService.preview("BANK_DELETE", Map.of("ids", List.of(bankA), "purgeOrphanQuestions", true));
+        assertEquals(1, ((Number) ((Map<String, Object>) prevPurge.get("impact")).get("questionCount")).intValue());
+        assertEquals(1, ((Number) ((Map<String, Object>) prevPurge.get("impact")).get("noteCount")).intValue());
+        String purgeBatch = String.valueOf(prevPurge.get("batchCode"));
+        batchCodes.add(purgeBatch);
+        undoService.execute(purgeBatch);
+
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_bank WHERE id=?", bankA));
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_question WHERE id=?", qOnlyA), "仅属 A 的私有题须被连删");
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_note WHERE id=?", noteOnlyA));
+        assertFalse(poolService.isInPool(uid, qOnlyA), "被连删题的错题池行须一并清除");
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_question WHERE id=?", qInBoth), "还挂在 B 库的题绝不能连删");
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_bank_item WHERE bank_id=? AND question_id=?", bankB, qInBoth));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_note WHERE id=?", noteInBoth));
+        assertTrue(poolService.isInPool(uid, qInBoth));
+
+        undoService.undo(purgeBatch);
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_bank WHERE id=?", bankA));
+        assertEquals(2, count("SELECT COUNT(*) FROM studio_bank_item WHERE bank_id=?", bankA));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_question WHERE id=?", qOnlyA));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=? AND question_id=?", noteOnlyA, qOnlyA));
+        assertTrue(poolService.isInPool(uid, qOnlyA), "撤回须连同错题池记录一并还原");
+    }
+
+    @Test
+    void wrongPoolNeverMirrorsBankItemAndListBanksNeverReturnsWrongKind() {
+        loginWithPerms(uid, List.of("study:self", "content:read", "library:own"));
+        long q = insertQuestion("poolOnly", uid);
+
+        // 未挂任何普通库、直接手动入池：pool 记录建立，但绝不写任何 bank_item 镜像
+        poolService.manualIn(uid, List.of(q));
+        assertTrue(poolService.isInPool(uid, q));
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_bank_item WHERE question_id=?", q),
+                "入池绝不能写 bank_item 镜像");
+
+        // 即使历史遗留 WRONG 壳与 bank_item 镜像行存在，listBanks 也不返回，且虚拟未分库 (-1) 忽略 WRONG bank_item
+        jdbc.update("INSERT INTO studio_bank(code, name, kind, scope_type, uid) VALUES(?,?,'WRONG','USER',?)",
+                "WRONG" + suffix, "历史错题库", uid);
+        long legacyWrongBankId = lastId();
+        bankIds.add(legacyWrongBankId);
+        jdbc.update("INSERT INTO studio_bank_item(bank_id, question_id) VALUES(?,?)", legacyWrongBankId, q);
+
+        List<Map<String, Object>> banks = bankService.listBanks();
+        assertTrue(banks.stream().noneMatch(b -> "WRONG".equals(b.get("kind")) || ((Number) b.get("id")).longValue() == legacyWrongBankId),
+                "题库列表不得混入 WRONG 错题库");
+        assertTrue(bankService.resolveMemberIds(BankService.VIRTUAL_UNASSIGNED_ID, uid).contains(q),
+                "WRONG 镜像行不得影响未分库题目判定");
+        assertEquals(1, bankService.countUnassignedPrivate(uid));
+        assertTrue(poolService.activeQuestionIdSet(uid).contains(q), "错题池读取只认 pool 状态表");
+
+        jdbc.update("DELETE FROM studio_bank_item WHERE bank_id=?", legacyWrongBankId);
     }
 
     private void assertCheckRejected(Runnable action) {

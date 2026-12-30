@@ -41,7 +41,12 @@ const banksLoading = ref(false)
 const listLoading = ref(false)
 const banks = ref<Bank[]>([])
 const groups = ref<BankGroup[]>([])
-const selectedBankId = ref<number | null>(null)
+// 虚拟入口：-2 全部题目（可读全集）；-1 未分库题目（未挂任何普通题库的本人私有题）
+const VIRTUAL_ALL = -2
+const VIRTUAL_UNASSIGNED = -1
+const selectedBankId = ref<number | null>(VIRTUAL_ALL)
+const unassignedCount = ref(0)
+const isVirtualView = computed(() => selectedBankId.value === VIRTUAL_ALL || selectedBankId.value === VIRTUAL_UNASSIGNED)
 const questions = ref<QuestionItem[]>([])
 
 // 左侧筛选与收纳（严格两级：用户自定义分类 → 题库，不设写死类型分类）
@@ -101,6 +106,14 @@ const mountTargetViewId = ref<number | null>(null)
 const mountQuestionIds = ref<number[]>([])
 
 const currentBank = computed(() => banks.value.find(b => b.id === selectedBankId.value) || null)
+// 与后端 OwnershipGuard.assertQuestionWritable 一致：私有题本人可彻底删除；SYSTEM 公共题仅内容管理员
+const deletableCheckedIds = computed(() =>
+  checkedIds.value.filter(id => {
+    if (canWriteSystem.value) return true
+    const q: any = questions.value.find((x: any) => Number(x.id) === Number(id))
+    return !!q && q.scopeType === 'USER' && q.uid === auth.user?.uid
+  }),
+)
 
 // 分类与题库多方式排序（自定义 sortOrder 可拖拽，或按拼音/时间/数量只读排序）
 const bankGroupSort = useSortMode('banks.groups', 'manual')
@@ -180,10 +193,7 @@ onMounted(async () => {
   await Promise.all([loadBanks(), loadTags()])
   const qBankId = Number(bankIdParam.value || 0)
   if (qBankId) selectedBankId.value = qBankId
-  else if (!selectedBankId.value && banks.value.length) {
-    const wrong = banks.value.find(b => b.kind === 'WRONG')
-    selectedBankId.value = (wrong || banks.value[0]).id
-  }
+  else selectedBankId.value = VIRTUAL_ALL
   if (selectedBankId.value) await loadQuestions()
   // 从「科目与题型」查看绑定题目跳入时：优先选中「非错题库」中匹配题最多的题库（错题库只是错题集合，不代表全量归属）
   if ((route.query.subject || route.query.qType) && banks.value.length) {
@@ -221,7 +231,7 @@ onMounted(async () => {
 
 watch(bankIdParam, async v => {
   const id = Number(v || 0)
-  if (id && id !== selectedBankId.value && banks.value.some(b => Number(b.id) === id)) {
+  if (id && id !== selectedBankId.value && (id < 0 || banks.value.some(b => Number(b.id) === id))) {
     selectedBankId.value = id
     await loadQuestions()
   }
@@ -238,6 +248,7 @@ async function loadBanks() {
     const res = await bankApi.list()
     banks.value = res.banks || []
     groups.value = res.groups || []
+    unassignedCount.value = Number(res.unassignedCount || 0)
   } finally {
     banksLoading.value = false
   }
@@ -265,6 +276,15 @@ async function selectBank(b: Bank) {
   await loadQuestions()
 }
 
+async function selectVirtual(vId: number) {
+  selectedBankId.value = vId
+  checkedIds.value = []
+  page.value = 1
+  intersectBankIds.value = []
+  router.replace({ path: '/bank-admin' })
+  await loadQuestions()
+}
+
 function onIntersectChange() {
   page.value = 1
   checkedIds.value = []
@@ -281,7 +301,7 @@ function onSubjectChange() {
 async function loadQuestions() {
   const seq = ++questionLoadSeq
   const bankId = selectedBankId.value
-  if (!bankId) { questions.value = []; return }
+  if (bankId === null) { questions.value = []; return }
   listLoading.value = true
   try {
     const q = await bankApi.questions(bankId, {
@@ -357,15 +377,22 @@ async function saveBank() {
 }
 
 function deleteBank(b: Bank) {
-  if (b.kind === 'WRONG') { message.warning('错题库不可删除'); return }
   dangerConfirm('BANK_DELETE', { ids: [b.id] }, {
     title: `删除题库「${b.name}」？`,
+    option: {
+      key: 'purgeOrphanQuestions',
+      defaultValue: false,
+      label: (imp: any) => `连同仅属于本题库的私有题一并彻底删除（当前会涉及 ${Number(imp?.questionCount || 0)} 道题）`,
+      hint: '不勾选时：删库后不再属于任何普通题库的私有题会保留到左侧「未分库题目」，题目与关联笔记都不删。勾选后：连这些孤儿私有题及其中「只关联它们的笔记」一起删除（仍挂在其它库的题与共关联笔记按规则保留）。',
+    },
     onDone: async () => {
+      checkedIds.value = []
       if (selectedBankId.value === b.id) {
-        const next = banks.value.find(x => x.kind === 'WRONG') || banks.value[0]
-        selectedBankId.value = next ? next.id : null
-        await loadQuestions()
+        selectedBankId.value = VIRTUAL_ALL
+        router.replace({ path: '/bank-admin' })
       }
+      await loadBanks()
+      await loadQuestions()
     },
   })
 }
@@ -446,8 +473,21 @@ function removeFromBank(qIds: number[]) {
 }
 
 function deleteQuestions(qIds: number[]) {
-  dangerConfirm('QUESTION_DELETE', { questionIds: qIds }, {
-    title: `彻底删除 ${qIds.length} 道题目？`,
+  const deletable = qIds.filter(id => {
+    if (canWriteSystem.value) return true
+    const q: any = questions.value.find((x: any) => Number(x.id) === Number(id))
+    return !!q && q.scopeType === 'USER' && q.uid === auth.user?.uid
+  })
+  if (!deletable.length) { message.warning('公共题目仅内容管理员可彻底删除；你创建的私有题可直接删除'); return }
+  if (deletable.length < qIds.length) message.info('所选包含他人或公共题目，本次只对其中你的私有题发起彻底删除')
+  dangerConfirm('QUESTION_DELETE', { questionIds: deletable }, {
+    title: `彻底删除 ${deletable.length} 道题目？`,
+    option: {
+      key: 'alsoDeleteSharedNotes',
+      defaultValue: false,
+      label: () => '连同相关笔记一并删除（含还关联其它题的笔记）',
+      hint: '不勾选：只删除「失去全部题目关联」的孤儿笔记，同时关联其它题的笔记保留正文、仅去掉本题关联。勾选：关联到这些被删题的笔记全部连正文删除。错题池记录随彻底删题一并清除；从题库移出则完全不影响错题池。',
+    },
     onDone: () => { checkedIds.value = [] },
   })
 }
@@ -508,7 +548,9 @@ const viewOptions = computed(() => buildViewGroupOptions(
         :groups="groups"
         :items="displayedBanks"
         :selected-id="selectedBankId"
-        item-label="题库"
+        all-label="全部题目"
+        :all-active="selectedBankId === VIRTUAL_ALL"
+        item-label="普通题库"
         storage-key="banks"
         :item-count-text="(b: any) => `${b.questionCount ?? 0} 题`"
         :can-edit-item-fn="canEditBank"
@@ -517,41 +559,61 @@ const viewOptions = computed(() => buildViewGroupOptions(
         item-edit-label="重命名 / 移到其它分类"
         item-delete-label="删除题库（危险·可回撤）"
         @select="selectBank"
+        @select-all="selectVirtual(VIRTUAL_ALL)"
         @edit-group="openEditGroup"
         @delete-group="deleteGroup"
         @edit-item="openEditBank"
         @delete-item="deleteBank"
         @commit-structure="onSiderCommitStructure"
-      />
+      >
+        <template #belowAll>
+          <div class="unassigned-entry" :class="{ active: selectedBankId === VIRTUAL_UNASSIGNED }" @click="selectVirtual(VIRTUAL_UNASSIGNED)">
+            <AppIcon name="Inbox" :size="14" style="color:var(--brand)" />
+            <div style="flex:1; min-width:0">
+              <div style="font-size:13px; font-weight:500">未分库题目</div>
+            </div>
+            <span class="unassigned-cnt">{{ unassignedCount }}</span>
+          </div>
+        </template>
+      </ResourceGroupSider>
 
       <!-- 右侧：题库成员与题目管理 -->
       <section class="bank-main">
-        <div v-if="currentBank" class="paper-card bank-head-card">
+        <div v-if="currentBank || isVirtualView" class="paper-card bank-head-card">
           <div class="bank-head-top">
             <div>
               <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
-                <h2 class="bank-current-name">{{ currentBank.name }}</h2>
-                  <NTag size="small" :bordered="false" :type="currentBank.kind === 'WRONG' ? 'error' : currentBank.scopeType === 'USER' ? 'success' : 'info'">
-                  {{ currentBank.kind === 'WRONG' ? '错题库（不可删除）' : (currentBank.scopeType === 'USER' ? '我的私有题库' : '公共共享题库') }}
+                <h2 class="bank-current-name">{{ currentBank ? currentBank.name : (selectedBankId === VIRTUAL_UNASSIGNED ? '未分库题目' : '全部题目') }}</h2>
+                <NTag v-if="!currentBank" size="small" :bordered="false" :type="selectedBankId === VIRTUAL_UNASSIGNED ? 'warning' : 'info'">
+                  {{ selectedBankId === VIRTUAL_UNASSIGNED ? '未归入任何普通题库' : '跨库汇总' }}
+                </NTag>
+                <NTag v-else size="small" :bordered="false" :type="currentBank.scopeType === 'USER' ? 'success' : 'info'">
+                  {{ currentBank.scopeType === 'USER' ? '我的私有题库' : '公共共享题库' }}
                 </NTag>
                 <span class="muted">共 {{ questions.length }} 道题</span>
               </div>
-              <div class="muted" style="font-size:12.5px; margin-top:4px">{{ currentBank.descr || '可浏览题库内容并挂载到本人视图；本人私有题库可自由维护成员与分组。' }}</div>
+              <div class="muted" style="font-size:12.5px; margin-top:4px">
+                {{ currentBank
+                  ? (currentBank.descr || '普通题库只是题目的容器：同一道题可挂在多个普通题库；删库或移出不会抹掉题目与笔记。')
+                  : selectedBankId === VIRTUAL_UNASSIGNED
+                    ? '这里的私有题目前不属于任何一个普通题库（如从库移出或删库后保留的题），题目与笔记都会保留；点「编辑」即可加入多个普通题库。'
+                    : '汇总你有权查看的全部题目（含未分库题）。一道题可同时属于多个普通题库；错题是作答状态，统一在左侧「错题」菜单管理。' }}
+              </div>
             </div>
             <NSpace>
-              <NButton v-if="canEditBank(currentBank)" size="small" @click="openEditBank(currentBank)">
+              <NButton v-if="currentBank && canEditBank(currentBank)" size="small" @click="openEditBank(currentBank)">
                 <template #icon><AppIcon name="Pencil" :size="13" /></template>题库设置
               </NButton>
-              <NButton size="small" secondary type="primary" @click="openMountToView()">
+              <NButton v-if="currentBank" size="small" secondary type="primary" @click="openMountToView()">
                 <template #icon><AppIcon name="Layers" :size="14" /></template>挂载本库到视图
               </NButton>
               <NButton size="small" @click="router.push('/drill')">
-                <template #icon><AppIcon name="RotateCcw" :size="13" /></template>去复现
+                <template #icon><AppIcon name="RotateCcw" :size="13" /></template>去错题
               </NButton>
             </NSpace>
           </div>
 
-          <div v-if="canWriteSystem || canEditBank(currentBank)" class="bank-actions-row">
+          <div v-if="currentBank && (canWriteSystem || canEditBank(currentBank))" class="bank-actions-row">
             <NSpace>
               <NButton v-if="canEditBank(currentBank)" type="primary" size="small" data-testid="bank-create-question" @click="openNewQuestion">
                 <template #icon><AppIcon name="Plus" :size="14" /></template>新建题目到此库
@@ -567,7 +629,7 @@ const viewOptions = computed(() => buildViewGroupOptions(
         </div>
 
         <NAlert
-          v-if="(subject || qType) && !filterTipDismissed"
+          v-if="currentBank && (subject || qType) && !filterTipDismissed"
           type="info"
           size="small"
           closable
@@ -624,9 +686,9 @@ const viewOptions = computed(() => buildViewGroupOptions(
             <span style="font-size:12.5px">已勾选 <strong>{{ checkedIds.length }}</strong> 题</span>
             <NSpace size="small" :wrap="true">
               <NButton size="tiny" type="primary" secondary @click="openMountToView(checkedIds)">挂载所选到视图</NButton>
-              <NButton v-if="selectedBankId && canEditBank(currentBank)" size="tiny" secondary type="info" @click="openMoveToBank(checkedIds)">移至其它题库</NButton>
-              <NButton v-if="selectedBankId && canEditBank(currentBank)" size="tiny" secondary type="warning" @click="removeFromBank(checkedIds)">从当前库移出（可回撤）</NButton>
-              <NButton v-if="canWriteSystem" size="tiny" type="error" @click="deleteQuestions(checkedIds)">彻底删除所选（可回撤）</NButton>
+              <NButton v-if="currentBank && canEditBank(currentBank)" size="tiny" secondary type="info" @click="openMoveToBank(checkedIds)">移至其它题库</NButton>
+              <NButton v-if="currentBank && canEditBank(currentBank)" size="tiny" secondary type="warning" @click="removeFromBank(checkedIds)">从当前库移出（保留题目与错题状态）</NButton>
+              <NButton v-if="deletableCheckedIds.length" size="tiny" type="error" @click="deleteQuestions(deletableCheckedIds)">彻底删除所选（可回撤）</NButton>
               <NButton size="tiny" quaternary @click="checkedIds = []">取消勾选</NButton>
             </NSpace>
           </div>
@@ -662,9 +724,9 @@ const viewOptions = computed(() => buildViewGroupOptions(
                 <NButton size="tiny" secondary type="primary" @click="openDetail(q)">详情</NButton>
                 <NButton v-if="canWriteSystem || (q.scopeType === 'USER' && q.uid === auth.user?.uid)" size="tiny" @click="openEditQuestion(q)">编辑</NButton>
                 <FavoriteButton :question-id="Number(q.id)" :starred="!!q.myMeta?.starred" variant="tiny" @changed="() => loadQuestions()" />
-                <NButton v-if="selectedBankId && canEditBank(currentBank)" size="tiny" quaternary type="info" title="移至其它题库：从当前库移出并加入所选目标库（可撤回）" @click="openMoveToBank([q.id])">移至题库</NButton>
-                <NButton v-if="selectedBankId && canEditBank(currentBank)" size="tiny" quaternary type="warning" @click="removeFromBank([q.id])">移出库</NButton>
-                <NButton v-if="canWriteSystem" size="tiny" quaternary type="error" @click="deleteQuestions([q.id])">删除</NButton>
+                <NButton v-if="currentBank && canEditBank(currentBank)" size="tiny" quaternary type="info" title="移至其它题库：从当前库移出并加入所选目标库（可撤回）" @click="openMoveToBank([q.id])">移至题库</NButton>
+                <NButton v-if="currentBank && canEditBank(currentBank)" size="tiny" quaternary type="warning" @click="removeFromBank([q.id])">移出库</NButton>
+                <NButton v-if="canWriteSystem || (q.scopeType === 'USER' && q.uid === auth.user?.uid)" size="tiny" quaternary type="error" title="彻底删除这道私有题（删除后关联笔记按弹窗选项处理，可在右上角撤回）" @click="deleteQuestions([q.id])">删除</NButton>
               </div>
             </div>
           </div>
@@ -678,13 +740,13 @@ const viewOptions = computed(() => buildViewGroupOptions(
     </div>
 
     <!-- 新建/编辑题目 -->
-    <QuestionEditModal v-model:show="showEditModal" :question="editingQuestion" :default-bank-id="selectedBankId" @saved="loadBanks(); loadQuestions()" />
+    <QuestionEditModal v-model:show="showEditModal" :question="editingQuestion" :default-bank-id="currentBank ? currentBank.id : null" @saved="loadBanks(); loadQuestions()" />
 
     <!-- 全字段详情 -->
     <QuestionDetailDrawer v-model:show="showDetail" :question-id="detailId" @changed="loadBanks(); loadQuestions()" />
 
     <!-- 移至其它题库（公共组件，与题目详情抽屉同一套交互与撤回通道） -->
-    <MoveQuestionToBankModal v-model:show="showMoveModal" :question-ids="moveQuestionIds" :default-source-bank-id="selectedBankId" lock-source @saved="checkedIds = []; loadBanks(); loadQuestions()" />
+    <MoveQuestionToBankModal v-model:show="showMoveModal" :question-ids="moveQuestionIds" :default-source-bank-id="currentBank ? currentBank.id : null" :lock-source="!!currentBank" @saved="checkedIds = []; loadBanks(); loadQuestions()" />
 
     <!-- 跨题库选题 -->
     <CrossBankPickerModal v-model:show="showPicker" :title="pickerMode === 'copy' ? '跨题库任选题目加入本库（共享题目对象）' : '跨题库选择题移动到本库'" :exclude-bank-id="selectedBankId" :single-source-bank="pickerMode === 'move'" @pick="onPickQuestions" />
@@ -759,6 +821,32 @@ const viewOptions = computed(() => buildViewGroupOptions(
 </template>
 
 <style scoped>
+.unassigned-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  margin: 2px 2px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 0.16s ease;
+}
+.unassigned-entry:hover {
+  background: var(--paper-bg-soft);
+}
+.unassigned-entry.active {
+  background: color-mix(in srgb, var(--brand) 14%, transparent);
+  color: var(--brand);
+}
+.unassigned-cnt {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.unassigned-entry.active .unassigned-cnt {
+  color: var(--brand);
+  font-weight: 600;
+}
 .bank-page { max-width: 1780px; }
 .bank-layout { display: grid; grid-template-columns: 292px 1fr; gap: 18px; align-items: start; }
 .bank-sidebar { position: sticky; top: 4px; height: calc(100vh - 124px); display: flex; flex-direction: column; overflow: hidden; }

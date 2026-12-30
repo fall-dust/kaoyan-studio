@@ -25,9 +25,11 @@ public class BankController {
     @PreAuthorize("hasAnyAuthority('content:read','study:self')")
     @GetMapping("/api/banks")
     public ApiResult<Map<String, Object>> list() {
+        String uid = com.kaoyan.studio.common.CurrentUser.uidOrNull();
         return ApiResult.ok(Map.of(
                 "banks", bankService.listBanks(),
-                "groups", bankService.listGroups()
+                "groups", bankService.listGroups(),
+                "unassignedCount", bankService.countUnassignedPrivate(uid)
         ));
     }
 

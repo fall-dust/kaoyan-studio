@@ -107,7 +107,7 @@ private final QuestionUserMetaMapper metaMapper;
         bankArgs.add(uid != null ? uid : "");
         bankArgs.addAll(Arrays.asList(ids.toArray()));
         for (Map<String, Object> b : jdbc.queryForList(
-                "SELECT bi.question_id AS qid, b.id AS id, b.name AS name, b.kind AS kind FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE (b.scope_type='SYSTEM' OR (b.scope_type='USER' AND b.uid=?)) AND bi.question_id IN " + in,
+                "SELECT bi.question_id AS qid, b.id AS id, b.name AS name, b.kind AS kind FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE b.kind<>'WRONG' AND (b.scope_type='SYSTEM' OR (b.scope_type='USER' AND b.uid=?)) AND bi.question_id IN " + in,
                 bankArgs.toArray())) {
             Map<String, Object> ref = new LinkedHashMap<>();
             ref.put("id", b.get("id"));

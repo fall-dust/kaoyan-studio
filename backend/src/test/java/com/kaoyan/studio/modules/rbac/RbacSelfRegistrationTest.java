@@ -59,7 +59,7 @@ class RbacSelfRegistrationTest {
         verify(roleMapper, never()).addUserRole(eq(u.getId()), eq(1L));
         verify(roleMapper, never()).addUserRole(eq(u.getId()), eq(4L));
         verify(subjectDictService).seedDefaultsForUser(u.getId());
-        verify(bankService).getOrCreateWrongBank(u.getId());
+        verifyNoInteractions(bankService);
     }
 
     @Test

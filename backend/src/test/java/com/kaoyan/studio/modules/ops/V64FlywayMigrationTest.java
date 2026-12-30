@@ -65,11 +65,11 @@ class V64FlywayMigrationTest {
     }
 
     @Test
-    void freshInitBaseline72PlusFlywayAndV64BackfillIdempotent() throws Exception {
+    void freshInitBaseline73PlusFlywayAndV64BackfillIdempotent() throws Exception {
         String db = "bg_sandbox_v64";
         createDb(db);
         try {
-            // 路径 1：全新空库导入 V72 基线 01-schema.sql（已含 V62/V63/V64 的终态结构），
+            // 路径 1：全新空库导入 V73 基线 01-schema.sql（已含 V62/V63/V64 的终态结构），
             // Flyway 必须只认这条 BASELINE 记录、不再重跑任何历史迁移
             importBaseline(db);
             flyway(db).migrate();
@@ -86,8 +86,8 @@ class V64FlywayMigrationTest {
                         baselineVersion = rs.getString("version");
                     }
                 }
-                assertEquals(1, rows, "V72 基线之上不应再追加任何迁移记录（否则说明基线版本号与最新迁移不一致）");
-                assertEquals("72", baselineVersion, "基线记录版本必须等于最新迁移版本 72");
+                assertEquals(1, rows, "V73 基线之上不应再追加任何迁移记录（否则说明基线版本号与最新迁移不一致）");
+                assertEquals("73", baselineVersion, "基线记录版本必须等于最新迁移版本 73");
 
                 // V64 的结构已随基线落库：后台任务状态表、生成列唯一索引、精讲 run 外键规则
                 ResultSet gen = st.executeQuery("SELECT EXTRA FROM information_schema.COLUMNS "
@@ -148,6 +148,57 @@ class V64FlywayMigrationTest {
                 assertTrue(dupBlocked, "数据库层必须拦截同用户第二条 RUNNING 自动核对任务");
                 st.execute("UPDATE studio_daily_auto_check_job SET status='CANCELLED' WHERE uid='u_auto'");
                 st.execute("INSERT INTO studio_daily_auto_check_job(uid, status, total) VALUES ('u_auto', 'RUNNING', 2)");
+            }
+        } finally {
+            try (Connection c = DriverManager.getConnection(baseUrl("mysql"), "root", "");
+                 Statement st = c.createStatement()) {
+                st.execute("DROP DATABASE IF EXISTS `" + db + "`");
+            }
+        }
+    }
+
+    @Test
+    void v73RetiresWrongBankShellWithoutTouchingPoolOrQuestions() throws Exception {
+        String db = "bg_sandbox_v73";
+        createDb(db);
+        try {
+            importBaseline(db);
+            flyway(db).migrate();
+            try (Connection c = conn(db); Statement st = c.createStatement()) {
+                st.execute("SET FOREIGN_KEY_CHECKS=0");
+                st.execute("INSERT INTO studio_question(id, qid, q_type, stem_md, answer_md, subject_code, max_score, scope_type, uid, created_by) VALUES "
+                        + "(91001, 'V73Q1', 'choice', '题干', 'A', '408', 2, 'USER', 'u_v73', 'u_v73'),"
+                        + "(91002, 'V73Q2', 'choice', '题干2', 'A', '408', 2, 'USER', 'u_v73', 'u_v73')");
+                st.execute("INSERT INTO studio_bank(id, code, name, kind, scope_type, uid) VALUES "
+                        + "(92001, 'w1', '错题库', 'WRONG', 'USER', 'u_v73'),"
+                        + "(92002, 'n1', '普通库', 'CUSTOM', 'USER', 'u_v73')");
+                st.execute("INSERT INTO studio_bank_item(bank_id, question_id) VALUES (92001,91001),(92001,91002),(92002,91002)");
+                st.execute("INSERT INTO studio_wrong_pool_item(uid, question_id, status, source) VALUES ('u_v73',91001,'IN','DRILL')");
+                st.execute("INSERT INTO studio_view_source(view_id, bank_id) VALUES (93001, 92001)");
+                st.execute("INSERT INTO studio_menu_node(subsystem_id, scope_type, title, short_label, view_key, node_type, sort_order) VALUES "
+                        + "(1,'SYSTEM','复现','复现','drill','VIEW',30),(4,'SYSTEM','错题复现','错题复现','drill','VIEW',30)");
+                st.execute("SET FOREIGN_KEY_CHECKS=1");
+            }
+
+            String sql;
+            try (var in = new ClassPathResource("db/migration/V73__retire_wrong_bank_kind_and_unify_wrong_center.sql").getInputStream()) {
+                sql = StreamUtils.copyToString(in, StandardCharsets.UTF_8);
+            }
+            try (Connection c = conn(db); Statement st = c.createStatement()) {
+                st.execute(sql);
+
+                assertEquals("0", queryScalar(c, "SELECT COUNT(*) FROM studio_bank WHERE kind='WRONG'"));
+                assertEquals("0", queryScalar(c, "SELECT COUNT(*) FROM studio_bank_item WHERE bank_id=92001"));
+                assertEquals("0", queryScalar(c, "SELECT COUNT(*) FROM studio_view_source WHERE bank_id=92001"));
+                assertEquals("1", queryScalar(c, "SELECT COUNT(*) FROM studio_bank WHERE id=92002 AND kind='CUSTOM'"));
+                assertEquals("1", queryScalar(c, "SELECT COUNT(*) FROM studio_bank_item WHERE bank_id=92002 AND question_id=91002"));
+                assertEquals("2", queryScalar(c, "SELECT COUNT(*) FROM studio_question WHERE id IN (91001,91002)"), "V73 绝不删题目本体");
+                assertEquals("1", queryScalar(c, "SELECT COUNT(*) FROM studio_wrong_pool_item WHERE uid='u_v73' AND question_id=91001 AND status='IN'"),
+                        "V73 绝不碰错题池状态");
+                assertEquals("错题", queryScalar(c, "SELECT title FROM studio_menu_node WHERE subsystem_id=1 AND view_key='drill'"));
+                assertEquals("错题", queryScalar(c, "SELECT short_label FROM studio_menu_node WHERE subsystem_id=4 AND view_key='drill'"));
+                assertEquals("CUSTOM普通题库（容器，一题可挂多库） / PAPER试卷同名库（历史值，同普通容器）",
+                        queryScalar(c, "SELECT COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='" + db + "' AND TABLE_NAME='studio_bank' AND COLUMN_NAME='kind'"));
             }
         } finally {
             try (Connection c = DriverManager.getConnection(baseUrl("mysql"), "root", "");

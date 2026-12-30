@@ -99,11 +99,6 @@ public class OwnerBootstrapRunner implements ApplicationRunner {
         userMapper.insert(owner);
         roleMapper.addUserRole(owner.getId(), ownerRole.getId());
         subjectDictService.seedDefaultsForUser(owner.getId());
-        try {
-            bankService.getOrCreateWrongBank(owner.getId());
-        } catch (Exception e) {
-            log.warn("owner 错题库初始化失败（不影响账号登录）：{}", e.getMessage());
-        }
         log.info("已根据 KAOYAN_OWNER_PASSWORD 初始化 owner 账号并绑定 OWNER 角色");
     }
 }

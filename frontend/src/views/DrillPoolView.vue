@@ -50,6 +50,7 @@ function pickSubject(code: string) {
   const q: Record<string, any> = { ...route.query }
   delete q.source
   delete q.viewId
+  delete q.tab
   q.scope = code
   router.push({ path: '/drill', query: q })
 }
@@ -58,13 +59,15 @@ function resetToSubjectPicker() {
   delete q.scope
   delete q.source
   delete q.viewId
+  delete q.tab
   router.push({ path: '/drill', query: q })
 }
 function goPoolManage() {
-  const q: Record<string, any> = {}
+  const q: Record<string, any> = { ...route.query, tab: 'manage' }
+  delete q.viewId
+  delete q.source
   if (effectiveSubject.value) q.scope = effectiveSubject.value
-  if (route.query.space) q.space = route.query.space
-  router.push({ path: '/pool', query: q })
+  router.push({ path: '/drill', query: q })
 }
 
 watch(() => route.fullPath, (to, from) => { if (to !== from) loadSummary() })

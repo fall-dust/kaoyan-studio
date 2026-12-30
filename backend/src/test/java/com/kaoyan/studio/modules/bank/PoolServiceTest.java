@@ -53,15 +53,13 @@ class PoolServiceTest {
                 .thenReturn(List.of());
         when(jdbc.queryForList(contains("SELECT pool_manual_out FROM studio_question_user_meta"), eq("u1"), eq(11L)))
                 .thenReturn(List.of(Map.of("pool_manual_out", 0)));
-        when(jdbc.queryForList(contains("SELECT id FROM studio_bank WHERE kind='WRONG'"), eq("u1")))
-                .thenReturn(List.of(Map.of("id", 5L)));
-
         Map<String, Object> info = poolService.markWrong("u1", 11L, "DRILL", 888L);
 
         assertEquals(false, info.get("suppressedByManualOut"));
         verify(jdbc, times(1)).update(contains("status='IN', wrong_count=wrong_count+1"),
                 eq("u1"), eq(11L), eq("DRILL"), eq(888L), eq(888L));
-        verify(jdbc, times(1)).update("INSERT IGNORE INTO studio_bank_item(bank_id, question_id) VALUES (?, ?)", 5L, 11L);
+        // 判错入池只写错题状态表与 meta 镜像，绝不写题库成员表 bank_item
+        verify(jdbc, never()).update(contains("studio_bank_item"), any(Object[].class));
     }
 
     @Test

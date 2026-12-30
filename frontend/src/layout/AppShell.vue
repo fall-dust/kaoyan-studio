@@ -592,7 +592,7 @@ const globalQuickItems = [
   { label: '共享题库', to: '/shared', viewKey: 'shared', icon: 'Link2', permsAny: null as string[] | null },
   { label: '视图管理', to: '/views', viewKey: 'views', icon: 'Layers', permsAny: null as string[] | null },
   { label: '菜单管理', to: '/menus', viewKey: 'menus', icon: 'Menu', permsAny: null as string[] | null },
-  { label: '错题复现', to: '/drill', viewKey: 'drill', icon: 'RotateCcw', permsAny: null as string[] | null },
+  { label: '错题', to: '/drill', viewKey: 'drill', icon: 'RotateCcw', permsAny: null as string[] | null },
   { label: '权限与子系统治理', to: '/system', viewKey: 'system', icon: 'Shield', permsAny: ['user:manage', 'role:manage', 'audit:read', 'ops:system', 'system:admin'] as string[] | null },
 ]
 const visibleGlobalQuickItems = computed(() =>

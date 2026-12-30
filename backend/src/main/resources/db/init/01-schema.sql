@@ -1,11 +1,11 @@
 -- ============================================================================
 -- 考研书斋（kaoyan-studio）数据库基线结构快照  [01-schema.sql]
 -- ----------------------------------------------------------------------------
--- 对应 Flyway 版本：V72（由生产库 61 张 studio_* 业务表 + studio_flyway_schema_history 导出；V70/V71/V72 均为纯数据迁移）
+-- 对应 Flyway 版本：V73（由生产库 61 张 studio_* 业务表 + studio_flyway_schema_history 导出；V70/V71/V72/V73 为数据/注释收敛迁移）
 -- 用途：全新空库首次建表（一键导入），替代从 V1 起逐版执行历史迁移脚本。
 -- 说明：
---   1. 本文件末尾写入 Flyway baseline 记录（version = 72），
---      后端启动时 Flyway 会跳过 V1..V72，后续新增的 V73+ 迁移仍会正常执行。
+--   1. 本文件末尾写入 Flyway baseline 记录（version = 73），
+--      后端启动时 Flyway 会跳过 V1..V73，后续新增的 V74+ 迁移仍会正常执行。
 --   2. 仅包含表结构，不包含任何业务数据、账号、密钥或上传文件；
 --      自增计数器（AUTO_INCREMENT=n）已剔除，避免空库带上生产库的行数痕迹；
 --      系统角色/权限种子见同目录 02-seed.sql；owner 账号由后端首次启动按
@@ -169,7 +169,7 @@ CREATE TABLE `studio_bank` (
   `id` bigint NOT NULL AUTO_INCREMENT,
   `code` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `name` varchar(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
-  `kind` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'WRONG唯一全局错题库 / PAPER试卷同名库 / CUSTOM自建库',
+  `kind` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'CUSTOM普通题库（容器，一题可挂多库） / PAPER试卷同名库（历史值，同普通容器）',
   `group_id` bigint DEFAULT NULL COMMENT '展示层分组，不作数据隔离',
   `color` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT '#224D48',
   `descr` varchar(300) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT '',
@@ -1225,9 +1225,9 @@ CREATE TABLE `studio_flyway_schema_history` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 -- ----------------------------
--- Flyway 基线记录（对应 V72 快照；后续 V73+ 迁移会在此之后继续执行）
+-- Flyway 基线记录（对应 V73 快照；后续 V74+ 迁移会在此之后继续执行）
 -- ----------------------------
 INSERT INTO `studio_flyway_schema_history`
   (`installed_rank`, `version`, `description`, `type`, `script`, `checksum`, `installed_by`, `installed_on`, `execution_time`, `success`)
 VALUES
-  (1, '72', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);
+  (1, '73', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);

@@ -299,7 +299,7 @@ async function save() {
             <NFormItem label="标签（我的标签，同类标签同色）">
               <NSelect v-model:value="form.tagIds" multiple filterable clearable :options="groupedTagOptions" placeholder="选择我的标签（在「标签管理」中新建自己的标签）" />
             </NFormItem>
-            <NFormItem label="加入哪些题库（跨题库自由选择）">
+            <NFormItem label="加入哪些普通题库（一题可多库；不选则归「未分库」）">
               <NSelect
                 v-model:value="form.bankIds"
                 multiple
@@ -307,7 +307,7 @@ async function save() {
                 :filter="bankOptionFilter"
                 :max-tag-count="'responsive'"
                 :options="bankOptions"
-                placeholder="输入题库名或分组名搜索（空格可多关键词），可多选"
+                placeholder="可多选多个题库同时挂载；错题状态由作答/错题池决定，不在此处勾选"
               />
             </NFormItem>
             <NFormItem label="原卷出处备注（仅作次级小字备注，不作为分类）">

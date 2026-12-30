@@ -55,13 +55,24 @@ public class UndoService {
                 if (wrongCount != null && wrongCount > 0) throw new BizException("错题库已锁定，不可删除（可在库内排除或移出错题池）");
                 Integer memberCount = jdbc.queryForObject("SELECT COUNT(*) FROM studio_bank_item WHERE bank_id IN (" + placeholders(ids.size()) + ")", Integer.class, ids.toArray());
                 Integer viewCount = jdbc.queryForObject("SELECT COUNT(DISTINCT view_id) FROM studio_view_source WHERE bank_id IN (" + placeholders(ids.size()) + ")", Integer.class, ids.toArray());
+                boolean purge = Boolean.TRUE.equals(payload.get("purgeOrphanQuestions"));
+                List<Long> orphanPrivateIds = bankOnlyPrivateQuestionIds(ids, CurrentUser.uidOrNull());
+                List<Long> purgeNoteIds = purge ? noteIdsForDeletion(orphanPrivateIds, false) : List.of();
                 impact.put("bankCount", ids.size());
                 impact.put("memberCount", memberCount);
                 impact.put("viewCount", viewCount);
-                impact.put("questionCount", 0);
+                impact.put("questionCount", purge ? orphanPrivateIds.size() : 0);
+                impact.put("noteCount", purgeNoteIds.size());
+                if (!purge && !orphanPrivateIds.isEmpty()) impact.put("unassignedQuestionCount", orphanPrivateIds.size());
                 List<String> delBankNames = jdbc.queryForList("SELECT name FROM studio_bank WHERE id IN (" + placeholders(ids.size()) + ")", String.class, ids.toArray());
                 summary = "删除题库" + briefNames(delBankNames, 2);
-                warning = "仅删除题库与成员关系，题目本体不会被删除。视图已导入的快照题单完全保留，仅解除来源库同步记录（视图内该来源关联）。可点击右上角顶栏的「撤回」图标恢复。";
+                warning = "默认只删除题库容器与成员关系，题目本体不会被删除。视图已导入的快照题单完全保留，仅解除来源库同步记录（视图内该来源关联）。" +
+                        (orphanPrivateIds.isEmpty()
+                                ? ""
+                                : purge
+                                ? "已勾选连同孤儿题一并删除：其中 " + orphanPrivateIds.size() + " 道本人私有题在删库后将不再属于任何普通题库，会随库一并彻底删除（含其关联的 " + purgeNoteIds.size() + " 篇孤儿笔记）。仍挂在其它普通库的题不受影响。"
+                                : "其中 " + orphanPrivateIds.size() + " 道本人私有题在删库后将不再属于任何普通题库，会保留在题库管理左侧的「未分库题目」中（题目与关联笔记均保留）；如需连题删除可勾选下方选项。") +
+                        "可在 30 分钟内点击右上角顶栏的「撤回」图标整体恢复。";
             }
             case "BANK_ITEM_ADD" -> {
                 Long bankId = requiredLong(payload, "bankId");
@@ -81,8 +92,8 @@ public class UndoService {
                 impact.put("questionCount", qids.size());
                 impact.put("memberCount", qids.size());
                 String poolBrief = briefQuestions(qids, 2, 14);
-                summary = (targetIn ? "将 " + qids.size() + " 道题加入错题库" : "把 " + qids.size() + " 道题移出错题库") + (poolBrief.isEmpty() ? "" : "：" + poolBrief);
-                warning = "只调整你的错题库成员状态，不删除题目本体与作答记录，可点击右上角顶栏的「撤回」图标一键还原。";
+                summary = (targetIn ? "将 " + qids.size() + " 道题加入错题池" : "把 " + qids.size() + " 道题移出错题池") + (poolBrief.isEmpty() ? "" : "：" + poolBrief);
+                warning = "只调整你的错题池状态（属于个人作答状态，不是题库归属），不删除题目本体与作答记录，可点击右上角顶栏的「撤回」图标一键还原。";
             }
             case "BANK_ITEM_REMOVE" -> {
                 Long bankId = requiredLong(payload, "bankId");
@@ -90,6 +101,7 @@ public class UndoService {
                 if (qids.isEmpty()) throw new BizException("请先选择要移出的题目");
                 String bankName = bankName(bankId);
                 boolean isWrong = isWrongBank(bankId);
+                List<Long> willUnassign = isWrong ? List.of() : bankItemRemoveOnlyPrivateIds(bankId, qids, CurrentUser.uidOrNull());
                 Integer hit = jdbc.queryForObject("SELECT COUNT(*) FROM studio_bank_item WHERE bank_id = ? AND question_id IN (" + placeholders(qids.size()) + ")", Integer.class, joinArgs(bankId, qids));
                 int metaAffected = 0;
                 if (isWrong) {
@@ -105,8 +117,9 @@ public class UndoService {
                 String rmBrief = briefQuestions(qids, 2, 14);
                 summary = "从题库「" + bankName + "」移出 " + qids.size() + " 道题" + (rmBrief.isEmpty() ? "" : "：" + rmBrief);
                 warning = isWrong
-                        ? "移出错题库会把对应错题标记为「手动移出」，不再计入全局错题库；后续可在错题管理中恢复。题目本体与首刷成绩保留。"
-                        : "只解除题库与题目的挂载关系，不会删除题目本体，也不影响其他题库中的同一道题。";
+                        ? "移出错题库会把对应错题标记为「手动移出」，不再计入错题池；后续可在错题页恢复。题目本体与首刷成绩保留。"
+                        : "只解除当前题库与题目的挂载关系，不会删除题目本体与关联笔记，也不影响其他题库中的同一道题。" +
+                        (willUnassign.isEmpty() ? "" : "其中 " + willUnassign.size() + " 道私有题在移出后将不属于任何普通题库，会保留在左侧「未分库题目」中。");
             }
             case "BANK_MOVE" -> {
                 Long targetBankId = requiredLong(payload, "targetBankId");
@@ -124,20 +137,28 @@ public class UndoService {
                 Integer memberCount = countByIds("studio_bank_item", "question_id", qids);
                 Integer viewCount = jdbc.queryForObject("SELECT COUNT(DISTINCT view_id) FROM studio_view_item WHERE question_id IN (" + placeholders(qids.size()) + ")", Integer.class, qids.toArray());
                 Integer recordCount = countByIds("studio_answer_record", "question_id", qids);
+                boolean alsoSharedNotes = Boolean.TRUE.equals(payload.get("alsoDeleteSharedNotes"));
                 List<Long> orphanNoteIds = orphanNoteIdsAfterDeletingQuestions(qids);
+                int relatedNoteTotal = allRelatedNoteIds(qids).size();
+                List<Long> deleteNoteIds = alsoSharedNotes ? allRelatedNoteIds(qids) : orphanNoteIds;
+                int retainedSharedNoteCount = relatedNoteTotal - deleteNoteIds.size();
                 Integer timeLogCount = countByIds("studio_study_time_log", "question_id", qids);
                 impact.put("questionCount", qids.size());
                 impact.put("memberCount", memberCount);
                 impact.put("viewCount", viewCount);
                 impact.put("recordCount", recordCount);
-                impact.put("noteCount", orphanNoteIds.size());
+                impact.put("noteCount", deleteNoteIds.size());
+                if (retainedSharedNoteCount > 0) impact.put("retainedSharedNoteCount", retainedSharedNoteCount);
                 impact.put("timeLogCount", timeLogCount);
                 String qDelBrief = briefQuestions(qids, 2, 18);
                 summary = "彻底删除 " + qids.size() + " 道题目" + (qDelBrief.isEmpty() ? "本体" : "：" + qDelBrief);
-                warning = "这是彻底删除：题目题干、解析、题库/视图成员关系、收藏归夹与笔记关联、AI 精讲版本/运行/步骤、引入映射及最近判分摘要都会一并删除；未封存批次会移出该题并调整汇总，已封存批次的自包含快照保留。"
-                        + (orphanNoteIds.isEmpty()
+                warning = "这是彻底删除：题目题干、解析、题库/视图成员关系、收藏归夹、错题池状态与笔记关联、AI 精讲版本/运行/步骤、引入映射及最近判分摘要都会一并删除；未封存批次会移出该题并调整汇总，已封存批次的自包含快照保留。"
+                        + (deleteNoteIds.isEmpty()
                         ? ""
-                        : "其中 " + orphanNoteIds.size() + " 篇笔记只关联本次删除的题目，会连同笔记正文一并删除（笔记必须至少关联一道题）。")
+                        : "其中 " + deleteNoteIds.size() + " 篇笔记会连同正文一并删除（进快照可撤回）。")
+                        + (retainedSharedNoteCount == 0
+                        ? ""
+                        : "另有 " + retainedSharedNoteCount + " 篇笔记还关联其它未删题目，将保留正文、仅摘除本题关联（如需连同这些相关笔记一并删除，请勾选下方选项）。")
                         + (timeLogCount == null || timeLogCount == 0
                         ? ""
                         : "另有 " + timeLogCount + " 条学习时长记录会解除与这些题目的关联，时长本身保留、仍计入学习总时长。")
@@ -315,9 +336,15 @@ public class UndoService {
                 deleted.put("studio_bank", jdbc.queryForList("SELECT * FROM studio_bank WHERE id IN " + in, ids.toArray()));
                 // 外键会在删题库时把引入主表的 local_bank_id 置 NULL，必须先存修改前旧值供撤回恢复。
                 snapshots.merge(updatedBefore, jdbc.queryForList("SELECT * FROM studio_share_pack_import WHERE local_bank_id IN " + in, ids.toArray()), "studio_share_pack_import");
+                boolean purgeOrphans = Boolean.TRUE.equals(payload.get("purgeOrphanQuestions"));
+                List<Long> orphanPrivateIds = purgeOrphans ? bankOnlyPrivateQuestionIds(ids, uid) : List.of();
                 jdbc.update("DELETE FROM studio_view_source WHERE bank_id IN " + in, ids.toArray());
                 jdbc.update("DELETE FROM studio_bank_item WHERE bank_id IN " + in, ids.toArray());
                 jdbc.update("DELETE FROM studio_bank WHERE id IN " + in, ids.toArray());
+                // 勾选「连同仅属于本题库的孤儿私有题一并删除」时，复用 QUESTION_DELETE 同一套快照删除通道，整批可撤回
+                if (purgeOrphans && !orphanPrivateIds.isEmpty()) {
+                    executeQuestionDeletion(orphanPrivateIds, false, deleted, updatedBefore);
+                }
             }
             case "BANK_ITEM_ADD" -> {
                 Long bankId = requiredLong(payload, "bankId");
@@ -332,17 +359,8 @@ public class UndoService {
                 if (targetIn) {
                     poolService.manualIn(uid, qids);
                 } else {
-                    String in = inSql(qids);
-                    List<Object> selectArgs = new ArrayList<>();
-                    selectArgs.add(uid);
-                    selectArgs.addAll(qids);
-                    List<Map<String, Object>> wbi = jdbc.queryForList(
-                            "SELECT bi.* FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE b.kind='WRONG' AND b.uid=? AND bi.question_id IN " + in,
-                            selectArgs.toArray());
-                    snapshots.merge(deleted, wbi, "studio_bank_item");
-                    poolService.manualOut(uid, qids, false);
-                    jdbc.update("DELETE bi FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE b.kind='WRONG' AND b.uid=? AND bi.question_id IN " + in,
-                            selectArgs.toArray());
+                    // 移出错题池只改错题状态，不动任何普通题库成员关系
+                    poolService.manualOut(uid, qids);
                 }
             }
             case "BANK_ITEM_REMOVE" -> {
@@ -377,85 +395,7 @@ public class UndoService {
             }
             case "QUESTION_DELETE" -> {
                 List<Long> qids = toLongList(payload.get("questionIds"));
-                String in = inSql(qids);
-                Object[] qArgs = qids.toArray();
-
-                // 1) 未封存批次是可写集合：移除该题并保存批次原汇总与条目快照；封存批次快照完全不动。
-                List<Map<String, Object>> openItems = jdbc.queryForList(
-                        "SELECT si.* FROM studio_study_session_item si JOIN studio_study_session s ON s.id=si.session_id " +
-                                "WHERE s.sealed=0 AND si.question_id IN " + in, qArgs);
-                if (!openItems.isEmpty()) {
-                    snapshots.merge(deleted, openItems, "studio_study_session_item");
-                    Set<Long> sessionIds = new LinkedHashSet<>();
-                    List<Object> openItemIds = new ArrayList<>();
-                    for (Map<String, Object> it : openItems) {
-                        sessionIds.add(((Number) it.get("session_id")).longValue());
-                        openItemIds.add(it.get("id"));
-                    }
-                    String sIn = inSql(new ArrayList<>(sessionIds));
-                    List<Object> sIdArgs = new ArrayList<>(sessionIds);
-                    snapshots.merge(updatedBefore,
-                            jdbc.queryForList("SELECT * FROM studio_study_session WHERE id IN " + sIn, sIdArgs.toArray()),
-                            "studio_study_session");
-                    String oiIn = "(" + placeholders(openItemIds.size()) + ")";
-                    jdbc.update("DELETE FROM studio_study_session_item WHERE id IN " + oiIn, openItemIds.toArray());
-                    for (Long sessionId : sessionIds) {
-                        Map<String, Object> agg = jdbc.queryForMap(
-                                "SELECT COALESCE(SUM(got_score),0) AS got, COALESCE(SUM(max_score),0) AS mx, " +
-                                        "COUNT(got_score) AS gc, COUNT(*) AS cnt FROM studio_study_session_item WHERE session_id=?",
-                                sessionId);
-                        jdbc.update("UPDATE studio_study_session SET total_score=?, max_score=?, graded_count=?, item_count=? WHERE id=?",
-                                agg.get("got"), agg.get("mx"), agg.get("gc"), agg.get("cnt"), sessionId);
-                    }
-                }
-
-                // 2) AI 精讲：文档、运行与其步骤都按原样快照；先删子后删父。
-                List<Long> tutorRunIds = jdbc.queryForList(
-                        "SELECT id FROM studio_tutor_run WHERE question_id IN " + in, Long.class, qArgs);
-                if (!tutorRunIds.isEmpty()) {
-                    String rIn = inSql(tutorRunIds);
-                    Object[] rArgs = tutorRunIds.toArray();
-                    List<Object> docArgs = new ArrayList<>(qids);
-                    docArgs.addAll(tutorRunIds);
-                    String docWhere = "(question_id IN " + in + " OR run_id IN " + rIn + ")";
-                    Object[] allDocArgs = docArgs.toArray();
-                    snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_tutor_step WHERE run_id IN " + rIn, rArgs), "studio_tutor_step");
-                    snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_tutor_doc WHERE " + docWhere, allDocArgs), "studio_tutor_doc");
-                    snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_tutor_run WHERE id IN " + rIn, rArgs), "studio_tutor_run");
-                    jdbc.update("DELETE FROM studio_tutor_step WHERE run_id IN " + rIn, rArgs);
-                    jdbc.update("DELETE FROM studio_tutor_doc WHERE " + docWhere, allDocArgs);
-                    jdbc.update("DELETE FROM studio_tutor_run WHERE id IN " + rIn, rArgs);
-                }
-
-                // 3) 活跃外键关系：显式清理并快照，不能只靠外键级联（否则撤回无法还原）。
-                //    笔记契约要求每篇笔记至少关联一道题：删题前先确定会失去全部关联的笔记，随题一并删除并快照，
-                //    禁止留下「关联为 0、正文还在、列表能看到却因缺少题目而无法保存」的空壳笔记。
-                List<Long> orphanNoteIds = orphanNoteIdsAfterDeletingQuestions(qids);
-                String[] childTables = {
-                        "studio_bank_item", "studio_view_item", "studio_question_tag", "studio_question_user_meta",
-                        "studio_wrong_pool_item", "studio_fav_item", "studio_note_question",
-                        "studio_share_pack_import_item",
-                        "studio_answer_record", "studio_practice_attempt", "studio_drill_state"
-                };
-                for (String t : childTables) {
-                    snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM " + t + " WHERE question_id IN " + in, qArgs), t);
-                    jdbc.update("DELETE FROM " + t + " WHERE question_id IN " + in, qArgs);
-                }
-                // 题目引用里有两张没有外键的流水表，必须显式处理，否则会留下指向已删题目的悬挂行：
-                //   * 学习时长流水：时长是用户自己的行为事实，删题不该抹掉「我在这题上花的时间」，只断开题目关联（置 NULL）并快照旧值供撤回还原；
-                //   * 复现流转日志：它记录的作答记录与复现状态本次同样被删，留着只会悬空，随题删除并快照。
-                snapshots.merge(updatedBefore, jdbc.queryForList("SELECT * FROM studio_study_time_log WHERE question_id IN " + in, qArgs), "studio_study_time_log");
-                jdbc.update("UPDATE studio_study_time_log SET question_id=NULL WHERE question_id IN " + in, qArgs);
-                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_drill_state_log WHERE question_id IN " + in, qArgs), "studio_drill_state_log");
-                jdbc.update("DELETE FROM studio_drill_state_log WHERE question_id IN " + in, qArgs);
-                if (!orphanNoteIds.isEmpty()) {
-                    String noteIn = inSql(orphanNoteIds);
-                    Object[] noteArgs = orphanNoteIds.toArray();
-                    snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_note WHERE id IN " + noteIn, noteArgs), "studio_note");
-                    jdbc.update("DELETE FROM studio_note WHERE id IN " + noteIn, noteArgs);
-                }
-                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_question WHERE id IN " + in, qArgs), "studio_question");
-                jdbc.update("DELETE FROM studio_question WHERE id IN " + in, qArgs);
+                executeQuestionDeletion(qids, Boolean.TRUE.equals(payload.get("alsoDeleteSharedNotes")), deleted, updatedBefore);
             }
             case "MOUNT_REMOVE" -> {
                 Long viewId = requiredLong(payload, "viewId");
@@ -738,7 +678,7 @@ public class UndoService {
 
         if (wrongBank) {
             // 从错题库移出 = 手动移出池（OUT），bank_item 已在本方法上方快照并删除，无需 PoolService 再清理
-            poolService.manualOut(uid, qids, false);
+            poolService.manualOut(uid, qids);
         }
     }
 
@@ -844,6 +784,148 @@ public class UndoService {
                         "WHERE EXISTS (SELECT 1 FROM studio_note_question nq0 WHERE nq0.note_id=n.id AND nq0.question_id IN " + in + ") " +
                         "AND NOT EXISTS (SELECT 1 FROM studio_note_question nq WHERE nq.note_id=n.id AND nq.question_id NOT IN " + in + ") " +
                         "ORDER BY n.id", Long.class, args.toArray());
+    }
+
+    /**
+     * 彻底删除题目的唯一执行通道：QUESTION_DELETE 与 BANK_DELETE（勾选连删孤儿私有题）共用同一套快照删除逻辑。
+     * 必须在同一撤回批次中调用（deleted/updatedBefore 由调用批次汇总），禁止另写并行删题 SQL。
+     */
+    private void executeQuestionDeletion(List<Long> qids, boolean alsoDeleteSharedNotes,
+                                         Map<String, List<Map<String, Object>>> deleted,
+                                         Map<String, List<Map<String, Object>>> updatedBefore) {
+        if (qids == null || qids.isEmpty()) return;
+        qids = qids.stream().distinct().toList();
+        String in = inSql(qids);
+        Object[] qArgs = qids.toArray();
+
+        // 1) 未封存批次是可写集合：移除该题并保存批次原汇总与条目快照；封存批次快照完全不动。
+        List<Map<String, Object>> openItems = jdbc.queryForList(
+                "SELECT si.* FROM studio_study_session_item si JOIN studio_study_session s ON s.id=si.session_id " +
+                        "WHERE s.sealed=0 AND si.question_id IN " + in, qArgs);
+        if (!openItems.isEmpty()) {
+            snapshots.merge(deleted, openItems, "studio_study_session_item");
+            Set<Long> sessionIds = new LinkedHashSet<>();
+            List<Object> openItemIds = new ArrayList<>();
+            for (Map<String, Object> it : openItems) {
+                sessionIds.add(((Number) it.get("session_id")).longValue());
+                openItemIds.add(it.get("id"));
+            }
+            String sIn = inSql(new ArrayList<>(sessionIds));
+            List<Object> sIdArgs = new ArrayList<>(sessionIds);
+            snapshots.merge(updatedBefore,
+                    jdbc.queryForList("SELECT * FROM studio_study_session WHERE id IN " + sIn, sIdArgs.toArray()),
+                    "studio_study_session");
+            String oiIn = "(" + placeholders(openItemIds.size()) + ")";
+            jdbc.update("DELETE FROM studio_study_session_item WHERE id IN " + oiIn, openItemIds.toArray());
+            for (Long sessionId : sessionIds) {
+                Map<String, Object> agg = jdbc.queryForMap(
+                        "SELECT COALESCE(SUM(got_score),0) AS got, COALESCE(SUM(max_score),0) AS mx, " +
+                                "COUNT(got_score) AS gc, COUNT(*) AS cnt FROM studio_study_session_item WHERE session_id=?",
+                        sessionId);
+                jdbc.update("UPDATE studio_study_session SET total_score=?, max_score=?, graded_count=?, item_count=? WHERE id=?",
+                        agg.get("got"), agg.get("mx"), agg.get("gc"), agg.get("cnt"), sessionId);
+            }
+        }
+
+        // 2) AI 精讲：文档、运行与其步骤都按原样快照；先删子后删父。
+        List<Long> tutorRunIds = jdbc.queryForList(
+                "SELECT id FROM studio_tutor_run WHERE question_id IN " + in, Long.class, qArgs);
+        if (!tutorRunIds.isEmpty()) {
+            String rIn = inSql(tutorRunIds);
+            Object[] rArgs = tutorRunIds.toArray();
+            List<Object> docArgs = new ArrayList<>(qids);
+            docArgs.addAll(tutorRunIds);
+            String docWhere = "(question_id IN " + in + " OR run_id IN " + rIn + ")";
+            Object[] allDocArgs = docArgs.toArray();
+            snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_tutor_step WHERE run_id IN " + rIn, rArgs), "studio_tutor_step");
+            snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_tutor_doc WHERE " + docWhere, allDocArgs), "studio_tutor_doc");
+            snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_tutor_run WHERE id IN " + rIn, rArgs), "studio_tutor_run");
+            jdbc.update("DELETE FROM studio_tutor_step WHERE run_id IN " + rIn, rArgs);
+            jdbc.update("DELETE FROM studio_tutor_doc WHERE " + docWhere, allDocArgs);
+            jdbc.update("DELETE FROM studio_tutor_run WHERE id IN " + rIn, rArgs);
+        }
+
+        // 3) 活跃外键关系：显式清理并快照，不能只靠外键级联（否则撤回无法还原）。
+        //    笔记契约要求每篇笔记至少关联一道题：删题前先确定会失去全部关联的笔记，随题一并删除并快照，
+        //    禁止留下「关联为 0、正文还在、列表能看到却因缺少题目而无法保存」的空壳笔记。
+        List<Long> deleteNoteIds = noteIdsForDeletion(qids, alsoDeleteSharedNotes);
+        if (!deleteNoteIds.isEmpty()) {
+            // 先按笔记维度快照并清理关联行（兼容「连同共关联笔记一并删除」时笔记还挂着其它存活题的情况），避免 FK 静默 CASCADE 丢失快照
+            String preNoteIn = inSql(deleteNoteIds);
+            Object[] preNoteArgs = deleteNoteIds.toArray();
+            snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_note_question WHERE note_id IN " + preNoteIn, preNoteArgs), "studio_note_question");
+            jdbc.update("DELETE FROM studio_note_question WHERE note_id IN " + preNoteIn, preNoteArgs);
+        }
+        String[] childTables = {
+                "studio_bank_item", "studio_view_item", "studio_question_tag", "studio_question_user_meta",
+                "studio_wrong_pool_item", "studio_fav_item", "studio_note_question",
+                "studio_share_pack_import_item",
+                "studio_answer_record", "studio_practice_attempt", "studio_drill_state"
+        };
+        for (String t : childTables) {
+            snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM " + t + " WHERE question_id IN " + in, qArgs), t);
+            jdbc.update("DELETE FROM " + t + " WHERE question_id IN " + in, qArgs);
+        }
+        // 题目引用里有两张没有外键的流水表，必须显式处理，否则会留下指向已删题目的悬挂行：
+        //   * 学习时长流水：时长是用户自己的行为事实，删题不该抹掉「我在这题上花的时间」，只断开题目关联（置 NULL）并快照旧值供撤回还原；
+        //   * 复现流转日志：它记录的作答记录与复现状态本次同样被删，留着只会悬空，随题删除并快照。
+        snapshots.merge(updatedBefore, jdbc.queryForList("SELECT * FROM studio_study_time_log WHERE question_id IN " + in, qArgs), "studio_study_time_log");
+        jdbc.update("UPDATE studio_study_time_log SET question_id=NULL WHERE question_id IN " + in, qArgs);
+        snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_drill_state_log WHERE question_id IN " + in, qArgs), "studio_drill_state_log");
+        jdbc.update("DELETE FROM studio_drill_state_log WHERE question_id IN " + in, qArgs);
+        if (!deleteNoteIds.isEmpty()) {
+            String noteIn = inSql(deleteNoteIds);
+            Object[] noteArgs = deleteNoteIds.toArray();
+            snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_note WHERE id IN " + noteIn, noteArgs), "studio_note");
+            jdbc.update("DELETE FROM studio_note WHERE id IN " + noteIn, noteArgs);
+        }
+        snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_question WHERE id IN " + in, qArgs), "studio_question");
+        jdbc.update("DELETE FROM studio_question WHERE id IN " + in, qArgs);
+    }
+
+    /** 与删除范围有关的笔记 id：默认仅失去全部关联的孤儿笔记；alsoDeleteSharedNotes=true 时包含仍关联其它题的笔记。 */
+    private List<Long> noteIdsForDeletion(List<Long> qids, boolean alsoDeleteSharedNotes) {
+        if (qids == null || qids.isEmpty()) return List.of();
+        return alsoDeleteSharedNotes ? allRelatedNoteIds(qids) : orphanNoteIdsAfterDeletingQuestions(qids);
+    }
+
+    /** 关联了本次删除题目的全部去重笔记 id（预演 impact 与执行删除共用口径）。 */
+    private List<Long> allRelatedNoteIds(List<Long> qids) {
+        if (qids == null || qids.isEmpty()) return List.of();
+        return jdbc.queryForList(
+                "SELECT DISTINCT n.id FROM studio_note n JOIN studio_note_question nq ON nq.note_id=n.id " +
+                        "WHERE nq.question_id IN " + inSql(qids) + " ORDER BY n.id", Long.class, qids.toArray());
+    }
+
+    /** 删这些库后会失去全部「普通题库」挂载的本人私有题（仍挂在其它非 WRONG 库的题不算）。 */
+    private List<Long> bankOnlyPrivateQuestionIds(List<Long> bankIds, String uid) {
+        if (bankIds == null || bankIds.isEmpty() || uid == null || uid.isBlank()) return List.of();
+        String bIn = inSql(bankIds);
+        List<Object> args = new ArrayList<>(bankIds);
+        args.add(uid);
+        args.addAll(bankIds);
+        return jdbc.queryForList(
+                "SELECT DISTINCT q.id FROM studio_question q " +
+                        "JOIN studio_bank_item bi ON bi.question_id=q.id AND bi.bank_id IN " + bIn + " " +
+                        "WHERE q.scope_type='USER' AND q.uid=? " +
+                        "AND NOT EXISTS (SELECT 1 FROM studio_bank_item bi2 JOIN studio_bank b2 ON b2.id=bi2.bank_id " +
+                        "WHERE bi2.question_id=q.id AND b2.kind<>'WRONG' AND bi2.bank_id NOT IN " + bIn + ") " +
+                        "ORDER BY q.id", Long.class, args.toArray());
+    }
+
+    /** 从指定库移出这批题后，会失去全部「普通题库」挂载的本人私有题（用于移出预览提示）。 */
+    private List<Long> bankItemRemoveOnlyPrivateIds(Long bankId, List<Long> qids, String uid) {
+        if (bankId == null || qids == null || qids.isEmpty() || uid == null || uid.isBlank()) return List.of();
+        List<Object> args = new ArrayList<>();
+        args.add(bankId);
+        args.addAll(qids);
+        args.add(uid);
+        args.add(bankId);
+        return jdbc.queryForList(
+                "SELECT DISTINCT q.id FROM studio_question q JOIN studio_bank_item bi ON bi.question_id=q.id AND bi.bank_id=? " +
+                        "WHERE q.id IN " + inSql(qids) + " AND q.scope_type='USER' AND q.uid=? " +
+                        "AND NOT EXISTS (SELECT 1 FROM studio_bank_item bi2 JOIN studio_bank b2 ON b2.id=bi2.bank_id " +
+                        "WHERE bi2.question_id=q.id AND b2.kind<>'WRONG' AND bi2.bank_id <> ?) ORDER BY q.id", Long.class, args.toArray());
     }
 
     private int countViewBank(Long viewId, List<Long> bankIds) {
@@ -1010,6 +1092,15 @@ public class UndoService {
             case "MOUNT_REMOVE" -> {
                 if (!hasContainerPerm()) throw new BizException(403, "当前账号缺少视图管理权限（library:own）");
                 assertContainerTargetsWritable("studio_view_def", List.of(requiredLong(payload, "viewId")), "视图");
+                return;
+            }
+            case "QUESTION_DELETE" -> {
+                // 题目完全私有化后，所有者（library:own）有权彻底删除本人 USER 私有题；
+                // SYSTEM 公共题与他人的 USER 题由 assertQuestionWritable 严格拦截（与题库可写契约一致）。
+                if (!hasContainerPerm()) throw new BizException(403, "当前账号缺少题库管理权限（library:own），无法删除题目");
+                List<Long> qids = toLongList(payload.get("questionIds"));
+                if (qids.isEmpty()) throw new BizException(400, "请先指定要删除的题目");
+                for (Long qid : new LinkedHashSet<>(qids)) guard.assertQuestionWritable(qid);
                 return;
             }
             default -> {

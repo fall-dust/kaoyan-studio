@@ -123,25 +123,12 @@ public class PoolService {
                     """, uid, qid);
         }
         mirrorMeta(uid, list, 1, 0);
-        // 同时补入该用户默认错题库的手工挂载行，保证快照/关联展示一致（检索仍只认 PoolService）
-        List<Map<String, Object>> banks = jdbc.queryForList(
-                "SELECT id FROM studio_bank WHERE kind='WRONG' AND uid=?", uid);
-        for (Map<String, Object> b : banks) {
-            Long bankId = ((Number) b.get("id")).longValue();
-            for (Long qid : list) {
-                jdbc.update("INSERT IGNORE INTO studio_bank_item(bank_id, question_id) VALUES (?, ?)", bankId, qid);
-            }
-        }
+        // 错题是「用户×题目」的学习状态，不写任何题库容器的 studio_bank_item，避免污染普通题库成员与多库统计。
     }
 
-    /** 手动移出（含从错题库移除成员）：置为 OUT，写 pool_manual_out=1，后续判错不再自动拉回。 */
+    /** 手动移出：置为 OUT，写 pool_manual_out=1，后续判错不再自动拉回；只改错题状态，不触碰普通题库成员关系。 */
     @Transactional
     public void manualOut(String uid, Collection<Long> qids) {
-        manualOut(uid, qids, true);
-    }
-
-    @Transactional
-    public void manualOut(String uid, Collection<Long> qids, boolean cleanBankItems) {
         List<Long> list = cleanIds(qids);
         if (uid == null || list.isEmpty()) return;
         // 只允许「在池(IN) -> 手动移出(OUT)」这一种合法迁移；从未入池的题绝不凭空写入 OUT 幽灵行
@@ -156,13 +143,6 @@ public class PoolService {
         }
         if (transitioned.isEmpty()) return;
         mirrorMeta(uid, transitioned, 0, 1);
-        if (cleanBankItems) {
-            // 清理错题库手工挂载行，避免 bank_item 残留造成“移除了又出现”（Undo 场景由调用方先快照再传 false）
-            jdbc.update("DELETE bi FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id "
-                    + "WHERE b.kind='WRONG' AND b.uid=? AND bi.question_id IN ("
-                    + String.join(",", Collections.nCopies(transitioned.size(), "?")) + ")",
-                    concatArgs(uid, transitioned));
-        }
     }
 
     /**
@@ -193,12 +173,6 @@ public class PoolService {
                     last_wrong_at=NOW(3), last_attempt_id=COALESCE(?, last_attempt_id), updated_at=NOW(3)
                 """, uid, questionId, src, attemptId, attemptId);
         mirrorMeta(uid, List.of(questionId), 1, 0);
-        // 保证用户名下错题库 bank_item 也反映该成员（兼容所有按 bank_item 展示的抽屉）
-        List<Map<String, Object>> banks = jdbc.queryForList("SELECT id FROM studio_bank WHERE kind='WRONG' AND uid=?", uid);
-        for (Map<String, Object> b : banks) {
-            jdbc.update("INSERT IGNORE INTO studio_bank_item(bank_id, question_id) VALUES (?, ?)",
-                    ((Number) b.get("id")).longValue(), questionId);
-        }
         Map<String, Object> info = poolInfo(uid, questionId);
         info.put("suppressedByManualOut", false);
         return info;
