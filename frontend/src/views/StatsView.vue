@@ -31,6 +31,10 @@ const subjectNameMap = ref<Record<string, string>>({})
 function onScopeChange(v: string) {
   const s = parseScope(v)
   scope.value = s
+  // 用户主动在顶部选定具体科目时，真题专区顺带切到该科目（之后仍可在专区内部独立切换）
+  if (s !== 'all' && examSubjectOptions.value.some(o => o.value === s)) {
+    examSubject.value = s
+  }
   const cur = route.query.scope ? String(route.query.scope) : ''
   if (cur === s) return
   router.replace({ query: { ...route.query, scope: s } })
@@ -66,6 +70,17 @@ const examSubjectOptions = computed(() => {
   return [...map.entries()].map(([value, label]) => ({ label, value }))
 })
 
+const activeExamSubjectLabel = computed(() =>
+  examSubjectOptions.value.find(o => o.value === examSubject.value)?.label || '当前科目'
+)
+/** 当前科目无预测/模拟卷时，提供其它有数据科目的一键跳转 */
+const otherMockSubjects = computed(() => {
+  const list = examSubjectOptions.value
+    .filter(o => o.value !== examSubject.value)
+    .map(o => ({ ...o, count: mockPapers.value.filter(m => String(m.subjectCode || '') === o.value).length }))
+  return list.filter(o => o.count > 0)
+})
+
 const activeExamTrack = computed(() =>
   tracks.value.find(t => String(t.subjectCode) === examSubject.value) || null
 )
@@ -98,9 +113,34 @@ const moduleRows = computed<any[]>(() => {
 })
 const moduleDimLabel = computed(() => ({ section: '板块', book: '资料来源', chapter: '章节' }[moduleDim.value]))
 
+/** 已明确归因（排除「未记录错因」）的分类与样本量 */
+const lossAttributed = computed<any[]>(() =>
+  (d.value?.lossReasons || []).filter((x: any) => x.name !== '未记录错因' && Number(x.value) > 0)
+)
+const lossAttributedTotal = computed(() => lossAttributed.value.reduce((s: number, x: any) => s + Number(x.value || 0), 0))
+
 const chartEls: Record<string, HTMLElement | null> = {}
 let charts: echarts.ECharts[] = []
 let chartPalette: Record<string, any> = {}
+let resizeObserver: ResizeObserver | null = null
+
+function syncResizeObserver() {
+  if (typeof ResizeObserver === 'undefined') return
+  if (!resizeObserver) {
+    resizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const w = Math.floor(entry.contentRect.width)
+        const h = Math.floor(entry.contentRect.height)
+        if (w <= 0 || h <= 0) continue
+        const el = entry.target as HTMLElement
+        const c = echarts.getInstanceByDom(el)
+        if (c && (c.getWidth() !== w || c.getHeight() !== h)) c.resize({ width: w, height: h })
+      }
+    })
+  }
+  resizeObserver.disconnect()
+  Object.values(chartEls).forEach(el => { if (el) resizeObserver!.observe(el) })
+}
 
 function setEl(key: string) {
   return (el: any) => { chartEls[key] = el as HTMLElement | null }
@@ -138,13 +178,14 @@ function renderCharts() {
           },
         },
         grid,
-        xAxis: { type: 'category', data: sy.map((r: any) => `${r.year}`), axisLabel: { ...baseText } },
+        xAxis: { type: 'category', data: sy.map((r: any) => `${r.year}`), axisLabel: { interval: 0, rotate: sy.length > 10 ? 38 : 0, fontSize: 11, ...baseText } },
         yAxis: { type: 'value', min: 0, max: 100, axisLabel: { formatter: '{value}%', ...baseText } },
         series: [{
           name: '来源年份得分率', type: 'bar', barMaxWidth: 32,
           data: sy.map((r: any) => r.scoreRate),
           itemStyle: { color: themeStore.primary || '#3fa796', borderRadius: [4, 4, 0, 0] },
-          label: { show: true, position: 'top', formatter: (p: any) => p.value != null ? `${p.value}%` : '未判', color: axisColor, fontSize: 11 },
+          labelLayout: { hideOverlap: true },
+          label: { show: true, position: 'top', formatter: (p: any) => p.value != null ? `${Math.round(Number(p.value))}%` : '', color: axisColor, fontSize: 11 },
         }],
       })
     } else clearChart('examTrend')
@@ -167,14 +208,16 @@ function renderCharts() {
           name: '真题整卷首刷得分率', type: 'bar', barMaxWidth: 32,
           data: py.map((p: any) => p.scoreRate),
           itemStyle: { color: '#3f7d74', borderRadius: [4, 4, 0, 0] },
-          label: { show: true, position: 'top', formatter: '{c}%', color: axisColor, fontSize: 11 },
+          labelLayout: { hideOverlap: true },
+          label: { show: true, position: 'top', formatter: (p: any) => p.value != null ? `${Math.round(Number(p.value))}%` : '', color: axisColor, fontSize: 11 },
         }],
       })
     } else clearChart('examTrend')
   }
 
-  // 2. 一般练习视图得分率对比（排除真题与预测专区视图；使用各卷真实满分）
-  const vs = (d.value.viewScores || []).filter((v: any) => v.scoreRate != null).slice(0, 15).reverse()
+  // 2. 一般练习视图得分率对比（排除真题与预测专区视图；优先完整会话，无完整会话按已判题满分加权）
+  const vs = (d.value.viewScores || []).filter((v: any) => v.scoreRate != null)
+    .slice().sort((a: any, b: any) => Number(b.scoreRate) - Number(a.scoreRate)).slice(0, 12).reverse()
   if (vs.length) {
     make('viewScores', {
       tooltip: {
@@ -182,12 +225,13 @@ function renderCharts() {
         formatter: (params: any) => {
           const r = vs[params?.[0]?.dataIndex]
           if (!r) return ''
-          return `<b>${r.title}</b><br/>${r.sessionKindLabel} · 实得分 ${r.earned} / ${r.fullScore} 分 · 得分率 ${r.scoreRate}%`
+          const cov = r.questionCount ? `<br/>已判 ${r.gradedCount}/${r.questionCount} 题` : ''
+          return `<b>${r.title}</b><br/>${r.sessionKindLabel} · 实得分 ${r.earned} / ${r.fullScore} 分${cov}<br/>得分率：${r.scoreRate}%`
         },
       },
-      grid: { ...grid, left: 12, right: 56, top: 16 },
+      grid: { ...grid, left: 12, right: 56, top: 16, bottom: 30 },
       xAxis: { type: 'value', min: 0, max: 100, axisLabel: { formatter: '{value}%', ...baseText } },
-      yAxis: { type: 'category', data: vs.map((r: any) => `${r.title}（${r.sessionKindLabel}）`), axisLabel: { fontSize: 11, width: 180, overflow: 'truncate', ...baseText } },
+      yAxis: { type: 'category', data: vs.map((r: any) => String(r.title)), axisLabel: { fontSize: 11, width: 150, overflow: 'truncate', ...baseText } },
       series: [{
         name: '得分率', type: 'bar', barMaxWidth: 18,
         data: vs.map((r: any) => r.scoreRate),
@@ -275,16 +319,30 @@ function renderCharts() {
     ],
   })
 
-  // 7. 失分归因（每条讲评只归入一类，各扇区之和 = 有效讲评条数）
-  const lr = (d.value.lossReasons || []).filter((x: any) => Number(x.value) > 0)
+  // 7. 失分归因（只对「已记录明确错因」的样本画构成饼图；未记录错因单独在卡片中披露，不稀释构成）
+  const lr = lossAttributed.value
+  const countByName: Record<string, number> = {}
+  for (const x of lr) countByName[x.name] = Number(x.value || 0)
   if (lr.length) {
     make('loss', {
-      tooltip: { trigger: 'item', formatter: '{b}：{c} 条（{d}%）' },
-      legend: { type: 'scroll', orient: 'vertical', right: 0, top: 'middle', textStyle: { fontSize: 11, ...baseText } },
+      tooltip: { trigger: 'item', formatter: (p: any) => `${p.name}：${p.value} 条（占已归因 ${p.percent}%）` },
+      legend: {
+        type: 'scroll', orient: 'vertical', right: 0, top: 'middle', width: 155, itemGap: 8, textStyle: { fontSize: 11, ...baseText },
+        formatter: (name: string) => `${name}（${countByName[name] ?? 0}）`,
+      },
       series: [{
-        type: 'pie', radius: ['36%', '62%'], center: ['38%', '50%'],
-        data: lr.map((x: any, i: number) => ({ name: x.name, value: x.value, itemStyle: { color: ['#b54534', '#d49a2a', '#5b8db8', '#8a6fb0', '#4aa381', '#78909c', '#c46a58', '#7a8891'][i % 8], borderColor: cardBg, borderWidth: 2 } })),
-        label: { show: false },
+        type: 'pie', radius: ['30%', '52%'], center: ['33%', '50%'], avoidLabelOverlap: true,
+        data: lr.map((x: any, i: number) => {
+          const show = Number((x.value / Math.max(1, lossAttributedTotal.value)) * 100) >= 5
+          return {
+            name: x.name, value: x.value,
+            itemStyle: { color: ['#5b8db8', '#d49a2a', '#b54534', '#8a6fb0', '#4aa381', '#c46a58', '#7a8891', '#3f8ea6'][i % 8], borderColor: cardBg, borderWidth: 2 },
+            label: { show },
+            labelLine: { show },
+          }
+        }),
+        label: { show: true, formatter: (p: any) => `${Math.round(Number(p.percent))}%`, color: labelColor, fontSize: 11 },
+        labelLayout: { hideOverlap: true },
       }],
     })
   } else clearChart('loss')
@@ -312,6 +370,7 @@ function renderCharts() {
       }],
     })
   } else clearChart('weak')
+  syncResizeObserver()
 }
 
 function clearChart(key: string) {
@@ -330,6 +389,7 @@ function make(key: string, opt: any) {
     const ax = opt[axisKey]
     if (!ax || Array.isArray(ax)) continue
     ax.axisLabel = { color: p.axisColor, ...ax.axisLabel }
+    if (ax.type === 'category') ax.axisTick = { alignWithLabel: true, ...(ax.axisTick || {}) }
     ax.axisLine = { lineStyle: { color: p.axisLineColor }, ...(ax.axisLine || {}) }
     ax.splitLine = { lineStyle: { color: p.splitColor }, ...(ax.splitLine || {}) }
   }
@@ -361,7 +421,7 @@ function make(key: string, opt: any) {
   const existing = echarts.getInstanceByDom(el)
   if (existing) existing.dispose()
   const c = echarts.init(el)
-  c.setOption(opt)
+  c.setOption({ animation: false, ...opt })
   charts.push(c)
 }
 
@@ -402,8 +462,8 @@ watch(() => [themeStore.dark, themeStore.primary, themeStore.presetKey, themeSto
   if (d.value) nextTick(() => renderCharts())
 })
 function onResize() { charts.forEach(c => c.resize()) }
-onMounted(() => { loadSubjects(); load(); window.addEventListener('resize', onResize) })
-onUnmounted(() => { window.removeEventListener('resize', onResize); charts.forEach(c => c.dispose()) })
+onMounted(() => { loadSubjects(); load(); window.addEventListener('resize', onResize); nextTick(() => syncResizeObserver()) })
+onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserver?.disconnect(); resizeObserver = null; charts.forEach(c => c.dispose()) })
 </script>
 
 <template>
@@ -465,12 +525,20 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); charts.forEa
                   <span class="st-mock-title" :title="m.title">{{ m.title }}</span>
                 </div>
                 <div class="st-mock-meta">
-                  <span>{{ m.sessionKindLabel }} · {{ String(m.gradedAt || '').slice(5, 16) }}</span>
+                  <span>{{ m.sessionKindLabel }} · {{ String(m.gradedAt || '').slice(5, 16).replace('T', ' ') }}</span>
                   <b>{{ m.scoreRate != null ? m.scoreRate + '%' : '—' }}<small>（{{ m.earned }}/{{ m.maxScore }}）</small></b>
                 </div>
               </div>
             </div>
-            <AppEmpty v-else size="small" description="该科目暂无预测/模拟卷作答记录" />
+            <div v-else class="st-mock-empty">
+              <AppEmpty size="small" :description="`${activeExamSubjectLabel}暂无预测/模拟卷作答记录`" />
+              <div v-if="otherMockSubjects.length" class="st-mock-jump">
+                <span class="muted-sm">其他科目有作答记录：</span>
+                <NTag v-for="o in otherMockSubjects" :key="o.value" size="small" type="primary" :bordered="false" class="st-jump-tag" @click="examSubject = o.value">
+                  {{ o.label }}（{{ o.count }} 份）→
+                </NTag>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -480,7 +548,7 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); charts.forEa
         <div class="paper-card st-panel">
           <div class="stp-head">
             <h3>练习视图得分率对比</h3>
-            <span class="muted-sm">排除真题与预测专区卷 · 按各卷真实满分计</span>
+            <span class="muted-sm">排除真题与预测专区 · 优先完整卷会话（覆盖≥80%），无完整会话按已判题满分计</span>
           </div>
           <div v-show="(d?.viewScores || []).length" :ref="setEl('viewScores')" class="st-chart" style="height:320px" />
           <AppEmpty v-if="!(d?.viewScores || []).length" size="small" description="暂无一般练习卷的已判会话" />
@@ -501,8 +569,15 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); charts.forEa
         </div>
 
         <div class="paper-card st-panel">
-          <div class="stp-head"><h3>题型得分率</h3><span class="muted-sm">选择 / 多选 / 填空 / 解答四类各自得分率（不相加成饼图）</span></div>
+          <div class="stp-head"><h3>题型得分率</h3><span class="muted-sm">各题型独立得分率（纵轴统一 0–100%，不相加成饼图）</span></div>
           <div :ref="setEl('type')" class="st-chart" />
+          <div class="st-type-summary">
+            <div v-for="t in (d?.typeRates || [])" :key="t.key" class="st-type-cell">
+              <b>{{ t.label }}</b>
+              <span>{{ t.scoreRate != null ? t.scoreRate + '%' : '未判分' }}</span>
+              <small>已判 {{ t.judged }}/{{ t.total }} 题</small>
+            </div>
+          </div>
         </div>
 
         <div class="paper-card st-panel">
@@ -519,9 +594,12 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); charts.forEa
         </div>
 
         <div class="paper-card st-panel">
-          <div class="stp-head"><h3>失分归因分析</h3><span class="muted-sm">共统计 {{ d?.lossSampleCount ?? 0 }} 条讲评 · 每条只归入一类</span></div>
-          <div v-show="(d?.lossSampleCount || 0) > 0" :ref="setEl('loss')" class="st-chart" />
-          <AppEmpty v-if="!(d?.lossSampleCount || 0)" size="small" description="当前筛选科目下暂无失分讲评" />
+          <div class="stp-head"><h3>失分错因构成</h3><span class="muted-sm">按讲评诊断正文关键词归类（已写明确错因 {{ lossAttributedTotal }} 条）</span></div>
+          <div v-show="lossAttributedTotal > 0" :ref="setEl('loss')" class="st-chart" />
+          <AppEmpty v-if="lossAttributedTotal === 0" size="small" description="当前科目错题尚未记录明确错因" hint="在判卷依据讲评中写明错因后，这里会按诊断正文统计分布" />
+          <div v-if="(d?.lossUnattributedCount || 0) > 0" class="st-loss-unattr">
+            另有 <b>{{ d.lossUnattributedCount }}</b> 条未判对记录未写明具体错因（只记选项/得分，或讲评仅复述做对步骤，未混入上方饼图）。补充讲评中的原因分析后，归因会更准。
+          </div>
         </div>
 
         <div class="paper-card st-panel">
@@ -566,20 +644,26 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); charts.forEa
 </template>
 
 <style scoped>
-.st-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 16px; }
-.st-kpi { padding: 14px 16px; }
+.stats-page .page-head { flex-wrap: wrap; gap: 12px; }
+.st-kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+@media (max-width: 1680px) { .st-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 960px) { .st-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.st-kpi { padding: 14px 16px; min-width: 0; }
 .stk-lab { font-size: 12px; color: var(--ink-muted); }
 .stk-val { font-size: 28px; font-weight: 700; font-family: var(--font-serif); color: var(--brand); margin: 4px 0; }
 .stk-sub { font-size: 11px; color: var(--ink-secondary); }
-.st-panel { padding: 16px 18px; grid-column: span 2; }
-.st-exam-panel { margin-bottom: 14px; grid-column: auto; }
+.st-panel { padding: 16px 18px; min-width: 0; }
+.st-exam-panel { margin-bottom: 14px; }
 .st-exam-head { flex-wrap: wrap; gap: 10px; align-items: center; }
 .st-exam-head h3 { margin: 0 0 3px; }
-.st-exam-body { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 16px; margin-top: 10px; }
-@media (max-width: 1000px) { .st-exam-body { grid-template-columns: 1fr; } }
-.st-exam-trend { border-right: 1px solid var(--border-soft); padding-right: 16px; }
-@media (max-width: 1000px) { .st-exam-trend { border-right: 0; padding-right: 0; } }
-.st-subbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 12px; }
+.st-exam-panel :deep(.n-radio-button) { border: 1px solid var(--border-soft); background: var(--paper-bg); border-radius: 6px; margin-right: 6px; }
+.st-exam-panel :deep(.n-radio-button.n-radio-button--checked) { background: var(--brand); border-color: var(--brand); }
+.st-exam-body { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(260px, 1fr); gap: 16px; margin-top: 10px; }
+@media (max-width: 1350px) { .st-exam-body { grid-template-columns: minmax(0, 1fr); } }
+.st-exam-trend { min-width: 0; border-right: 1px solid var(--border-soft); padding-right: 16px; }
+@media (max-width: 1350px) { .st-exam-trend { border-right: 0; padding-right: 0; } }
+.st-mock-box { min-width: 0; }
+.st-subbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; font-size: 12px; }
 .st-subbar b { color: var(--ink-primary); font-size: 13px; }
 .st-mock-list { display: flex; flex-direction: column; gap: 8px; max-height: 300px; overflow-y: auto; }
 .st-mock-row { background: var(--paper-bg); border-radius: 8px; padding: 9px 11px; }
@@ -588,20 +672,29 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); charts.forEa
 .st-mock-meta { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; font-size: 11px; color: var(--ink-muted); }
 .st-mock-meta b { color: var(--brand); font-size: 13px; }
 .st-mock-meta small { font-weight: 400; font-size: 11px; color: var(--ink-secondary); }
-.st-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
-@media (max-width: 1400px) { .st-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 800px) { .st-grid { grid-template-columns: 1fr; } .st-panel.span2 { grid-column: span 1 !important; } }
+.st-mock-jump { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; margin-top: 4px; }
+.st-jump-tag { cursor: pointer; }
+.st-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.st-panel.span2 { grid-column: span 2; }
+@media (max-width: 1120px) { .st-grid { grid-template-columns: minmax(0, 1fr); } .st-panel.span2 { grid-column: auto; } }
 .stp-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 .stp-head h3 { margin: 0; font-size: 15px; font-family: var(--font-serif); color: var(--ink-primary); }
 .st-chart { height: 280px; width: 100%; }
-.st-tables { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
-@media (max-width: 900px) { .st-tables { grid-template-columns: 1fr; } }
-.st-table-card { padding: 16px 18px; }
-.tt-list { display: flex; flex-direction: column; gap: 6px; }
-.tt-row { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; background: var(--paper-bg); cursor: pointer; }
+.st-type-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 4px; }
+.st-type-cell { background: var(--paper-bg); border-radius: 8px; padding: 7px 10px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.st-type-cell b { font-size: 11.5px; color: var(--ink-secondary); font-weight: 500; }
+.st-type-cell span { font-size: 15px; font-weight: 700; color: var(--brand); }
+.st-type-cell small { font-size: 11px; color: var(--ink-muted); }
+.st-loss-unattr { margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: var(--paper-bg); font-size: 12px; line-height: 1.6; color: var(--ink-secondary); }
+.st-loss-unattr b { color: var(--ink-primary); font-size: 13px; }
+.st-tables { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 14px; }
+@media (max-width: 960px) { .st-tables { grid-template-columns: minmax(0, 1fr); } }
+.st-table-card { padding: 16px 18px; min-width: 0; }
+.tt-list { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.tt-row { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; background: var(--paper-bg); cursor: pointer; min-width: 0; }
 .tt-row:hover { background: var(--paper-card-hover); }
-.tt-rank { width: 22px; font-weight: 700; color: var(--accent); font-family: var(--font-serif); text-align: center; }
+.tt-rank { width: 22px; flex-shrink: 0; font-weight: 700; color: var(--accent); font-family: var(--font-serif); text-align: center; }
 .tt-body { flex: 1; min-width: 0; font-size: 12.5px; color: var(--ink-primary); display: flex; gap: 8px; align-items: center; }
-.tt-prev { color: var(--ink-muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tt-score { font-weight: 700; font-size: 12.5px; color: var(--brand); }
+.tt-prev { min-width: 0; flex: 1; color: var(--ink-muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tt-score { flex-shrink: 0; font-weight: 700; font-size: 12.5px; color: var(--brand); }
 </style>

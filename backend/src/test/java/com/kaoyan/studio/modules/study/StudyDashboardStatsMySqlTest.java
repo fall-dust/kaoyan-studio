@@ -156,12 +156,16 @@ class StudyDashboardStatsMySqlTest {
         assertTrue(mocks.stream().anyMatch(m -> "2027 预测专练".equals(m.get("title")) && num(m.get("examYear")) == 2027L && "PREDICT".equals(m.get("examKind"))));
 
         // 全科目通用视图得分率：软件项目管理类无年份标记卷（满分 275）进 viewScores，且满分 275、得分率 43.5%；不含 V1/V2
+        // 回归保护：插入一个更晚但只判了 1/10 题的局部研习会话（4/275），不得覆盖完整首刷 43.5% 或被除以整卷满分算成 1.5%
+        long partialSid = session(uidA, vGen, "软件项目管理局部研习", "STUDY", 2, 275, List.of());
+        jdbc.update("UPDATE studio_study_session SET item_count=10, graded_count=1 WHERE id=?", partialSid);
         Map<String, Object> dAll = dashboardOf("all");
         List<Map<String, Object>> vs = (List<Map<String, Object>>) dAll.get("viewScores");
         assertTrue(vs.stream().noneMatch(v -> num(v.get("viewId")) == vPast || num(v.get("viewId")) == vMock));
         Map<String, Object> genRow = vs.stream().filter(v -> num(v.get("viewId")) == vGen).findFirst().orElseThrow();
         assertEquals(275.0, ((Number) genRow.get("fullScore")).doubleValue(), 0.001);
         assertEquals(43.5, ((Number) genRow.get("scoreRate")).doubleValue(), 0.01);
+        assertEquals("SESSION", genRow.get("scoreSource"), "有覆盖率≥80%的完整会话时优先采用完整会话得分");
         assertFalse(dAll.containsKey("paperScores"), "旧 paperScores 混淆字段已移除");
 
         // archive 停留时长只统计本人：Q6 在 A 名下 60s，B 虽写 9999s 也不串入；B 不能读 A 的私有视图
