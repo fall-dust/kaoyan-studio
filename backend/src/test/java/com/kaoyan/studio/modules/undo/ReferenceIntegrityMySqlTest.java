@@ -336,8 +336,12 @@ class ReferenceIntegrityMySqlTest {
 
     @Test
     void dailyLineDeleteDetachesDrawPreservesCommentAndRestoresFeedbackOnUndo() {
-        assertEquals(1, count("SELECT COUNT(*) FROM studio_daily_draw WHERE id=122 AND line_id IS NULL"),
-                "迁移应将原孤儿抽取解除关联但保留记录本体");
+        // 孤儿抽取（line_id 为 NULL）必须保留本体、不因删句子被波及。
+        // 这里自造数据，不依赖生产库里某条特定 id 的存量行——空库/沙箱同样可跑。
+        jdbc.update("INSERT INTO studio_daily_draw(uid, draw_date, seq, tick, line_id, comment, comment_tried) " +
+                        "VALUES(?,CURDATE(),910002,?,NULL,'孤儿抽取评语',1)", uid, System.currentTimeMillis());
+        long orphanDrawId = lastId();
+        dailyDrawIds.add(orphanDrawId);
 
         jdbc.update("INSERT INTO studio_daily_line(uid, category_code, category_label, text, tags) VALUES(?,?,?,?,?)",
                 uid, "test", "测试分类", "撤回完整性测试每日一句", "");
@@ -360,11 +364,15 @@ class ReferenceIntegrityMySqlTest {
         assertEquals(0, count("SELECT COUNT(*) FROM studio_daily_line WHERE id=?", lineId));
         assertEquals(0, count("SELECT COUNT(*) FROM studio_daily_line_feedback WHERE line_id=?", lineId));
         assertEquals(1, count("SELECT COUNT(*) FROM studio_daily_draw WHERE id=? AND line_id IS NULL AND comment='保留的AI评语'", drawId));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_daily_draw WHERE id=? AND line_id IS NULL AND comment='孤儿抽取评语'", orphanDrawId),
+                "删句子不得波及本就无关联的孤儿抽取：本体、NULL 关联与评语都要保留");
 
         undoService.undo(batchCode);
         assertEquals(1, count("SELECT COUNT(*) FROM studio_daily_line WHERE id=?", lineId));
         assertEquals(1, count("SELECT COUNT(*) FROM studio_daily_line_feedback WHERE line_id=? AND note='测试疑点'", lineId));
         assertEquals(1, count("SELECT COUNT(*) FROM studio_daily_draw WHERE id=? AND line_id=?", drawId, lineId));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_daily_draw WHERE id=? AND line_id IS NULL AND comment='孤儿抽取评语'", orphanDrawId),
+                "撤回同样不应改动孤儿抽取");
 
         // 直写 SQL 删除句子同样保留抽取行并置空关联
         jdbc.update("DELETE FROM studio_daily_line WHERE id=?", lineId);
