@@ -1,16 +1,16 @@
 # 数据库初始化脚本（db/init）
 
-面向**全新空库**的一键初始化文件。`../migration/` 下的 59 个 `V*.sql` 是项目演进历史（含依赖旧系统遗留数据的语句），空库请勿直接让 Flyway 从 V1 开始跑。
+面向**全新空库**的一键初始化文件。`../migration/` 下的 60 个 `V*.sql` 是项目演进历史（含依赖旧系统遗留数据的语句），空库请勿直接让 Flyway 从 V1 开始跑。
 
 | 文件 | 内容 | 是否可重复执行 |
 | --- | --- | --- |
-| `01-schema.sql` | **V70 基线结构快照**：61 张 `studio_*` 业务表 + `studio_flyway_schema_history`（含 `BASELINE 70` 记录）。不含任何业务数据、账号、密钥；`AUTO_INCREMENT` 计数器已剔除 | 否（仅用于空库） |
+| `01-schema.sql` | **V71 基线结构快照**：61 张 `studio_*` 业务表 + `studio_flyway_schema_history`（含 `BASELINE 71` 记录）。不含任何业务数据、账号、密钥；`AUTO_INCREMENT` 计数器已剔除 | 否（仅用于空库） |
 | `02-seed.sql` | 4 个角色（ADMIN / LEARNER / OWNER 三个业务内置角色 + 受保护的系统角色 GATE）、11 项权限（`code/grp/label/descr/detail` 五列，含 Markdown 能力说明）、25 条角色-权限关系 | 是（`INSERT IGNORE`） |
 
 ## 与迁移链的关系
 
-- `01-schema.sql` 末尾写入 `studio_flyway_schema_history` 的 `BASELINE 70` 记录，后端启动时 Flyway 只继续执行 **V71 及以后**的迁移，不会重跑 V1..V70。
-- 迁移文件共 59 个（V1..V70），其中 V10–V20 是历史上合并后删除的空号，不影响基线跳过逻辑。
+- `01-schema.sql` 末尾写入 `studio_flyway_schema_history` 的 `BASELINE 71` 记录，后端启动时 Flyway 只继续执行 **V72 及以后**的迁移，不会重跑 V1..V71。
+- 迁移文件共 60 个（V1..V71），其中 V10–V20 是历史上合并后删除的空号，不影响基线跳过逻辑。
 - 基线版本号必须与「已应用的最新迁移版本」一致；两者不一致时，空库会重复执行已有迁移或漏掉结构。
 
 ## 初始化步骤
@@ -29,7 +29,7 @@ SOURCE backend/src/main/resources/db/init/02-seed.sql;
 
 3. 设置环境变量 `KAOYAN_OWNER_PASSWORD`（8–64 位且同时包含字母与数字）后启动后端。首次启动会自动：
 
-- 识别基线 70，跳过 V1..V70，仅执行未来新增的 V71+；
+- 识别基线 71，跳过 V1..V71，仅执行未来新增的 V72+；
 - 用 `KAOYAN_OWNER_PASSWORD` 创建 `owner` 账号并绑定 `OWNER` 角色（已存在 `owner` 时不覆盖既有密码）；
 - 播种默认子系统/菜单、AI 提示词模板、每日一句真实语录库等运行期基础数据。
 
@@ -37,14 +37,18 @@ SOURCE backend/src/main/resources/db/init/02-seed.sql;
 
 ## 维护约定（强制）
 
-1. **任何表结构迁移落地后同步快照**：新增 `V70__xxx.sql` 之类的迁移并应用后，必须重新从生产库导出 `01-schema.sql`，并把末尾 `INSERT INTO studio_flyway_schema_history` 里的 `version` 改成该迁移版本号；`README`、`docs/architecture.md`、根 `README.md` 中涉及表数/迁移数/baseline 的描述一并更新。
+1. **任何表结构迁移落地后同步快照**：新增 `V72__xxx.sql` 之类的迁移并应用后，必须重新从生产库导出 `01-schema.sql`，并把末尾 `INSERT INTO studio_flyway_schema_history` 里的 `version` 改成该迁移版本号；`README`、`docs/architecture.md`、根 `README.md` 中涉及表数/迁移数/baseline 的描述一并更新。纯数据迁移虽不改结构，也必须把 baseline 号推进到该版本（本文件「最近一次同步」记录即按此执行）。
 2. **快照只含结构**：导出用 `mysqldump --no-data`，并剔除 `AUTO_INCREMENT=n`；不要带数据、账号、密钥或上传文件。
 3. **种子保持幂等**：`02-seed.sql` 全部用 `INSERT IGNORE`，重复执行不报错；权限字典文案的唯一权威是迁移（V66 起）+ 本种子双写，由 `PermissionSemanticCatalogTest` 锁定一致。
 4. **改了初始化文件要实测**：空库导入 → 结构与生产库逐表逐列逐索引对比 → 启动后端 → `/api/health` 与 owner 登录通过。
 
-## 最近一次同步（2026-12-30）
+## 最近一次同步（2026-12-30，V70 → V71）
 
-- 快照从 **V69** 基线更新为 **V70**：V70（`V70__backfill_meta_exam_provenance.sql`）为纯数据回填迁移（向题目 `meta_json.exam` 回填 `year/kind` 白名单标记），无 DDL，61 张业务表结构与 V69 完全一致，仅同步更新快照头部说明与 `BASELINE 70` 记录（空库无业务数据可回填，标记 `BASELINE 70` 跳过 V70 安全且精确）。
+- 快照基线从 **V70** 更新为 **V71**：V71（`V71__cleanup_orphan_notes.sql`）为纯数据清理迁移——删除因「彻底删除题目」只清关联、未处理笔记本体而遗留的零关联笔记，无 DDL，61 张业务表结构与 V70 完全一致，仅同步更新快照头部说明与 `BASELINE 71` 记录（空库无孤儿笔记，标记 `BASELINE 71` 跳过 V71 安全且精确）。
+- 代码同步：`UndoService.QUESTION_DELETE` 的预演与执行共用 `orphanNoteIdsAfterDeletingQuestions()`（按「删完是否还有剩余关联」判定），把失去全部关联的 `studio_note` 本体一并写入撤回快照并删除，撤回按 `question → note → note_question` 顺序还原；`impact.noteCount` 与 warning 明示受影响笔记数。
+- 实测：13308 独立沙箱上验证「V70 存量库 → Flyway 只新增一条 `71 cleanup orphan notes`（success=1）」与「导入 V71 快照 → Flyway 不再追加任何记录、仅保留 `BASELINE 71` 一条、owner 自动创建」两条路径；两个删除题目行为用例（单删/同批删清空笔记、跨用户只挂被删公共题的笔记）在空库与存量库上均通过。生产实测 `studio_note` 54 行、`studio_note_question` 54 行、零关联笔记 0 篇，V71 在生产删除 0 行（Flyway 记录 rank 62 = V71 `success=1`）；执行前已备份两表数据到 `运行数据/kaoyan-studio/backups/笔记零关联清理-20261230/notes-before-v71-20261230.sql`。
+
+### 2026-12-30 上一次同步（V69 → V70）
 - 实测：在 13307 独立沙箱实例上验证「导入 V70 快照 → Flyway `migrate()` 只保留 `BASELINE 70` 一条记录」与「回拨基线为 V69 的存量副本库 → Flyway 仅执行 V70 一次且重复 `migrate()` 幂等」两条路径通过；另将生产全量数据副本导入沙箱库跑通 Flyway V69→V70 升级与回填（408 真题 893 题、数二真题 385 题、预测卷 22 题），共享闭环 7 项集成测试全绿。
 
 ### 2026-12-30 更早一次同步（V61 → V69）

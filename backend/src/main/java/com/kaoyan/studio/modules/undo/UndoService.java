@@ -124,13 +124,19 @@ public class UndoService {
                 Integer memberCount = countByIds("studio_bank_item", "question_id", qids);
                 Integer viewCount = jdbc.queryForObject("SELECT COUNT(DISTINCT view_id) FROM studio_view_item WHERE question_id IN (" + placeholders(qids.size()) + ")", Integer.class, qids.toArray());
                 Integer recordCount = countByIds("studio_answer_record", "question_id", qids);
+                List<Long> orphanNoteIds = orphanNoteIdsAfterDeletingQuestions(qids);
                 impact.put("questionCount", qids.size());
                 impact.put("memberCount", memberCount);
                 impact.put("viewCount", viewCount);
                 impact.put("recordCount", recordCount);
+                impact.put("noteCount", orphanNoteIds.size());
                 String qDelBrief = briefQuestions(qids, 2, 18);
                 summary = "彻底删除 " + qids.size() + " 道题目" + (qDelBrief.isEmpty() ? "本体" : "：" + qDelBrief);
-                warning = "这是彻底删除：题目题干、解析、题库/视图成员关系、收藏归夹与笔记关联、AI 精讲版本/运行/步骤、引入映射及最近判分摘要都会一并删除；未封存批次会移出该题并调整汇总，已封存批次的自包含快照保留。可在 30 分钟内完整撤回（包括上述关联与未封存批次汇总）。";
+                warning = "这是彻底删除：题目题干、解析、题库/视图成员关系、收藏归夹与笔记关联、AI 精讲版本/运行/步骤、引入映射及最近判分摘要都会一并删除；未封存批次会移出该题并调整汇总，已封存批次的自包含快照保留。"
+                        + (orphanNoteIds.isEmpty()
+                        ? ""
+                        : "其中 " + orphanNoteIds.size() + " 篇笔记只关联本次删除的题目，会连同笔记正文一并删除（笔记必须至少关联一道题）。")
+                        + "可在 30 分钟内完整撤回（包括上述关联、笔记正文与未封存批次汇总）。";
             }
             case "MOUNT_REMOVE" -> {
                 Long viewId = requiredLong(payload, "viewId");
@@ -417,6 +423,9 @@ public class UndoService {
                 }
 
                 // 3) 活跃外键关系：显式清理并快照，不能只靠外键级联（否则撤回无法还原）。
+                //    笔记契约要求每篇笔记至少关联一道题：删题前先确定会失去全部关联的笔记，随题一并删除并快照，
+                //    禁止留下「关联为 0、正文还在、列表能看到却因缺少题目而无法保存」的空壳笔记。
+                List<Long> orphanNoteIds = orphanNoteIdsAfterDeletingQuestions(qids);
                 String[] childTables = {
                         "studio_bank_item", "studio_view_item", "studio_question_tag", "studio_question_user_meta",
                         "studio_wrong_pool_item", "studio_fav_item", "studio_note_question",
@@ -426,6 +435,12 @@ public class UndoService {
                 for (String t : childTables) {
                     snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM " + t + " WHERE question_id IN " + in, qArgs), t);
                     jdbc.update("DELETE FROM " + t + " WHERE question_id IN " + in, qArgs);
+                }
+                if (!orphanNoteIds.isEmpty()) {
+                    String noteIn = inSql(orphanNoteIds);
+                    Object[] noteArgs = orphanNoteIds.toArray();
+                    snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_note WHERE id IN " + noteIn, noteArgs), "studio_note");
+                    jdbc.update("DELETE FROM studio_note WHERE id IN " + noteIn, noteArgs);
                 }
                 snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_question WHERE id IN " + in, qArgs), "studio_question");
                 jdbc.update("DELETE FROM studio_question WHERE id IN " + in, qArgs);
@@ -800,6 +815,23 @@ public class UndoService {
     private int countByIds(String table, String col, List<Long> ids) {
         Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM " + table + " WHERE " + col + " IN " + inSql(ids), Integer.class, ids.toArray());
         return n == null ? 0 : n;
+    }
+
+    /**
+     * 删掉这些题之后会失去全部题目关联的笔记 id。
+     * 判定口径是「删完是否还有剩余关联」，不是「原本只挂了一道题」：一篇笔记挂 A、B 两题，A、B 同批被删时也必须算进来。
+     * QUESTION_DELETE 的预演（impact.noteCount）与执行（快照+删除）必须共用此方法，禁止两处各写 SQL 导致影响面与实删数不一致。
+     */
+    private List<Long> orphanNoteIdsAfterDeletingQuestions(List<Long> qids) {
+        if (qids == null || qids.isEmpty()) return List.of();
+        String in = inSql(qids);
+        List<Object> args = new ArrayList<>(qids);
+        args.addAll(qids);
+        return jdbc.queryForList(
+                "SELECT n.id FROM studio_note n " +
+                        "WHERE EXISTS (SELECT 1 FROM studio_note_question nq0 WHERE nq0.note_id=n.id AND nq0.question_id IN " + in + ") " +
+                        "AND NOT EXISTS (SELECT 1 FROM studio_note_question nq WHERE nq.note_id=n.id AND nq.question_id NOT IN " + in + ") " +
+                        "ORDER BY n.id", Long.class, args.toArray());
     }
 
     private int countViewBank(Long viewId, List<Long> bankIds) {

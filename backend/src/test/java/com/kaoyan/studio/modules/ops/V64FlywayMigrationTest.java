@@ -65,11 +65,11 @@ class V64FlywayMigrationTest {
     }
 
     @Test
-    void freshInitBaseline70PlusFlywayAndV64BackfillIdempotent() throws Exception {
+    void freshInitBaseline71PlusFlywayAndV64BackfillIdempotent() throws Exception {
         String db = "bg_sandbox_v64";
         createDb(db);
         try {
-            // 路径 1：全新空库导入 V70 基线 01-schema.sql（已含 V62/V63/V64 的终态结构），
+            // 路径 1：全新空库导入 V71 基线 01-schema.sql（已含 V62/V63/V64 的终态结构），
             // Flyway 必须只认这条 BASELINE 记录、不再重跑任何历史迁移
             importBaseline(db);
             flyway(db).migrate();
@@ -86,8 +86,8 @@ class V64FlywayMigrationTest {
                         baselineVersion = rs.getString("version");
                     }
                 }
-                assertEquals(1, rows, "V70 基线之上不应再追加任何迁移记录（否则说明基线版本号与最新迁移不一致）");
-                assertEquals("70", baselineVersion, "基线记录版本必须等于最新迁移版本 70");
+                assertEquals(1, rows, "V71 基线之上不应再追加任何迁移记录（否则说明基线版本号与最新迁移不一致）");
+                assertEquals("71", baselineVersion, "基线记录版本必须等于最新迁移版本 71");
 
                 // V64 的结构已随基线落库：后台任务状态表、生成列唯一索引、精讲 run 外键规则
                 ResultSet gen = st.executeQuery("SELECT EXTRA FROM information_schema.COLUMNS "

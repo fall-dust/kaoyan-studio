@@ -141,6 +141,87 @@ class ReferenceIntegrityMySqlTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void questionDeleteRemovesNotesLosingAllLinksAndUndoRestoresThem() {
+        long q1 = insertQuestion("note1", uid);
+        long q2 = insertQuestion("note2", uid);
+
+        // 只挂被删题的笔记：必须随题一并删除（笔记契约：一篇笔记至少关联一道题）
+        long noteOnly = insertNote(uid, "只挂被删题", "正文-只挂");
+        jdbc.update("INSERT INTO studio_note_question(note_id, question_id, sort_order) VALUES(?,?,10)", noteOnly, q1);
+        // 同时挂存活题的笔记：保留，只去掉被删题的关联
+        long noteKeep = insertNote(uid, "还挂存活题", "正文-保留");
+        jdbc.update("INSERT INTO studio_note_question(note_id, question_id, sort_order) VALUES(?,?,10)", noteKeep, q1);
+        jdbc.update("INSERT INTO studio_note_question(note_id, question_id, sort_order) VALUES(?,?,20)", noteKeep, q2);
+
+        Map<String, Object> preview = undoService.preview("QUESTION_DELETE", Map.of("questionIds", List.of(q1)));
+        Map<String, Object> impact = (Map<String, Object>) preview.get("impact");
+        assertEquals(1, ((Number) impact.get("noteCount")).intValue(), "预演须报出只挂被删题的笔记数");
+        String warning = String.valueOf(preview.get("warning"));
+        assertTrue(warning.contains("1 篇") && warning.contains("笔记"), "预演提示须写明笔记影响：" + warning);
+        String batch1 = String.valueOf(preview.get("batchCode"));
+        batchCodes.add(batch1);
+        undoService.execute(batch1);
+
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_note WHERE id=?", noteOnly), "零关联笔记必须随题删除，不能留下改不掉正文的空壳");
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=?", noteOnly));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_note WHERE id=?", noteKeep), "仍挂存活题的笔记必须保留");
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=? AND question_id=?", noteKeep, q1));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=? AND question_id=?", noteKeep, q2));
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_note n WHERE NOT EXISTS (SELECT 1 FROM studio_note_question nq WHERE nq.note_id=n.id)"),
+                "删题后全库不得残留任何零关联笔记");
+
+        undoService.undo(batch1);
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_note WHERE id=? AND title=? AND content_md=?", noteOnly, "只挂被删题", "正文-只挂"),
+                "撤回应完整恢复笔记标题与正文");
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=? AND question_id=?", noteOnly, q1));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=? AND question_id=?", noteKeep, q1));
+
+        // 同批删掉该笔记的全部关联题：也必须一并清空，不能只看「一开始还挂着别的题」漏判
+        Map<String, Object> preview2 = undoService.preview("QUESTION_DELETE", Map.of("questionIds", List.of(q1, q2)));
+        Map<String, Object> impact2 = (Map<String, Object>) preview2.get("impact");
+        assertEquals(2, ((Number) impact2.get("noteCount")).intValue(), "同批删除后两篇笔记都会失去全部关联");
+        String batch2 = String.valueOf(preview2.get("batchCode"));
+        batchCodes.add(batch2);
+        undoService.execute(batch2);
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_note WHERE id IN (?,?)", noteOnly, noteKeep));
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_note n WHERE NOT EXISTS (SELECT 1 FROM studio_note_question nq WHERE nq.note_id=n.id)"));
+        undoService.undo(batch2);
+        assertEquals(2, count("SELECT COUNT(*) FROM studio_note WHERE id IN (?,?)", noteOnly, noteKeep));
+        assertEquals(2, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=?", noteKeep), "该笔记两条题目关联都应恢复");
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=?", noteOnly));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void questionDeleteClearsOtherUsersNotesOnlyWhenTheyLoseEveryLink() {
+        String otherUid = "rno" + suffix;
+        long qPublic = insertSystemQuestion("pub");
+        long qAlive = insertSystemQuestion("alive");
+        long otherOnly = insertNote(otherUid, "他人只挂被删题", "他人正文");
+        jdbc.update("INSERT INTO studio_note_question(note_id, question_id, sort_order) VALUES(?,?,10)", otherOnly, qPublic);
+        long otherKeep = insertNote(otherUid, "他人还挂存活题", "他人正文2");
+        jdbc.update("INSERT INTO studio_note_question(note_id, question_id, sort_order) VALUES(?,?,10)", otherKeep, qPublic);
+        jdbc.update("INSERT INTO studio_note_question(note_id, question_id, sort_order) VALUES(?,?,20)", otherKeep, qAlive);
+
+        Map<String, Object> preview = undoService.preview("QUESTION_DELETE", Map.of("questionIds", List.of(qPublic)));
+        assertEquals(1, ((Number) ((Map<String, Object>) preview.get("impact")).get("noteCount")).intValue(),
+                "他人只关联被删题的笔记也要计入影响面");
+        String batch = String.valueOf(preview.get("batchCode"));
+        batchCodes.add(batch);
+        undoService.execute(batch);
+
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_note WHERE id=?", otherOnly), "他人零关联笔记同样必须随题清空");
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_note WHERE id=?", otherKeep), "他人还挂存活题的笔记不受影响");
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=? AND question_id=?", otherKeep, qPublic));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=? AND question_id=?", otherKeep, qAlive));
+
+        undoService.undo(batch);
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_note WHERE id=? AND uid=?", otherOnly, otherUid), "撤回应恢复他人笔记");
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=? AND question_id=?", otherOnly, qPublic));
+    }
+
+    @Test
     void legacyOrphanInOpenSessionCannotWriteBackOrphanAnswerRecord() {
         long qMissing = insertQuestion("gone", uid);
         long qLive = insertQuestion("live", uid);
@@ -327,6 +408,22 @@ class ReferenceIntegrityMySqlTest {
                         "VALUES(?, 'choice', ?, 'A', '408', 2, 'USER', ?, ?)", code, "测试题干-" + tag, owner, owner);
         long id = jdbc.queryForObject("SELECT id FROM studio_question WHERE qid=?", Long.class, code);
         qids.add(id);
+        return id;
+    }
+
+    private long insertSystemQuestion(String tag) {
+        String code = "QRI" + suffix + tag;
+        jdbc.update("INSERT INTO studio_question(qid, q_type, stem_md, answer_md, subject_code, max_score, scope_type, created_by) " +
+                        "VALUES(?, 'choice', ?, 'A', '408', 2, 'SYSTEM', ?)", code, "测试题干-" + tag, uid);
+        long id = jdbc.queryForObject("SELECT id FROM studio_question WHERE qid=?", Long.class, code);
+        qids.add(id);
+        return id;
+    }
+
+    private long insertNote(String owner, String title, String contentMd) {
+        jdbc.update("INSERT INTO studio_note(uid, title, content_md) VALUES(?,?,?)", owner, title, contentMd);
+        long id = lastId();
+        noteIds.add(id);
         return id;
     }
 
