@@ -69,6 +69,8 @@ const ACTION_LABEL: Record<string, { ok: string; fail: string }> = {
   tutor_run: { ok: '查看精讲讲义', fail: '查看讲义 / 重试' },
   tutor_batch: { ok: '查看批次详情', fail: '查看批次 / 重试' },
 }
+/** 成功类任务完成通知的停留时长：8 秒后自动消失（失败/部分完成仍常驻，需人工处理，点按钮或手动关闭） */
+const BG_TASK_OK_NOTIFY_MS = 8000
 
 function onTaskFinished(e: Event) {
   const task: any = (e as CustomEvent).detail
@@ -91,7 +93,7 @@ function onTaskFinished(e: Event) {
         task.detail || task.error || '',
         '结果记录已保留在任务中心，可随时查看或重试。',
       ]),
-      duration: 0,
+      duration: 0, // 失败/部分完成常驻：需要用户看到原因并决定是否重试
       action: () => h(NButton, {
         size: 'small', type: partial ? 'warning' : 'primary', secondary: true,
         onClick: () => openTaskResult(task, bar),
@@ -110,7 +112,7 @@ function onTaskFinished(e: Event) {
         task.subtitle || '',
         task.detail || defaultOkDetail[kind] || '任务已完成',
       ]),
-      duration: 15000,
+      duration: BG_TASK_OK_NOTIFY_MS,
       action: () => h(NButton, {
         size: 'small', type: 'primary',
         onClick: () => openTaskResult(task, bar),
