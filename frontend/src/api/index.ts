@@ -15,7 +15,7 @@ export const authApi = {
 
 // 题库与分组
 export const bankApi = {
-  list: () => apiGet<{ banks: Bank[]; groups: BankGroup[] }>('/api/banks'),
+  list: () => apiGet<{ banks: Bank[]; groups: BankGroup[]; unassignedCount?: number }>('/api/banks'),
   create: (data: any) => apiPost<Bank>('/api/banks', data),
   update: (id: number, data: any) => apiPut<Bank>(`/api/banks/${id}`, data),
   questions: (id: number, params?: any) => apiGet<QuestionItem[]>(`/api/banks/${id}/questions`, params),
@@ -291,7 +291,8 @@ export const opsApi = {
   deleteRole: (id: number) => apiDelete(`/api/rbac/roles/${id}`),
   audit: (params?: any) => apiGet<any>('/api/audit', params),
   auditActions: () => apiGet<any[]>('/api/audit/actions'),
-  opsLogs: (type: 'app' | 'out' | 'err' = 'app', lines = 300) => apiGet<any>('/api/ops/logs', { type, lines }),
+  opsLogs: (type: 'app' | 'out' | 'err' = 'app', lines = 300, file?: string) =>
+    apiGet<any>('/api/ops/logs', file ? { type, lines, file } : { type, lines }),
   profileCenter: () => apiGet<any>('/api/profile/center'),
   saveProfile: (data: any) => apiPut('/api/profile', data),
   uploadAvatar: (file: File) => {

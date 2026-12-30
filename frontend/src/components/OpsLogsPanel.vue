@@ -29,8 +29,18 @@ const stickToBottom = ref(true)
 const logsLoading = ref(false)
 const logsInfo = ref<any>(null)
 const logsText = ref('')
+const logFiles = ref<any[]>([])
+const logFile = ref('')
 const logPreRef = ref<HTMLElement | null>(null)
 let refreshTimer: ReturnType<typeof setInterval> | null = null
+
+const logFileOptions = computed(() => [
+  { label: '自动跟随最新文件', value: '' },
+  ...logFiles.value.map((x: any) => ({
+    label: `${x.name}（${fmtSize(Number(x.sizeBytes || 0))}${x.active ? ' · 当前写入' : ''}）`,
+    value: String(x.name),
+  })),
+])
 
 const rawLogList = computed(() => {
   if (!logsText.value) return []
@@ -47,6 +57,8 @@ const logMetaText = computed(() => {
   const parts = [`文件：${r.file}`]
   if (r.sizeBytes != null) parts.push(`大小 ${fmtSize(r.sizeBytes)}`)
   if (r.modifiedAt) parts.push(`更新于 ${r.modifiedAt}`)
+  const archived = Array.isArray(r.files) ? r.files.length - 1 : 0
+  if (archived > 0) parts.push(`另有 ${archived} 个滚动归档`)
   return parts.join(' · ')
 })
 const logCountText = computed(() => {
@@ -82,9 +94,15 @@ async function fetchLogs(manual: boolean) {
   if (!canOpsLogs.value) return
   if (manual) { logsLoading.value = true; stickToBottom.value = true }
   try {
-    const r: any = await opsApi.opsLogs(logType.value, logLines.value)
+    const r: any = await opsApi.opsLogs(logType.value, logLines.value, logFile.value || undefined)
     logsInfo.value = r
+    logFiles.value = Array.isArray(r?.files) ? r.files : []
     logsText.value = Array.isArray(r?.lines) ? r.lines.join('\n') : String(r?.content || r?.text || '')
+    // 所选文件已被轮转/清理掉时回退到自动跟随，避免面板停在失效文件上
+    if (logFile.value && r?.file && r.file !== logFile.value) {
+      logFile.value = ''
+      if (manual) message.info('所选日志文件已不在目录中，已切回自动跟随最新文件')
+    }
     if (!r?.exists && manual) message.warning('日志文件尚未生成：' + (r?.file || ''))
     if (stickToBottom.value) scrollLogsToBottom()
   } catch (e: any) {
@@ -172,7 +190,12 @@ watch(activeTab, (v) => {
     if (!auditRows.value.length && !auditLoading.value) loadAudit()
   }
 })
-watch(logType, () => fetchLogs(true))
+// 切换通道后清空文件级选择，自动跟随该通道的最新文件
+watch(logType, () => {
+  logFile.value = ''
+  logFiles.value = []
+  fetchLogs(true)
+})
 watch(logLines, () => fetchLogs(true))
 watch(auditSize, () => { auditPage.value = 1; loadAudit() })
 watch(autoRefresh, (v) => {
@@ -195,6 +218,14 @@ onBeforeUnmount(() => { if (refreshTimer) clearInterval(refreshTimer) })
             v-model:value="logType" size="small" style="width:280px"
             :consistent-menu-width="false"
             :options="[{label:'应用运行日志（主文件）',value:'app'},{label:'标准输出 out（兜底）',value:'out'},{label:'标准错误 err（兜底）',value:'err'}]"
+          />
+          <NSelect
+            v-if="logFiles.length > 1"
+            :value="logFile" size="small" style="width:320px"
+            :consistent-menu-width="false"
+            :options="logFileOptions"
+            :title="'活动文件始终写入最新的同族文件；滚轮转出的历史文件可在此回看'"
+            @update:value="(v: string) => { logFile = v; fetchLogs(true) }"
           />
           <NSelect v-model:value="logLines" size="small" style="width:130px" :options="[100,300,500,1000,2000].map(n => ({ label: `最近 ${n} 行`, value: n }))" />
           <NInput v-model:value="logFilter" size="small" clearable placeholder="过滤关键词，如 ERROR / 异常类名" style="width:210px" />

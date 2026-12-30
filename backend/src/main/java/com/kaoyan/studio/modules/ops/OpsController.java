@@ -45,11 +45,7 @@ public class OpsController implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
-        // 确保全局唯一错题库存在
-        List<Map<String, Object>> wrongs = jdbc.queryForList("SELECT id FROM studio_bank WHERE kind='WRONG' LIMIT 1");
-        if (wrongs.isEmpty()) {
-            jdbc.update("INSERT INTO studio_bank(code, name, kind, color, descr, builtin, sort_order) VALUES('global-wrong','错题库','WRONG','#B54736','全局唯一错题库（不按科目隔离，可自定义分类收纳）',1,0)");
-        }
+        // 错题池（studio_wrong_pool_item）随用户行为自然生成，不再预置 kind='WRONG' 的题库壳。
         // 默认子系统与菜单（首次启动为空库时播种）
         if (jdbc.queryForObject("SELECT COUNT(*) FROM studio_subsystem", Integer.class) == 0) {
             String[][] subs = {{"408", "计算机408", "408", "Cpu", "#224D48"}, {"math", "数学", "数学", "Sigma", "#2D6A4F"}, {"eng", "英语", "英语", "BookOpen", "#B54736"}, {"global", "书斋总览", "总览", "LayoutDashboard", "#8C6D46"}};
@@ -66,9 +62,9 @@ public class OpsController implements ApplicationRunner {
                     {subGlobal, "工作台首页", "LayoutDashboard", "dashboard"}, {subGlobal, "题库管理", "Database", "bank-admin"},
                     {subGlobal, "AI 工作台", "Sparkles", "ai-chat"}, {subGlobal, "AI 工坊", "KeyRound", "ai-studio"},
                     {subGlobal, "统计看板", "ChartColumn", "stats"},
-                    {sub408, "整卷研习", "FileText", "papers-408"}, {sub408, "错题复现", "RotateCcw", "drill-408"},
+                    {sub408, "整卷研习", "FileText", "papers-408"}, {sub408, "错题", "RotateCcw", "drill-408"},
                     {sub408, "视图管理", "LayoutGrid", "views-408"},
-                    {subMath, "整卷研习", "FileText", "papers-math"}, {subMath, "错题复现", "RotateCcw", "drill-math"},
+                    {subMath, "整卷研习", "FileText", "papers-math"}, {subMath, "错题", "RotateCcw", "drill-math"},
                     {subEng, "英语题库与作文", "BookOpen", "papers-eng"}
             };
             int mi = 0;
@@ -118,7 +114,8 @@ public class OpsController implements ApplicationRunner {
     @GetMapping("/api/ops/logs")
     @PreAuthorize("hasAuthority('ops:system') or hasAuthority('system:admin')")
     public ApiResult<Map<String, Object>> runtimeLogs(@RequestParam(defaultValue = "app") String type,
-                                                       @RequestParam(defaultValue = "300") int lines) throws Exception {
+                                                       @RequestParam(defaultValue = "300") int lines,
+                                                       @RequestParam(required = false) String file) throws Exception {
         int limit = Math.max(1, Math.min(2000, lines));
         String channel = switch (type == null ? "app" : type.toLowerCase()) {
             case "err" -> "err";
@@ -128,43 +125,86 @@ public class OpsController implements ApplicationRunner {
         String port = env.getProperty("server.port", "8788");
         String userDir = System.getProperty("user.dir", ".");
         File logsDir = new File(userDir, "logs");
-        File f;
+        File active;
+        File logDir;
         if ("app".equals(channel)) {
             // 主通道：读取 Logback 实时写入的滚动日志文件（不再依赖启动脚本控制台管道）
             String logFileName = env.getProperty("logging.file.name", "logs/backend.log");
-            f = new File(logFileName).isAbsolute() ? new File(logFileName) : new File(userDir, logFileName);
+            active = new File(logFileName).isAbsolute() ? new File(logFileName) : new File(userDir, logFileName);
+            logDir = active.getParentFile() != null ? active.getParentFile() : new File(userDir);
         } else {
             String suffix = "err".equals(channel) ? ".err.log" : ".out.log";
-            String name = "backend-" + port + suffix;
-            f = new File(logsDir, name);
-            if (!f.exists()) {
+            active = new File(logsDir, "backend-" + port + suffix);
+            if (!active.exists()) {
                 // 兼容自定义端口：在同目录按后缀匹配最近修改的 backend-*.{err,out}.log
                 File[] found = logsDir.listFiles((d, n) -> n.startsWith("backend-") && n.endsWith(suffix));
                 if (found != null && found.length > 0) {
                     Arrays.sort(found, Comparator.comparingLong(File::lastModified).reversed());
-                    f = found[0];
+                    active = found[0];
+                }
+            }
+            logDir = logsDir;
+        }
+        String baseName = active.getName();
+        // 活动文件 + 滚动归档（base 名后缀变体），按修改时间倒序，供前端切换并跟随最新
+        List<Map<String, Object>> files = new ArrayList<>();
+        if (logDir.isDirectory()) {
+            File[] candidates = logDir.listFiles((d, n) -> n.equals(baseName) || n.startsWith(baseName + "."));
+            if (candidates != null) {
+                Arrays.sort(candidates, Comparator.comparingLong(File::lastModified).reversed());
+                for (File c : candidates) {
+                    if (!c.isFile()) continue;
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("name", c.getName());
+                    item.put("sizeBytes", c.length());
+                    item.put("modifiedAt", fileTime(c));
+                    item.put("active", c.getName().equals(baseName));
+                    files.add(item);
+                    if (files.size() >= 30) break;
                 }
             }
         }
+        File f = active;
+        if (file != null && !file.isBlank()) {
+            // 只接受同族文件名，禁止路径穿越
+            String name = file.trim();
+            if (!name.contains("/") && !name.contains("\\") && (name.equals(baseName) || name.startsWith(baseName + "."))) {
+                File picked = new File(logDir, name);
+                if (picked.isFile()) f = picked;
+            }
+        } else if (!active.isFile() && !files.isEmpty()) {
+            // 活动文件缺失（刚滚动或外部改名）时退回最新的同族文件
+            f = new File(logDir, String.valueOf(files.get(0).get("name")));
+        }
         List<String> tail = new ArrayList<>();
         long sizeBytes = 0L;
-        String modifiedAt = null;
         if (f.exists() && f.isFile()) {
             Path p = f.toPath();
             sizeBytes = Files.size(p);
-            modifiedAt = java.time.LocalDateTime.ofInstant(Files.getLastModifiedTime(p).toInstant(), java.time.ZoneId.systemDefault())
-                    .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
             tail = tailLines(p, limit);
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("channel", channel);
         out.put("file", f.getName());
+        out.put("activeFile", baseName);
         out.put("exists", f.exists());
         out.put("sizeBytes", sizeBytes);
-        out.put("modifiedAt", modifiedAt);
+        out.put("modifiedAt", f.exists() ? fileTime(f) : null);
+        out.put("files", files);
         out.put("lines", tail);
         out.put("count", tail.size());
         return ApiResult.ok(out);
+    }
+
+    /** 文件最后修改时间，格式与前端展示一致。 */
+    static String fileTime(File file) {
+        try {
+            return java.time.LocalDateTime
+                    .ofInstant(Files.getLastModifiedTime(file.toPath()).toInstant(), java.time.ZoneId.systemDefault())
+                    .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /** 从文件尾部反向分块读取最后 N 行，避免整文件读入内存导致大日志 OOM。 */

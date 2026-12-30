@@ -59,9 +59,12 @@ logging:
     name: ${KAOYAN_LOG_FILE:logs/backend.log}
   logback:
     rollingpolicy:
+      # 归档保留为纯文本 .log（不压缩成 .gz），运行日志面板才能按尾直接读取历史文件
+      file-name-pattern: ${KAOYAN_LOG_FILE:logs/backend.log}.%d{yyyy-MM-dd}.%i.log
       max-file-size: 20MB
       max-history: 14
       total-size-cap: 512MB
+      clean-history-on-start: false
   pattern:
     console: "%d{HH:mm:ss} %-5level %logger{20} - %msg%n"
     file: "%d{yyyy-MM-dd HH:mm:ss} %-5level %logger{20} - %msg%n"
