@@ -158,7 +158,33 @@ public class OwnershipGuard {
         @Untainted
         @Language("SQL")
         public String sql() { return sql; }
+
+        /** 转换为 MyBatis-Plus Wrapper.apply 片段：把 JDBC ? 按序替换为 {0}、{1}...，参数顺序保持不变。 */
+        public MpApply toMpApply() {
+            StringBuilder sb = new StringBuilder(sql.length() + 16);
+            int idx = 0;
+            for (int i = 0; i < sql.length(); i++) {
+                char c = sql.charAt(i);
+                if (c == '?') sb.append('{').append(idx++).append('}');
+                else sb.append(c);
+            }
+            return new MpApply(sb.toString(), args.toArray());
+        }
+
+        /**
+         * 是否为恒假条件（未登录、会话失效或无权时 {@code readableQuestionsCondition} 退化为 {@code 1=0}）。
+         *
+         * <p>恒假片段没有任何 {@code {0}} 索引占位符，直接交给 MyBatis-Plus {@code Wrapper.apply} 会在
+         * {@code getSqlSegment()} 里抛 {@code sql not contains: "{0}"}，把「无权查看」变成 500。
+         * 调用方应先判断本方法并直接返回空结果。</p>
+         */
+        public boolean matchesNothing() {
+            return "1=0".equals(sql.trim());
+        }
     }
+
+    /** MyBatis-Plus Wrapper.apply 专用片段（{index} 占位符 + 参数数组）。 */
+    public record MpApply(String sql, Object[] args) {}
 
     /**
      * 统一题目可读 SQL 条件（uid 全部走 ? 绑定参数，绝不拼入 SQL 文本；表别名仅允许字母数字下划线标识符）：

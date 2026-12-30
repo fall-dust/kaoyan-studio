@@ -271,7 +271,12 @@ private final QuestionUserMetaMapper metaMapper;
         }
         if (!guard.canManageContent()) {
             OwnershipGuard.SqlCondition rc = guard.readableQuestionsCondition("studio_question");
-            q.apply("studio_question.id IN (SELECT id FROM studio_question WHERE " + rc.sql() + ")", rc.args().toArray());
+            // 未登录/会话失效时可读条件恒假（1=0）：直接返回空结果，
+            // 不能把无 {0} 占位符的片段交给 Wrapper.apply（会抛 sql not contains: "{0}" 变成 500）
+            if (rc.matchesNothing()) return List.of();
+            // 注意：rc.sql() 是 JDBC ? 占位符，直接传 Wrapper.apply 会报 sql not contains: "{0}"，须先转换
+            OwnershipGuard.MpApply mp = rc.toMpApply();
+            q.apply("studio_question.id IN (SELECT id FROM studio_question WHERE " + mp.sql() + ")", mp.args());
         }
         q.orderByAsc(Question::getQid);
         return filter(enrich(questionMapper.selectList(q), true), keyword, qType, tagId, starred, inPool);
