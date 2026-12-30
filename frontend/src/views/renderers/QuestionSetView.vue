@@ -552,6 +552,11 @@ function onTickTime(id: number, seconds: number) {
   patchEntry(id, { staySeconds: Number((entries.value.find(e => e.id === id)?.staySeconds) || 0) + seconds })
 }
 function onReloadInode(id: number) { ensureInode(id, true); refreshDirectorySoft() }
+function onNoteSaved(payload: { questionId: number; noteMd: string }) {
+  const si = sessionItemByQid.value.get(Number(payload.questionId))
+  if (si) si.noteMd = payload.noteMd
+  refreshDirectorySoft().catch(() => {})
+}
 
 // ---------------- 目录（只负责题单结构、题干摘要、我的元数据）与批次列表加载 ----------------
 async function loadDirectory() {
@@ -1382,6 +1387,7 @@ onBeforeUnmount(() => {
                   @toggle="toggleCard(q)"
                   @need-inode="ensureInode(q.id)"
                   @reload-inode="onReloadInode(q.id)"
+                  @note-saved="onNoteSaved"
                   @patch-entry="(p) => patchEntry(q.id, p)"
                   @tick-time="(s) => onTickTime(q.id, s)"
                   @activate-timer="timerFocusQid = Number(q.id)"

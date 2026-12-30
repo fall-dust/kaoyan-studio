@@ -29,7 +29,8 @@ import java.util.*;
 /**
  * 作答批次服务（从 0 设计）：
  * - 每次作答/研习开启一个独立批次 studio_study_session，条目在 studio_study_session_item 自包含快照（题干、选项、参考答案、满分、题号）。
- * - 首刷快照封存（sealed=1）后永久只读，任何接口都无法再修改其分数、作答与评语。
+ * - 首刷快照封存（sealed=1）后，其分数、作答与评语不可被判卷/改分覆盖；唯一例外是本人可修订「判卷诊断与讲评」正文（note_md），
+ *   以便把系统内置 AI 讲评改为外部批改报告内容；修订只改讲评文字，不改分数、作答与封存状态。
  * - studio_answer_record 仅降级为「跨视图最近一次判分摘要投影」（供统计/考点索引/AI 参考读取），不再承担首刷档案职责，不再含 paper_id。
  */
 @Service
@@ -446,6 +447,58 @@ public class StudySessionService {
         d.put("poolResults", poolResults);
         d.put("gradedCountNow", computed.size());
         return d;
+    }
+
+    /**
+     * 修订某批次某题的判卷诊断与讲评（note_md）。
+     * 外部分析报告（如导入的批改报告）与内置 AI 讲评都允许本人改写；即使批次已封存也允许修订讲评，
+     * 但绝不改动得分、对错、作答原文与封存状态。同步镜像到跨视图最近判分摘要投影（studio_answer_record）。
+     */
+    @Transactional
+    public Map<String, Object> updateItemNote(long sessionId, long questionId, String noteMd) {
+        loadOwned(sessionId);
+        String uid = CurrentUser.uid();
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT id, review_json FROM studio_study_session_item WHERE session_id=? AND question_id=?", sessionId, questionId);
+        if (rows.isEmpty()) throw new BizException(404, "该批次中没有这道题的作答记录");
+        String clean = noteMd == null ? "" : noteMd.trim();
+        String itemReviewJson = mirrorReviewNote(rows.get(0).get("review_json"), clean);
+        if (itemReviewJson != null) {
+            jdbc.update("UPDATE studio_study_session_item SET note_md=?, review_json=CAST(? AS JSON), updated_at=NOW(3) WHERE session_id=? AND question_id=?",
+                    clean, itemReviewJson, sessionId, questionId);
+        } else {
+            jdbc.update("UPDATE studio_study_session_item SET note_md=?, updated_at=NOW(3) WHERE session_id=? AND question_id=?",
+                    clean, sessionId, questionId);
+        }
+        List<Map<String, Object>> recRows = jdbc.queryForList(
+                "SELECT review_json FROM studio_answer_record WHERE uid=? AND question_id=?", uid, questionId);
+        if (!recRows.isEmpty()) {
+            String recReviewJson = mirrorReviewNote(recRows.get(0).get("review_json"), clean);
+            if (recReviewJson != null) {
+                jdbc.update("UPDATE studio_answer_record SET note_md=?, review_json=CAST(? AS JSON) WHERE uid=? AND question_id=?",
+                        clean, recReviewJson, uid, questionId);
+            } else {
+                jdbc.update("UPDATE studio_answer_record SET note_md=? WHERE uid=? AND question_id=?", clean, uid, questionId);
+            }
+        }
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("sessionId", sessionId);
+        res.put("questionId", questionId);
+        res.put("noteMd", clean);
+        return res;
+    }
+
+    /** 若原判卷 JSON 存在，则把其中的 noteMd/comment 同步为修订后的讲评，其余判分字段原样保留。 */
+    @SuppressWarnings("unchecked")
+    private String mirrorReviewNote(Object reviewRaw, String noteMd) {
+        Object parsed = parseJson(reviewRaw);
+        if (!(parsed instanceof Map<?, ?> m)) return null;
+        Map<String, Object> updated = new LinkedHashMap<>((Map<String, Object>) m);
+        updated.put("noteMd", noteMd);
+        updated.put("comment", noteMd);
+        // 标记讲评已被本人修订：判卷依据页以修订稿为准，不再把旧 AI 的细分失分点/详细解析重复叠在下方
+        updated.put("noteEditedByUser", true);
+        return writeJson(updated);
     }
 
     public Map<String, Object> manualScoreInSession(long sessionId, long questionId, BigDecimal score, String note) {

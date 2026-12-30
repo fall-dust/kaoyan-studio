@@ -5,7 +5,7 @@ import {
   NButton, NTag, NModal, NInputNumber, NInput, NSelect, NSkeleton, NSpin, NDescriptions, NDescriptionsItem, NAlert, NTabs, NTab, NPopconfirm, useMessage, useDialog,
 } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
-import { questionApi, studyApi, noteApi } from '@/api'
+import { questionApi, studyApi, noteApi, sessionApi } from '@/api'
 import FavoriteButton from './FavoriteButton.vue'
 import { useAuthStore } from '@/stores/auth'
 import MarkdownView from './MarkdownView.vue'
@@ -56,6 +56,7 @@ const emit = defineEmits<{
   (e: 'toggle'): void
   (e: 'need-inode'): void
   (e: 'reload-inode'): void
+  (e: 'note-saved', payload: { questionId: number; noteMd: string }): void
   (e: 'patch-entry', patch: Record<string, any>): void
   (e: 'tick-time', seconds: number): void
   (e: 'activate-timer'): void
@@ -294,9 +295,10 @@ const noteSections = computed(() => {
   })
   return out
 })
+const judgeNoteEdited = computed(() => rec.value.review?.noteEditedByUser === true)
 const reviewExtra = computed(() => {
   const rev = rec.value.review
-  if (!rev) return ''
+  if (!rev || judgeNoteEdited.value) return ''
   if (typeof rev === 'string') return rev
   if (rev.answer && String(rev.answer).length > 30) return String(rev.answer)
   return ''
@@ -307,6 +309,7 @@ const lostPointsList = computed<string[]>(() => {
 })
 // 旧记录 note_md 只存了一句笼统 comment 时，把 review.lostPoints 里未包含进 note_md 的点单独列出，避免与新版合成 note_md 重复
 const extraLostPoints = computed(() => {
+  if (judgeNoteEdited.value) return []
   const nm = String(rec.value.noteMd || '')
   return lostPointsList.value.filter(p => !nm.includes(p))
 })
@@ -473,6 +476,28 @@ async function saveManualScore() {
   } catch (e: any) { message.error(e?.message || '改分失败') } finally { scoreSaving.value = false }
 }
 
+
+// ---------------- 判卷诊断与讲评修订（支持把内置 AI 讲评改为外部批改报告内容；不改分数/作答/封存状态） ----------------
+const canEditJudgeNote = computed(() => !props.drillContext && !!props.sessionId && !!props.sessionItem
+  && (isGraded.value || !!String(rec.value.noteMd || '').trim()))
+const showNoteModal = ref(false)
+const noteEditVal = ref('')
+const noteEditSaving = ref(false)
+function openNoteEdit() {
+  noteEditVal.value = String(rec.value.noteMd || '')
+  showNoteModal.value = true
+}
+async function saveNoteEdit() {
+  if (!props.sessionId || !props.sessionItem) return
+  noteEditSaving.value = true
+  try {
+    const res = await sessionApi.updateNote(Number(props.sessionId), Number(props.item.id), noteEditVal.value)
+    const saved = res?.noteMd !== undefined ? String(res.noteMd) : noteEditVal.value.trim()
+    emit('note-saved', { questionId: Number(props.item.id), noteMd: saved })
+    message.success('判卷诊断与讲评已更新')
+    showNoteModal.value = false
+  } catch (e: any) { message.error(e?.message || '讲评保存失败') } finally { noteEditSaving.value = false }
+}
 
 // ---------------- 历史与 AI 面板 ----------------
 const drillStateText = computed(() => {
@@ -725,6 +750,7 @@ function onHeaderClick() { emit('toggle') }
                 </div>
                 <div class="jt-ops">
                   <span v-if="rec.gradedAt && showGradedStyle" class="muted-sm">判于 {{ String(rec.gradedAt).slice(0, 16).replace('T', ' ') }}</span>
+                  <NButton v-if="canEditJudgeNote" size="small" secondary @click="openNoteEdit">编辑讲评</NButton>
                   <NButton v-if="!drillContext ? canAnswer : (isGraded && !readonlySnapshot && !canAnswer)" size="small" secondary @click="openScoreModal">手动改分</NButton>
                 </div>
               </div>
@@ -894,6 +920,20 @@ function onHeaderClick() { emit('toggle') }
         <div style="display:flex; justify-content:flex-end; gap:8px">
           <NButton size="small" @click="showScoreModal = false">取消</NButton>
           <NButton size="small" type="primary" :loading="scoreSaving" @click="saveManualScore">确认改分</NButton>
+        </div>
+      </template>
+    </NModal>
+
+    <!-- 判卷诊断与讲评编辑弹窗 -->
+    <NModal v-model:show="showNoteModal" preset="card" title="编辑判卷诊断与讲评" style="width:min(880px, 94vw)" :bordered="false">
+      <p class="muted-sm" style="margin:0 0 8px; line-height:1.7">
+        可直接修改本题「判卷依据」中的判卷诊断与讲评（支持 Markdown），用于把系统内置 AI 讲评改为导入的外部批改报告内容或手工修订。保存后只更新讲评文字并以此修订稿为准，<b>不改动得分、对错、作答原文与批次封存状态</b>。
+      </p>
+      <MdEditor v-model="noteEditVal" height="420px" placeholder="填写或粘贴本题的判卷诊断与讲评（支持 Markdown）…" />
+      <template #footer>
+        <div style="display:flex; justify-content:flex-end; gap:8px">
+          <NButton size="small" @click="showNoteModal = false">取消</NButton>
+          <NButton size="small" type="primary" :loading="noteEditSaving" @click="saveNoteEdit">保存讲评</NButton>
         </div>
       </template>
     </NModal>

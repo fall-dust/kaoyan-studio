@@ -98,6 +98,8 @@ export const sessionApi = {
   detail: (id: number) => apiGet<any>(`/api/study-sessions/${id}`),
   start: (data: { viewId: number; kind?: 'FIRST' | 'STUDY'; fresh?: boolean; title?: string }) => apiPost<any>('/api/study-sessions', data),
   saveAnswers: (id: number, answers: Array<{ questionId: number; userAnswer: string }>) => apiPut<any>(`/api/study-sessions/${id}/answers`, { answers }),
+  /** 修订某批次某题的判卷诊断与讲评（note_md）；不改动得分、作答与封存状态 */
+  updateNote: (id: number, questionId: number, noteMd: string) => apiPut<{ sessionId: number; questionId: number; noteMd: string }>(`/api/study-sessions/${id}/items/${questionId}/note`, { noteMd }),
   grade: (id: number, data: any) => apiPost<any>(`/api/study-sessions/${id}/grade`, data),
   seal: (id: number) => apiPost<any>(`/api/study-sessions/${id}/seal`, {}),
   reopen: (id: number) => apiPost<any>(`/api/study-sessions/${id}/reopen`, {}),

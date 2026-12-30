@@ -42,6 +42,12 @@ public class StudySessionController {
         return ApiResult.ok(sessionService.grade(id, body));
     }
 
+    @PutMapping("/api/study-sessions/{id}/items/{questionId}/note")
+    public ApiResult<Map<String, Object>> updateNote(@PathVariable long id, @PathVariable long questionId, @RequestBody Map<String, Object> body) {
+        String noteMd = body.get("noteMd") != null ? String.valueOf(body.get("noteMd")) : "";
+        return ApiResult.ok(sessionService.updateItemNote(id, questionId, noteMd));
+    }
+
     @PostMapping("/api/study-sessions/{id}/seal")
     public ApiResult<Map<String, Object>> seal(@PathVariable long id) {
         return ApiResult.ok(sessionService.seal(id));
