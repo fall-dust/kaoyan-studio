@@ -252,6 +252,7 @@ export const dailyApi = {
   batchAddLines: (data: any) => apiPost('/api/daily/lines/batch', data),
   recommendLine: (id: number, action: 'request' | 'cancel') => apiPost<any>(`/api/daily/lines/${id}/recommend`, { action }, action === 'request' ? { silent: true } : {}),
   publishLine: (id: number, data: { categoryCode?: string; autoCheck?: boolean; forceNew?: boolean }) => apiPost<any>(`/api/daily/lines/${id}/publish`, data),
+  batchPublishLines: (data: { ids: number[]; categoryCode?: string; autoCheck?: boolean; forceNew?: boolean }) => apiPost<any>('/api/daily/lines/batch-publish', data),
   forkLine: (id: number) => apiPost<any>(`/api/daily/lines/${id}/fork`, {}),
   genPreview: (data: { categoryCode?: string; count?: number; theme?: string; targetScope?: 'mine' | 'public' }) => apiPost<any>('/api/daily/gen/preview', data),
   parsePreview: (text: string, categoryCode?: string, targetScope?: 'mine' | 'public') => apiPost<any>('/api/daily/parse/preview', { text, categoryCode, targetScope }),

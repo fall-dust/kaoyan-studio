@@ -160,6 +160,13 @@ public class DailyController {
         return ApiResult.ok(dailyService.publishToPublic(id, catCode, autoCheck, forceNew));
     }
 
+    /** 批量把私有句加入全站公共句库（管理员）：逐句归并/新建/近似待确认，可选批量 AI 核对。 */
+    @PostMapping("/lines/batch-publish")
+    @PreAuthorize("hasAuthority('content:write') or hasAuthority('system:admin')")
+    public ApiResult<Map<String, Object>> batchPublishLines(@RequestBody Map<String, Object> body) {
+        return ApiResult.ok(dailyService.batchPublishToPublic(body));
+    }
+
     /** 普通用户把公共句收进自己的专属句库：复制私有副本并把源分类同步进本人分类字典（不带原分类行 id）。 */
     @PostMapping("/lines/{id}/fork")
     @PreAuthorize("hasAuthority('study:self')")

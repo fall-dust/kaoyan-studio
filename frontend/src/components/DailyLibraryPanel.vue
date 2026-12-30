@@ -177,7 +177,7 @@ async function loadMyLines() {
   } catch {} finally { loadingMyLines.value = false }
 }
 
-watch([myFilterCat, myFilterStatus], () => { myPage.value = 1; loadMyLines() })
+watch([myFilterCat, myFilterStatus], () => { myPage.value = 1; mySelectedIds.value = []; loadMyLines() })
 
 const checkingLineId = ref<number | null>(null)
 const batchChecking = ref(false)
@@ -517,6 +517,122 @@ async function submitPublish(forceNew = false) {
   } catch {} finally { publishing.value = false }
 }
 
+/* ---------------- 批量加入公共库（勾选我的私有句一次提交） ---------------- */
+const mySelectedIds = ref<number[]>([])
+const mySelectedSet = computed(() => new Set(mySelectedIds.value))
+const myPageSelectableIds = computed(() => (myLinesState.value.items || []).map((x: any) => x.id as number))
+const myAllPageSelected = computed(() => myPageSelectableIds.value.length > 0 && myPageSelectableIds.value.every((id: number) => mySelectedSet.value.has(id)))
+const mySomePageSelected = computed(() => !myAllPageSelected.value && myPageSelectableIds.value.some((id: number) => mySelectedSet.value.has(id)))
+
+function toggleMySelect(id: number, checked: boolean) {
+  if (checked) {
+    if (!mySelectedIds.value.includes(id)) mySelectedIds.value = [...mySelectedIds.value, id]
+  } else {
+    mySelectedIds.value = mySelectedIds.value.filter((x: number) => x !== id)
+  }
+}
+
+function toggleMySelectAll(checked: boolean) {
+  mySelectedIds.value = checked ? [...myPageSelectableIds.value] : []
+}
+
+const batchPublishShow = ref(false)
+const batchPublishing = ref(false)
+const batchPublishLines = ref<any[]>([])
+const batchPublishForm = reactive({ categoryCode: null as string | null, autoCheck: true })
+const batchPublishReport = ref<any>(null)
+const batchConfirmItems = ref<any[]>([])
+const batchConfirmChecked = computed(() => batchConfirmItems.value.filter((it: any) => it.checked))
+const batchTouched = ref(false)
+
+function openBatchPublishModal() {
+  const picked = (myLinesState.value.items || []).filter((l: any) => mySelectedSet.value.has(l.id))
+  if (!picked.length) { message.warning('请先勾选要加入公共库的私有句'); return }
+  batchPublishLines.value = picked.map((l: any) => ({
+    id: l.id, text: l.text, categoryLabel: l.categoryLabel, characterName: l.characterName, source: l.source,
+    pubExact: l.pubExact || null,
+  }))
+  batchPublishForm.categoryCode = null
+  batchPublishForm.autoCheck = canAi.value
+  batchPublishReport.value = null
+  batchConfirmItems.value = []
+  batchTouched.value = false
+  batchPublishShow.value = true
+}
+
+function mergeAutoCheck(a: any, b: any) {
+  if (!b?.requested) return a
+  if (!a?.requested) return { ...b }
+  return {
+    requested: true,
+    checked: Number(a.checked || 0) + Number(b.checked || 0),
+    ok: Number(a.ok || 0) + Number(b.ok || 0),
+    suspect: Number(a.suspect || 0) + Number(b.suspect || 0),
+    skipped: Number(a.skipped || 0) + Number(b.skipped || 0),
+    error: [a.error, b.error].filter(Boolean).join('；'),
+  }
+}
+
+async function runBatchPublish(forceNew = false, forceIds: number[] = []) {
+  if (batchPublishing.value) return
+  const ids = forceIds.length ? forceIds : batchPublishLines.value.map((l: any) => l.id)
+  if (!ids.length) return
+  batchPublishing.value = true
+  try {
+    const r: any = await dailyApi.batchPublishLines({
+      ids,
+      categoryCode: batchPublishForm.categoryCode || undefined,
+      autoCheck: batchPublishForm.autoCheck && canAi.value,
+      forceNew,
+    })
+    batchTouched.value = true
+    if (!forceNew) {
+      batchPublishReport.value = {
+        total: r.total || ids.length,
+        created: Number(r.created || 0),
+        merged: Number(r.merged || 0),
+        enriched: Number(r.enriched || 0),
+        needConfirm: (r.needConfirm || []).map((it: any) => ({ ...it, checked: true })),
+        failed: [...(r.failed || [])],
+        autoCheck: r.autoCheck || null,
+      }
+    } else {
+      const rep = batchPublishReport.value || { total: 0, created: 0, merged: 0, enriched: 0, needConfirm: [], failed: [], autoCheck: null }
+      rep.created = Number(rep.created || 0) + Number(r.created || 0)
+      rep.merged = Number(rep.merged || 0) + Number(r.merged || 0)
+      rep.enriched = Number(rep.enriched || 0) + Number(r.enriched || 0)
+      const confirmIds = new Set(forceIds)
+      rep.needConfirm = (rep.needConfirm || []).filter((it: any) => !confirmIds.has(it.id))
+      rep.failed = [...(rep.failed || []), ...(r.failed || [])]
+      rep.autoCheck = mergeAutoCheck(rep.autoCheck, r.autoCheck)
+      batchPublishReport.value = rep
+    }
+    batchConfirmItems.value = (batchPublishReport.value?.needConfirm || []).map((it: any) => ({ ...it, checked: true }))
+    const rep = batchPublishReport.value
+    message.success(`批量处理完成：新建 ${rep.created} 句，归并 ${rep.merged} 句${rep.needConfirm?.length ? `，待确认近似 ${rep.needConfirm.length} 句` : ''}${rep.failed?.length ? `，失败 ${rep.failed.length} 句` : ''}`)
+    await refreshLists(true)
+  } catch {} finally { batchPublishing.value = false }
+}
+
+function confirmForceBatch() {
+  const ids = batchConfirmChecked.value.map((it: any) => it.id)
+  if (!ids.length) return
+  runBatchPublish(true, ids)
+}
+
+function onMyPageChange(p: number) {
+  myPage.value = p
+  mySelectedIds.value = []
+  loadMyLines()
+}
+
+watch(batchPublishShow, (v: boolean) => {
+  if (v) return
+  batchConfirmItems.value = []
+  mySelectedIds.value = []
+  if (batchTouched.value) { batchTouched.value = false; refreshLists(false) }
+})
+
 /* ==================== AI 补句与原文导入 ==================== */
 const genTargetScope = ref<'mine' | 'public'>('mine')
 const genForm = reactive({ categoryCode: undefined as string | undefined, count: 1, theme: '' })
@@ -703,6 +819,7 @@ async function refreshLists(emitSaved = true) {
 
 watch(() => props.show, (v) => {
   if (!v) return
+  mySelectedIds.value = []
   if (!canWrite.value && genTargetScope.value === 'public') genTargetScope.value = 'mine'
   loadCategories().then(() => {
     if (!genForm.categoryCode || !genCatOptions.value.some(o => o.value === genForm.categoryCode)) {
@@ -797,6 +914,9 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
               <span class="muted-sm" style="margin-left: 8px">共 {{ myLinesState.totalAll }} 句 · 待核 {{ myLinesState.pendingAll }} 句</span>
             </div>
             <NSpace :size="8" :wrap="true">
+              <NButton v-if="canWrite" size="small" type="success" :disabled="!mySelectedIds.length" @click="openBatchPublishModal">
+                批量加入公共库（{{ mySelectedIds.length }}）
+              </NButton>
               <NButton size="small" type="warning" :loading="myBatchChecking" :disabled="myBatchChecking || !myLinesState.pendingAll" @click="checkMyBatch">
                 {{ myBatchChecking ? `正在核对 ${myBatchDone} 句…` : `一键核对待核（${myLinesState.pendingAll}）` }}
               </NButton>
@@ -823,6 +943,13 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
             </div>
           </NCard>
 
+          <div v-if="canWrite && myLinesState.items.length" class="dl-select-bar">
+            <NCheckbox :checked="myAllPageSelected" :indeterminate="mySomePageSelected" @update:checked="toggleMySelectAll">
+              全选本页（{{ myPageSelectableIds.length }} 句）
+            </NCheckbox>
+            <span class="muted-sm">已选 {{ mySelectedIds.length }} 句 · 勾选后可批量加入公共库（翻页/切换筛选会清空已选）</span>
+          </div>
+
           <div :class="{ 'dl-loading-dim': loadingMyLines }">
             <div v-if="!myLinesState.items.length && !loadingMyLines">
               <NEmpty description="你的私有句库暂无符合条件的句子，可手动添加、AI 生成，或去「公共句库」点「收进我的句库」" size="small" />
@@ -830,6 +957,7 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
             <div v-for="l in myLinesState.items" :key="l.id" class="dl-line-card">
               <div class="dl-line-meta">
                 <NSpace :size="6" align="center">
+                  <NCheckbox v-if="canWrite" :checked="mySelectedSet.has(l.id)" @update:checked="(v: boolean) => toggleMySelect(l.id, v)" />
                   <span class="dl-cat-inline"><span class="dl-cat-dot" :style="{ backgroundColor: l.categoryColor || '#224D48' }" />{{ l.categoryLabel }}</span>
                   <NTag size="small" :type="ORIGIN_TYPES[l.origin] || 'default'" :bordered="false">{{ ORIGIN_LABELS[l.origin] || l.origin }}</NTag>
                   <NTag size="small" :type="l.verified ? 'success' : 'warning'" :bordered="false">{{ l.verified ? '已核' : '待核' }}</NTag>
@@ -866,7 +994,7 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
 
           <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 12px">
             <span class="muted-sm">当前筛选共 {{ myLinesState.total }} 条</span>
-            <NPagination :page="myPage" :page-size="myPageSize" :item-count="myLinesState.total" @update:page="(p: number) => { myPage = p; loadMyLines() }" />
+            <NPagination :page="myPage" :page-size="myPageSize" :item-count="myLinesState.total" @update:page="onMyPageChange" />
           </div>
         </NTabPane>
 
@@ -1230,6 +1358,70 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
         </template>
       </NModal>
 
+      <!-- 批量加入公共库弹窗 -->
+      <NModal v-model:show="batchPublishShow" preset="card" title="批量加入全站公共句库" style="width: min(680px, 95vw)">
+        <template v-if="!batchPublishReport">
+          <NAlert type="info" :bordered="false" size="small" style="margin-bottom: 12px">
+            将把勾选的 {{ batchPublishLines.length }} 句逐句加入公共句库：公共库已有完全相同原句的只归并补全字段、不重复新建；发现疑似近似公共句的会先列为「待确认」，由你对照后再决定是否作为新句入库。你的私有原句一律保留不变。
+          </NAlert>
+          <div class="dl-batch-list">
+            <div v-for="l in batchPublishLines" :key="l.id" class="dl-batch-item">
+              <NTag size="tiny" :type="l.pubExact ? 'warning' : 'success'" :bordered="false" style="flex-shrink: 0">
+                {{ l.pubExact ? '归并到已有公共句 #' + l.pubExact.id : '作为新句入库' }}
+              </NTag>
+              <span class="dl-batch-text">{{ l.text }}</span>
+            </div>
+          </div>
+          <NForm label-placement="top" size="small" style="margin-top: 12px">
+            <NFormItem label="公共句归属分类代码（从你自己的分类字典选；留空则逐句按各自原分类自动映射/新建）">
+              <NSelect v-model:value="batchPublishForm.categoryCode" clearable placeholder="留空：逐句按各自原分类自动同步" :options="myCatOptions" />
+            </NFormItem>
+            <NFormItem v-if="canAi" label="入公共库后批量 AI 核对（每批最多 10 句，通过则转为「已核」）">
+              <NSwitch v-model:value="batchPublishForm.autoCheck" />
+            </NFormItem>
+          </NForm>
+        </template>
+        <template v-else>
+          <NAlert :type="batchPublishReport.failed?.length ? 'warning' : 'success'" :bordered="false" size="small" style="margin-bottom: 10px">
+            <div>
+              已处理 {{ batchPublishReport.total }} 句：新建公共句 {{ batchPublishReport.created }} 句，归并到已有公共句 {{ batchPublishReport.merged }} 句{{ batchPublishReport.enriched ? `（其中 ${batchPublishReport.enriched} 句补全了公共句空缺字段）` : '' }}，疑似近似待确认 {{ batchPublishReport.needConfirm?.length || 0 }} 句，失败 {{ batchPublishReport.failed?.length || 0 }} 句。
+            </div>
+            <div v-if="batchPublishReport.autoCheck?.requested" style="margin-top: 4px">
+              AI 核对：通过 {{ batchPublishReport.autoCheck.ok }} 句，存疑 {{ batchPublishReport.autoCheck.suspect }} 句，未返回结论 {{ batchPublishReport.autoCheck.skipped }} 句{{ batchPublishReport.autoCheck.error ? `；自动核对未成功：${batchPublishReport.autoCheck.error}` : '' }}
+            </div>
+          </NAlert>
+          <div v-if="batchConfirmItems.length" style="margin-bottom: 10px">
+            <div style="font-weight: 600; margin-bottom: 6px">疑似近似的公共句（未入库）：确认是不同的句子请保持勾选，再点下方「仍作为新句入库」；是同一句则取消勾选不入库</div>
+            <div v-for="it in batchConfirmItems" :key="it.id" class="dl-cand-card">
+              <NCheckbox v-model:checked="it.checked"><span style="font-weight: 600">{{ it.text }}</span></NCheckbox>
+              <div class="muted-sm" style="margin-top: 4px">原分类：{{ it.categoryLabel }}<template v-if="it.source"> · {{ it.source }}</template></div>
+              <div v-for="s in it.similars" :key="s.id" style="margin-top: 5px; padding-left: 8px; border-left: 2px solid var(--border-soft)">
+                <div class="muted-sm">{{ similarBrief(s) }}</div>
+                <div style="font-size: 13px; color: var(--ink-primary)">{{ s.text }}</div>
+              </div>
+            </div>
+          </div>
+          <div v-if="batchPublishReport.failed?.length">
+            <div style="font-weight: 600; margin-bottom: 6px">失败明细</div>
+            <div v-for="f in batchPublishReport.failed" :key="f.id" class="muted-sm" style="margin-bottom: 4px">#{{ f.id }}：{{ f.message }}</div>
+          </div>
+          <NAlert v-if="!batchConfirmItems.length && !batchPublishReport.failed?.length" type="success" :bordered="false" size="small">
+            本次勾选的句子已全部处理完毕：新建与归并结果已同步到「公共句库」，私有原句保持不变。
+          </NAlert>
+        </template>
+        <template #footer>
+          <div style="display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap">
+            <NButton @click="batchPublishShow = false">{{ batchPublishReport ? '关闭' : '取消' }}</NButton>
+            <NButton v-if="!batchPublishReport" type="primary" :loading="batchPublishing" :disabled="batchPublishing" @click="runBatchPublish()">
+              确认批量加入（{{ batchPublishLines.length }} 句）
+            </NButton>
+            <NButton v-else-if="batchConfirmChecked.length" type="warning" :loading="batchPublishing" :disabled="batchPublishing" @click="confirmForceBatch">
+              将勾选的 {{ batchConfirmChecked.length }} 句仍作为新句入库
+            </NButton>
+          </div>
+        </template>
+      </NModal>
+
       <!-- 句子编辑弹窗 -->
       <NModal v-model:show="lineModalShow" preset="card" :title="lineModalTitle" style="width: min(620px, 95vw)">
         <NAlert v-if="lineScope === 'mine'" type="success" :bordered="false" size="small" style="margin-bottom: 12px">
@@ -1325,6 +1517,11 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
 .dl-filter-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .dl-cat-checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px 12px; }
 .dl-line-card { padding: 12px 14px; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--paper-card); margin-bottom: 8px; }
+.dl-select-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--paper-bg-soft); }
+.dl-batch-list { max-height: 240px; overflow: auto; border: 1px solid var(--border-soft); border-radius: 8px; padding: 8px 10px; background: var(--paper-bg-soft); }
+.dl-batch-item { display: flex; align-items: flex-start; gap: 8px; padding: 5px 0; border-bottom: 1px dashed var(--border-soft); }
+.dl-batch-item:last-child { border-bottom: none; }
+.dl-batch-text { font-size: 13px; line-height: 1.6; color: var(--ink-primary); word-break: break-word; }
 .dl-line-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
 .dl-line-text { font-family: var(--font-serif); font-size: 16px; line-height: 1.65; color: var(--ink-primary); }
 .dl-cand-card { padding: 10px 12px; border: 1px solid var(--border-soft); border-radius: 8px; margin-bottom: 8px; background: var(--paper-card); }
