@@ -696,6 +696,112 @@ public class TutorService {
         return rows;
     }
 
+    /**
+     * 当前用户正在运行的后台耗时任务（供顶栏进度入口展示）：
+     * - 批量 AI 精讲：按批次汇总 done/total，并列出正在进行中的题目；
+     * - 单题 AI 精讲：按运行步骤汇总 done/total，并给出当前步骤。
+     * 批量里的单题运行已包含在批次进度中，不重复列出。
+     */
+    public List<Map<String, Object>> activeBackgroundTasks() {
+        String uid = CurrentUser.uid();
+        List<Map<String, Object>> out = new ArrayList<>();
+
+        // 1) 运行中的批量任务
+        List<Map<String, Object>> batches = jdbc.queryForList(
+                "SELECT * FROM studio_tutor_batch WHERE uid=? AND state='RUNNING' ORDER BY id DESC", uid);
+        for (Map<String, Object> b : batches) {
+            long batchId = ((Number) b.get("id")).longValue();
+            List<Map<String, Object>> items = readBatchItems(b.get("detail_json"));
+            int total = toIntValue(b.get("total_count"));
+            if (total <= 0) total = items.size();
+            int done = toIntValue(b.get("done_count"));
+            int success = toIntValue(b.get("success_count"));
+            int failed = toIntValue(b.get("failed_count"));
+            List<Long> runningQids = new ArrayList<>();
+            for (Map<String, Object> it : items) {
+                if ("RUNNING".equals(String.valueOf(it.get("status"))) && it.get("questionId") instanceof Number n) {
+                    runningQids.add(n.longValue());
+                }
+            }
+            Map<Long, Map<String, Object>> infoMap = loadQuestionSummaries(jdbc, runningQids);
+            List<String> labels = new ArrayList<>();
+            for (Long qid : runningQids) {
+                Map<String, Object> qi = infoMap.get(qid);
+                if (qi == null) {
+                    labels.add("#" + qid);
+                } else {
+                    String qcode = qi.get("qid") != null ? String.valueOf(qi.get("qid")) : "#" + qid;
+                    String stem = briefText(qi.get("stemBrief"), 28);
+                    labels.add(stem.isEmpty() ? qcode : (qcode + " " + stem));
+                }
+            }
+            Map<String, Object> t = new LinkedHashMap<>();
+            t.put("key", "tutor-batch-" + batchId);
+            t.put("kind", "tutor_batch");
+            t.put("taskId", batchId);
+            t.put("title", "批量 AI 精讲");
+            t.put("subtitle", "共 " + total + " 题 · 成功 " + success + " · 失败 " + failed);
+            t.put("detail", labels.isEmpty()
+                    ? ("已完成 " + done + "/" + total + "，准备下一题…")
+                    : ("正在生成：" + String.join("；", labels)));
+            t.put("done", done);
+            t.put("total", total);
+            t.put("percent", total > 0 ? (int) Math.round(done * 100.0 / total) : 0);
+            t.put("startedAt", b.get("started_at"));
+            out.add(t);
+        }
+
+        // 2) 运行中的单题任务（不含批量内的子运行）
+        List<Map<String, Object>> runs = jdbc.queryForList(
+                "SELECT id, question_id, scope, current_step, started_at FROM studio_tutor_run " +
+                        "WHERE uid=? AND state='RUNNING' AND batch_id IS NULL ORDER BY id DESC", uid);
+        List<Long> qids = new ArrayList<>();
+        for (Map<String, Object> r : runs) {
+            if (r.get("question_id") instanceof Number n) qids.add(n.longValue());
+        }
+        Map<Long, Map<String, Object>> infoMap = loadQuestionSummaries(jdbc, qids);
+        for (Map<String, Object> r : runs) {
+            long runId = ((Number) r.get("id")).longValue();
+            Long qid = r.get("question_id") instanceof Number n ? n.longValue() : null;
+            Map<String, Object> qi = qid != null ? infoMap.get(qid) : null;
+            List<Map<String, Object>> steps = listStepSummaries(runId);
+            int done = 0;
+            String runningStep = "";
+            for (Map<String, Object> s : steps) {
+                String st = String.valueOf(s.get("state"));
+                if ("SUCCESS".equals(st)) done++;
+                if ("RUNNING".equals(st) && runningStep.isEmpty() && s.get("title") != null) {
+                    runningStep = String.valueOf(s.get("title"));
+                }
+            }
+            if (runningStep.isEmpty() && r.get("current_step") != null) {
+                runningStep = String.valueOf(r.get("current_step"));
+            }
+            int total = steps.size();
+            String qcode = qi != null && qi.get("qid") != null ? String.valueOf(qi.get("qid")) : (qid != null ? "#" + qid : "");
+            Map<String, Object> t = new LinkedHashMap<>();
+            t.put("key", "tutor-run-" + runId);
+            t.put("kind", "tutor_run");
+            t.put("taskId", runId);
+            t.put("questionId", qid);
+            t.put("title", qcode.isEmpty() ? "AI 精讲" : ("AI 精讲 · " + qcode));
+            t.put("subtitle", qi != null ? String.valueOf(qi.getOrDefault("stemBrief", "")) : "");
+            t.put("detail", total > 0
+                    ? ("步骤 " + done + "/" + total + (runningStep.isEmpty() ? "" : " · 正在：" + runningStep))
+                    : ("准备中" + (runningStep.isEmpty() ? "" : "：" + runningStep)));
+            t.put("done", done);
+            t.put("total", total);
+            t.put("percent", total > 0 ? (int) Math.round(done * 100.0 / total) : 0);
+            t.put("startedAt", r.get("started_at"));
+            out.add(t);
+        }
+        return out;
+    }
+
+    private static int toIntValue(Object v) {
+        return v instanceof Number n ? n.intValue() : 0;
+    }
+
     /** 共享的题目摘要与试卷/视图映射（静态方法，避免 AiService 与 TutorService 循环依赖） */
     public static Map<Long, Map<String, Object>> loadQuestionSummaries(JdbcTemplate jdbc, Collection<Long> questionIds) {
         Map<Long, Map<String, Object>> out = new HashMap<>();

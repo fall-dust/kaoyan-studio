@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia'
-import { bankApi, sysApi, undoApi } from '@/api'
+import { backgroundTaskApi, bankApi, sysApi, undoApi } from '@/api'
 import type { Bank, BankGroup, MenuNode, Subsystem } from '@/types'
+
+let bgRefreshHandler: (() => void) | null = null
 
 export const useAppStore = defineStore('app', {
   state: () => ({
@@ -12,6 +14,9 @@ export const useAppStore = defineStore('app', {
     activeSubsystemId: null as number | null,
     undoList: [] as any[],
     undoTimer: null as any,
+    bgTasks: [] as any[],
+    bgTimer: null as any,
+    bgPolling: false,
     loadedNav: false,
   }),
   actions: {
@@ -56,6 +61,30 @@ export const useAppStore = defineStore('app', {
     },
     stopUndoPolling() {
       if (this.undoTimer) { clearInterval(this.undoTimer); this.undoTimer = null }
+    },
+    async refreshBackgroundTasks() {
+      try { this.bgTasks = (await backgroundTaskApi.active()) || [] } catch { /* 轮询失败不影响页面 */ }
+    },
+    startBackgroundTaskPolling() {
+      this.stopBackgroundTaskPolling()
+      this.bgPolling = true
+      bgRefreshHandler = () => { this.refreshBackgroundTasks() }
+      window.addEventListener('studio-bg-tasks-refresh', bgRefreshHandler)
+      const tick = async () => {
+        await this.refreshBackgroundTasks()
+        if (!this.bgPolling) return
+        // 有任务时 2 秒刷新进度；空闲时 12 秒轻量轮询，任务一开始就能在顶栏出现
+        this.bgTimer = setTimeout(tick, this.bgTasks.length ? 2000 : 12000)
+      }
+      tick()
+    },
+    stopBackgroundTaskPolling() {
+      this.bgPolling = false
+      if (this.bgTimer) { clearTimeout(this.bgTimer); this.bgTimer = null }
+      if (bgRefreshHandler) {
+        window.removeEventListener('studio-bg-tasks-refresh', bgRefreshHandler)
+        bgRefreshHandler = null
+      }
     },
   },
 })

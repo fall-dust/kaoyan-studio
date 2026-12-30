@@ -16,6 +16,7 @@ import { SUBJECT_CS408, SUBJECT_MATH, normalizeSubjectCode, refreshDictCatalog }
 import { parseEnvFromSettings } from '@/utils/spaceEnv'
 import AppIcon from '@/components/AppIcon.vue'
 import UndoBar from '@/components/UndoBar.vue'
+import BackgroundTaskBar from '@/components/BackgroundTaskBar.vue'
 import SpaceFormModal from '@/components/SpaceFormModal.vue'
 import MountViewToMenuModal from '@/components/MountViewToMenuModal.vue'
 import SideMenuBranch from './SideMenuBranch.vue'
@@ -170,6 +171,7 @@ onMounted(async () => {
   syncSubFromUrlScope()
   app.loadBanks().catch(() => {})
   app.startUndoPolling()
+  app.startBackgroundTaskPolling()
   try {
     const vs = await viewApi.list()
     allViews.value = vs || []
@@ -941,6 +943,7 @@ function doSearch() {
             </template>
             快速跳转菜单（Ctrl + K）
           </NTooltip>
+          <BackgroundTaskBar />
           <UndoBar />
           <NDropdown trigger="click" :options="adminMenuOptions" @select="onAdminMenuSelect">
             <NButton size="small" quaternary class="admin-menu-trigger" data-testid="top-admin-menu">

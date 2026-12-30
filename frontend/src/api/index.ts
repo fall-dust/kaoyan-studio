@@ -123,21 +123,50 @@ export const studyApi = {
   generateReport: (data: any) => apiPost<{ url: string }>('/api/reports/generate', data),
 }
 
+function notifyBackgroundTaskRefresh() {
+  try { window.dispatchEvent(new CustomEvent('studio-bg-tasks-refresh')) } catch { /* 非浏览器环境忽略 */ }
+}
+
+// 后台耗时任务总览（顶栏进度入口）
+export const backgroundTaskApi = {
+  active: () => apiGet<any[]>('/api/background-tasks', undefined, { silent: true }),
+}
+
 // 全新 AI 精讲（从零设计：按题定制块序列 + DAG 过程可观测 + 版本回滚）
 export const tutorApi = {
   overview: (questionId: number) => apiGet<any>(`/api/tutor/question/${questionId}`),
   stepDetail: (stepId: number) => apiGet<any>(`/api/tutor/steps/${stepId}`),
-  generate: (questionId: number, data: { feedback?: string; share?: boolean }) => apiPost<any>(`/api/tutor/question/${questionId}/generate`, data),
+  generate: async (questionId: number, data: { feedback?: string; share?: boolean }) => {
+    const res = await apiPost<any>(`/api/tutor/question/${questionId}/generate`, data)
+    notifyBackgroundTaskRefresh()
+    return res
+  },
   activate: (versionId: number) => apiPost<void>(`/api/tutor/versions/${versionId}/activate`, {}),
   publish: (versionId: number) => apiPost<any>(`/api/tutor/versions/${versionId}/publish`, {}),
   unpublish: (versionId: number) => apiPost<void>(`/api/tutor/versions/${versionId}/unpublish`, {}),
-  cancel: (runId: number) => apiPost<void>(`/api/tutor/runs/${runId}/cancel`, {}),
-  retry: (runId: number, stepKey?: string) => apiPost<any>(`/api/tutor/runs/${runId}/retry`, stepKey ? { stepKey } : {}),
+  cancel: async (runId: number) => {
+    const res = await apiPost<void>(`/api/tutor/runs/${runId}/cancel`, {})
+    notifyBackgroundTaskRefresh()
+    return res
+  },
+  retry: async (runId: number, stepKey?: string) => {
+    const res = await apiPost<any>(`/api/tutor/runs/${runId}/retry`, stepKey ? { stepKey } : {})
+    notifyBackgroundTaskRefresh()
+    return res
+  },
   runs: (limit = 80) => apiGet<any[]>(`/api/tutor/runs?limit=${limit}`),
-  startBatch: (data: { questionIds: number[]; feedback?: string; share?: boolean; force?: boolean }) => apiPost<any>('/api/tutor/batch', data),
+  startBatch: async (data: { questionIds: number[]; feedback?: string; share?: boolean; force?: boolean }) => {
+    const res = await apiPost<any>('/api/tutor/batch', data)
+    notifyBackgroundTaskRefresh()
+    return res
+  },
   batchDetail: (batchId: number) => apiGet<any>(`/api/tutor/batch/${batchId}`),
   batches: (limit = 10) => apiGet<any[]>(`/api/tutor/batches?limit=${limit}`),
-  cancelBatch: (batchId: number) => apiPost<any>(`/api/tutor/batch/${batchId}/cancel`, {}),
+  cancelBatch: async (batchId: number) => {
+    const res = await apiPost<any>(`/api/tutor/batch/${batchId}/cancel`, {})
+    notifyBackgroundTaskRefresh()
+    return res
+  },
 }
 
 // AI

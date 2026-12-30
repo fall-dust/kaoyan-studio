@@ -46,6 +46,8 @@ public class DailyService {
 
     private final Map<String, Object> userLocks = new ConcurrentHashMap<>();
     private final Set<Long> checkingLineIds = ConcurrentHashMap.newKeySet();
+    /** 当前用户正在执行的每日一句后台自动核对（内存态，随异步任务生命周期维护） */
+    private final Map<String, Map<String, Object>> activeAutoChecks = new ConcurrentHashMap<>();
 
     public DailyService(JdbcTemplate jdbc, ObjectMapper objectMapper, PromptService promptService,
                         AiEngine aiEngine, AiServiceProviderHolder providerHolder,
@@ -1689,10 +1691,40 @@ public class DailyService {
         int claimed = jdbc.update("UPDATE studio_daily_user_pref SET last_auto_check_date=? WHERE uid=? AND (last_auto_check_date IS NULL OR last_auto_check_date < ?)",
                 today, uid, today);
         if (claimed == 0) return;
-        CompletableFuture.runAsync(() -> {
-            try { checkOwnLinesAsync(limit, cfg, uid); }
-            catch (Exception ignored) { /* 后台核对失败不影响出句，条目保留待核 */ }
-        });
+        int pending = 0;
+        try {
+            Integer c = jdbc.queryForObject("SELECT COUNT(*) FROM studio_daily_line WHERE uid=? AND verified=0", Integer.class, uid);
+            pending = c == null ? 0 : c;
+        } catch (Exception ignored) {}
+        if (pending <= 0) return;
+        int todo = Math.min(limit, pending);
+        Map<String, Object> task = new LinkedHashMap<>();
+        task.put("key", "daily-auto-check-" + uid);
+        task.put("kind", "daily_auto_check");
+        task.put("taskId", 0);
+        task.put("title", "每日一句 · 自动核对");
+        task.put("subtitle", "正在用 AI 核对你的专属句库");
+        task.put("detail", "本次最多核对 " + todo + " 句，完成后自动更新核对状态");
+        task.put("done", 0);
+        task.put("total", 0);
+        task.put("percent", 0);
+        task.put("startedAt", java.time.LocalDateTime.now().toString());
+        activeAutoChecks.put(uid, task);
+        try {
+            CompletableFuture.runAsync(() -> {
+                try { checkOwnLinesAsync(limit, cfg, uid); }
+                catch (Exception ignored) { /* 后台核对失败不影响出句，条目保留待核 */ }
+                finally { activeAutoChecks.remove(uid, task); }
+            });
+        } catch (RuntimeException e) {
+            activeAutoChecks.remove(uid, task);
+        }
+    }
+
+    /** 当前用户正在运行的每日一句后台自动核对任务（供顶栏进度入口展示） */
+    public List<Map<String, Object>> activeBackgroundTasks() {
+        Map<String, Object> task = activeAutoChecks.get(CurrentUser.uid());
+        return task == null ? List.of() : List.of(new LinkedHashMap<>(task));
     }
 
     /* ==================== 工具方法 ==================== */
