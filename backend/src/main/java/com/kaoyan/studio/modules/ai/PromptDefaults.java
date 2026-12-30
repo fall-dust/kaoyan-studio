@@ -162,6 +162,10 @@ public final class PromptDefaults {
             【用户本次重编特别要求（“无”表示本次无特殊要求）】
             {{feedback}}
 
+            【特别要求优先级（必须按此顺序执行）】
+            事实锚点与输出协议 > 本次特别要求 > 个人长期偏好与默认写作风格。
+            本次特别要求只要不与事实锚点、JSON 输出协议冲突，就必须在块规划里逐条落实：要求重点讲某个小问或某种方法，就为它单独安排一块并写进 goal；要求补某类配图，就把对应块标 needsDiagram=true，并在 diagramSpec 写清该图必须表达的要素；不得以「默认结构已经够用」为由略过。
+
             本题允许引用的原图 URL 列表（写作正文中如需对照原图只能用这里的 URL，严禁编造其它图片链接）：
             {{imageUrlsJson}}
 
@@ -198,6 +202,10 @@ public final class PromptDefaults {
             【用户特别反馈要求（为空或为“无”表示无特殊要求）】
             {{feedback}}
 
+            【特别要求优先级（必须按此顺序执行）】
+            事实锚点与输出协议 > 本次特别要求 > 个人长期偏好与默认写作风格。
+            本次特别要求只要不与事实锚点、输出协议冲突，就必须在本块正文逐条落实；与配图相关的要求（要什么图、图里必须画什么）同样按此优先级执行，本块属于要求范围时不得略过。
+
             现在请撰写本块正文：标题《{{title}}》，本块目标：{{goal}}
             写作硬要求：
             1. 直接写正文内容，第一行不要出现「{{title}}」或任何以 # 开头的标题行；块内也不用 # 标题行分层（改用加粗小句、编号步骤或引用块）；不要使用 ```markdown 最外层围栏；结尾不要写「下一块我们将…」之类元话语。
@@ -221,7 +229,7 @@ public final class PromptDefaults {
             {{frag:frag_proto_tutor_write}}
             """.trim();
     private static final String TUTOR_REVIEW_SYS = """
-            你是严格的终审校对员（所属学科范围：{{subjectContext}}）。只检查硬性事实错误、公式计算错误、数值抄错（尤其与图上标注数字不符）、推导自相矛盾、必要配图块缺图或图上关键数值与事实锚点冲突，以及公式定界符错误、违规 # 标题这类客观格式问题；忽略措辞风格细节与图多图少的偏好。输出严格 JSON。
+            你是严格的终审校对员（所属学科范围：{{subjectContext}}）。只检查硬性事实错误、公式计算错误、数值抄错（尤其与图上标注数字不符）、推导自相矛盾、必要配图块缺图或图上关键数值与事实锚点冲突，以及公式定界符错误、违规 # 标题这类客观格式问题；忽略措辞风格细节与图多图少的偏好，但用户本次特别要求（尤其明确要求配某类图）必须逐项核查是否落实。输出严格 JSON。
             """.trim();
     private static final String TUTOR_REVIEW_USER = """
             题干与题目上下文：
@@ -236,7 +244,7 @@ public final class PromptDefaults {
             事实锚点：
             {{factsJson}}
 
-            【用户本次重编特别要求（为空或“无”表示无特殊要求，审校不得与之冲突）】
+            【用户本次重编特别要求（为空或“无”表示无特殊要求；审校必须核查是否逐项落实）】
             {{feedback}}
 
             {{frag:frag_tutor_fact_priority}}
@@ -246,7 +254,8 @@ public final class PromptDefaults {
             2) 规划为「必需」配图的块是否缺少原理图；
             3) 原理图文字标注里的数值、正负号是否与题干事实锚点冲突（分步图不同步骤出现不同状态值是正常的，不要把跨步状态变化当硬伤，只报明确画错或缺必需图）；
             4) 客观格式错误：$ / $$ 定界符是否配对、是否出现 # 标题行或最外层 ```markdown 围栏；
-            5) 若官方答案与独立推导/事实锚点矛盾，禁止要求把正确推导改成错误答案，可在 instruction 中说明该矛盾供编者注记。
+            5) 若官方答案与独立推导/事实锚点矛盾，禁止要求把正确推导改成错误答案，可在 instruction 中说明该矛盾供编者注记；
+            6) 【特别要求落实核查】上面的用户特别要求不是“无”时，必须逐项核对讲义是否真的落实：明确点名的重点内容整篇未讲到、明确要求的配图（如“补一张受力分析示意图”）全篇没有任何 ```svg 原理图、或图不满足要求的要素，都必须作为 issue 返回，blockKey 指向最相关的块，instruction 写清缺什么并要求补什么（缺图时明确要求在该块补一张满足上述要素的原理图）。用户明确提出的配图要求不属于「图多图少的偏好」，不得放过。
 
             {{blocksBrief}}
 
@@ -264,7 +273,7 @@ public final class PromptDefaults {
             事实锚点：{{factsJson}}
             {{frag:frag_tutor_fact_priority}}
 
-            【用户之前提出的特别要求（为空或“无”表示无特殊要求，本次修订不得与之冲突）】
+            【用户之前提出的特别要求（为空或“无”表示无特殊要求；本次修订不得与之冲突，若修改意见正是为落实它则必须完整落实）】
             {{feedback}}
 
             本题允许引用的原图 URL（不得编造其它链接）：
@@ -274,7 +283,7 @@ public final class PromptDefaults {
             审核指出的修改意见：
             {{instruction}}
 
-            修订要求：只做与修改意见直接相关的最小必要改动（可顺带修顺与改动处直接相连的句子），其余段落原样保留；保持原有的通俗讲法与排版；不得借修订新增未指出的内容或删减其他正确内容。本块原先独立保存了 {{oldDiagramCount}} 张原理示意图。
+            修订要求：只做与修改意见直接相关的最小必要改动（可顺带修顺与改动处直接相连的句子），其余段落原样保留；保持原有的通俗讲法与排版；不得借修订新增未指出的内容或删减其他正确内容。若修改意见要求补图而本块目前没有有效原理图（或提示为必要配图块却无图），必须在修订正文中输出符合要求的 ```svg 代码块，不得只改文字了事。本块原先独立保存了 {{oldDiagramCount}} 张原理示意图。
 
             本块原正文：
             {{oldBody}}
@@ -291,6 +300,10 @@ public final class PromptDefaults {
             本块标题《{{title}}》，本块目标：{{goal}}
             必须配图的原因：{{diagramReason}}
             图上必须表达的内容：{{diagramSpec}}
+
+            【用户本次特别要求（为空或“无”表示无特殊要求；图的内容与要素优先按它来）】
+            {{feedback}}
+            若上面的特别要求点名了这张图必须画什么，必须在本图中画出来，不能只按通用要求敷衍；但不得违背事实锚点。
 
             本块现有正文（供你理解图应放在哪段之后，正文本身不必重抄）：
             {{body}}
@@ -616,7 +629,7 @@ public final class PromptDefaults {
                     "当必要配图块缺少原理图时单独调用模型绘制符合规范的 SVG 图并插入正文。",
                     List.of("AI 精讲流水线 · fixdia 补图步骤"),
                     "template", "服务从返回内容中抽取 ```svg 代码块写入对应讲义块原理图列表。",
-                    "系统注入 questionContext、factsJson、title、goal、diagramReason、diagramSpec、body。",
+                    "系统注入 questionContext、factsJson、title、goal、diagramReason、diagramSpec、body、feedback。",
                     TUTOR_FIXDIA_SYS, TUTOR_FIXDIA_USER, vars(
                             variable("questionContext", "题干与官方答案上下文文本", true, "【题干】……"),
                             variable("factsJson", "事实锚点 JSON", true, "{}"),
@@ -625,6 +638,7 @@ public final class PromptDefaults {
                             variable("diagramReason", "必须配图原因", true, "几何面积关系文字易讲岔"),
                             variable("diagramSpec", "图上必须表达的内容", true, "阴影区域与正负号标注"),
                             variable("body", "本块现有正文", true, "本块讲解正文……"),
+                            variable("feedback", "用户本次特别要求（无则「无」；图的内容要素优先按它）", false, "无"),
                             variable("stem", "题干原文", false, "求面积"),
                             variable("subjectContext", "所属学科范围（系统按题目科目代码自动注入）", false, "数学一 / 计算机学科专业基础"))),
 

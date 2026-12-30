@@ -830,6 +830,7 @@ public class TutorService {
                     }
                     jdbc.update("UPDATE studio_tutor_step SET state='SUCCESS', finished_at=NOW(3), error_msg=NULL WHERE id=?", stepId);
                     if (stepKey.startsWith("write_")) ensureDiagramStepIfNeeded(runId, step);
+                    else if ("review".equals(stepKey)) ensureFeedbackDiagramFallback(runId);
                 } catch (Exception e) {
                     String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
                     if (isRunCancelRequested(runId) || "__TUTOR_CANCELLED__".equals(msg)) {
@@ -1059,6 +1060,11 @@ public class TutorService {
                         if (bkey.equals(String.valueOf(b.get("key")))) { target = b; break; }
                     }
                     if (target == null) throw new BizException("必要配图补齐失败：未找到讲义块 " + bkey);
+                    if (target.get("diagrams") instanceof List<?> existing && !existing.isEmpty()) {
+                        // 终审修订等后续步骤可能已补上图，补图步骤不得覆盖已有原理图
+                        saveStepResult(runId, stepKey, "该块已有原理图，补图步骤跳过。", null);
+                        return;
+                    }
                     String title = String.valueOf(target.get("title"));
                     String goal = spec != null ? String.valueOf(spec.getOrDefault("goal", "")) : "";
                     String diagramSpec = spec != null ? String.valueOf(spec.getOrDefault("diagramSpec", "")) : "";
@@ -1073,8 +1079,9 @@ public class TutorService {
                     vars.put("title", title);
                     vars.put("goal", goal);
                     vars.put("diagramReason", reason);
-                    vars.put("diagramSpec", diagramSpec.isBlank() ? "本块核心几何/结构关系及关键标注" : diagramSpec);
+                    vars.put("diagramSpec", resolveFixdiaSpec(diagramSpec, feedback));
                     vars.put("body", body);
+                    vars.put("feedback", feedback.isBlank() ? "无" : feedback);
                     PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_fixdia", vars, tutorLearnerUid, true);
                     String sys = rp.system();
                     String p = rp.user();
@@ -1389,6 +1396,67 @@ public class TutorService {
                 .replaceAll("<[^>]+>", " ")
                 .replaceAll("\\s+", " ").trim();
         return s.length() > max ? s.substring(0, max) + "…" : s;
+    }
+
+    /**
+     * review 步成功后的程序兜底：用户特别要求里明确提到配图（示意图/原理图/画图等），
+     * 但计划没把任何块标成必要配图、全篇也没有产出任何原理图时，插入一个可见的补图步骤，
+     * 不把「要不要按用户要求补图」全押在规划模型与终审模型的自觉上。
+     */
+    private void ensureFeedbackDiagramFallback(long runId) {
+        String feedback = "";
+        try {
+            Object fb = jdbc.queryForObject("SELECT feedback FROM studio_tutor_run WHERE id=?", Object.class, runId);
+            feedback = fb == null ? "" : String.valueOf(fb);
+        } catch (Exception ignored) { return; }
+        List<Map<String, Object>> blocks = draftBlocks(runId);
+        int diagramCount = 0;
+        for (Map<String, Object> b : blocks) {
+            if (b.get("diagrams") instanceof List<?> dl) diagramCount += dl.size();
+        }
+        Integer fixdiaSteps = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM studio_tutor_step WHERE run_id=? AND step_key LIKE 'fixdia\\_%'", Integer.class, runId);
+        boolean fixdiaExists = fixdiaSteps != null && fixdiaSteps > 0;
+
+        Map<String, Object> pick = pickFeedbackDiagramBlock(blocks);
+        if (pick == null) return;
+        if (!needsFeedbackDiagramFallback(feedback, diagramCount, fixdiaExists)) return;
+
+        String bkey = String.valueOf(pick.get("key"));
+        String title = String.valueOf(pick.get("title"));
+        String fkey = "fixdia_" + bkey + "_" + Math.abs(System.nanoTime() % 10000);
+        jdbc.update("INSERT INTO studio_tutor_step(run_id, step_key, title, step_order, state, prompt_text) VALUES(?,?,?,?,'PENDING',?)",
+                runId, fkey, "按特别要求补图：" + title, 700, writeJson(Map.of("blockKey", bkey)));
+    }
+
+    /** feedback 是否明确提出配图要求（与模板里的“特别要求落实核查”互为表里）。 */
+    static boolean feedbackRequiresDiagram(String feedback) {
+        if (feedback == null) return false;
+        String t = feedback.trim();
+        if (t.isEmpty() || "无".equals(t)) return false;
+        return t.matches("(?s).*(示意图|示意|配图|原理图|结构图|流程图|受力图|受力分析图|图示|插图|画图|画一张|画个|补图|加图).*");
+    }
+
+    /** 是否需要在 review 后补插一个补图步骤：feedback 要求配图、全篇没有任何原理图、且此前没补过图。 */
+    static boolean needsFeedbackDiagramFallback(String feedback, int diagramCount, boolean fixdiaStepExists) {
+        return diagramCount <= 0 && !fixdiaStepExists && feedbackRequiresDiagram(feedback);
+    }
+
+    /** 补图时「图上必须表达的内容」的最终取值：计划没给、而用户明确要求配图时，把用户原话升格为该硬字段。 */
+    static String resolveFixdiaSpec(String diagramSpec, String feedback) {
+        if (diagramSpec != null && !diagramSpec.isBlank()) return diagramSpec;
+        if (feedbackRequiresDiagram(feedback)) return "按用户特别要求绘制：" + feedback.trim();
+        return "本块核心几何/结构关系及关键标注";
+    }
+
+    /** 补图目标块：优先核心推导/主线块（用户要的图多半是推导图），否则取第一个块。 */
+    static Map<String, Object> pickFeedbackDiagramBlock(List<Map<String, Object>> blocks) {
+        if (blocks == null || blocks.isEmpty()) return null;
+        for (Map<String, Object> b : blocks) {
+            String t = String.valueOf(b.get("title")) + String.valueOf(b.get("goal"));
+            if (t.contains("推导") || t.contains("核心") || t.contains("主线") || t.contains("求解")) return b;
+        }
+        return blocks.get(0);
     }
 
     /** write 步成功后检查：规划为必要配图的块若未产出有效图，自动插入可见、可独立重试的 fixdia_ DAG 步骤 */

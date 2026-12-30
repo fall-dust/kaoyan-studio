@@ -32,7 +32,7 @@ class PromptCallerContractTest {
         CALLER_VARS.put("tutor_write", Set.of("subjectCode", "questionContext", "stem", "officialAnswer", "factsJson", "derivedAnswer", "imageUrlsJson", "prevSummary", "personalCtx", "feedback", "title", "goal", "qTypeLabel", "needDiagram", "diagramReason", "diagramSpec"));
         CALLER_VARS.put("tutor_review", Set.of("subjectCode", "stem", "officialAnswer", "derivedJson", "factsJson", "feedback", "blocksBrief"));
         CALLER_VARS.put("tutor_fix", Set.of("subjectCode", "stem", "officialAnswer", "derivedJson", "factsJson", "feedback", "imageUrlsJson", "title", "needDiagram", "instruction", "oldDiagramCount", "oldBody"));
-        CALLER_VARS.put("tutor_fixdia", Set.of("subjectCode", "questionContext", "stem", "factsJson", "title", "goal", "diagramReason", "diagramSpec", "body"));
+        CALLER_VARS.put("tutor_fixdia", Set.of("subjectCode", "questionContext", "stem", "factsJson", "title", "goal", "diagramReason", "diagramSpec", "body", "feedback"));
     }
 
     private static Map<String, String> fragmentMap() {

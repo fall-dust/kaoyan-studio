@@ -566,9 +566,9 @@ onBeforeUnmount(() => { if (pollTimer) clearTimeout(pollTimer); if (scrollRaf) c
         <NAlert v-if="genError" type="error" :bordered="false" style="margin-bottom:12px" closable @close="genError = ''">
           启动生成失败：{{ genError }}。本次还没有创建新任务；请检查后重新点击「开始生成」。
         </NAlert>
-        <div class="tp-label">你的特别要求（可选，如“重点讲第二问的放缩”“补一张受力分析示意图”）：</div>
+        <div class="tp-label">你的特别要求（可选，如“重点讲第二问的放缩”“必须补一张受力分析示意图”）：</div>
         <NInput v-model:value="genFeedback" type="textarea" :rows="4" placeholder="留空则由模型按本题特点自主设计讲义结构…" />
-        <div class="muted-sm" style="margin-top:8px; font-size:12px">生成结果只写入你的个人精讲（仅你本人可见，题目与精讲都不会共享给他人）。</div>
+        <div class="muted-sm" style="margin-top:8px; font-size:12px">这里写的要求按硬要求处理：优先级高于默认写作风格与个人偏好，终审会逐项核查是否落实；要求配图却漏画时会自动补一张。生成结果只写入你的个人精讲（仅你本人可见，题目与精讲都不会共享给他人）。</div>
         <div class="tp-modal-ops">
           <NButton @click="showGenModal = false">取消</NButton>
           <NButton type="primary" :loading="busy" @click="submitGenerate">开始生成</NButton>
