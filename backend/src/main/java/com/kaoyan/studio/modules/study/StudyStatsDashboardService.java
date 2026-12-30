@@ -99,14 +99,17 @@ public class StudyStatsDashboardService {
     private final SubjectDictService subjectDictService;
     private final ExamPastPaperStatsService examPastPaperStatsService;
     private final ObjectMapper objectMapper;
+    private final StudyTimeStats studyTimeStats;
 
     public StudyStatsDashboardService(JdbcTemplate jdbc, OwnershipGuard guard, SubjectDictService subjectDictService,
-                                      ExamPastPaperStatsService examPastPaperStatsService, ObjectMapper objectMapper) {
+                                      ExamPastPaperStatsService examPastPaperStatsService, ObjectMapper objectMapper,
+                                      StudyTimeStats studyTimeStats) {
         this.jdbc = jdbc;
         this.guard = guard;
         this.subjectDictService = subjectDictService;
         this.examPastPaperStatsService = examPastPaperStatsService;
         this.objectMapper = objectMapper;
+        this.studyTimeStats = studyTimeStats;
     }
 
     public Map<String, Object> dashboard(String scope) {
@@ -132,14 +135,13 @@ public class StudyStatsDashboardService {
         Long noteCount = jdbc.queryForObject(
                 "SELECT COUNT(DISTINCT nq.question_id) FROM studio_note n JOIN studio_note_question nq ON nq.note_id=n.id JOIN studio_question q ON q.id=nq.question_id WHERE n.uid=? " + cond,
                 Long.class, args(visC.args(), uid));
-        Map<String, Object> timeKpi = jdbc.queryForMap(
-                "SELECT COALESCE(SUM(t.seconds),0) AS sec, COUNT(DISTINCT t.question_id) AS timedQ FROM studio_study_time_log t JOIN studio_question q ON q.id=t.question_id WHERE t.uid=? " + cond,
-                args(visC.args(), uid));
+        // 学习时长按用户行为事实统计（StudyTimeStats）：题目被删或暂不可见都不会抹掉已花的时间
+        StudyTimeStats.TimeKpi timeKpi = studyTimeStats.total(uid, scopeCond);
 
         long totalQVal = totalQ == null ? 0 : totalQ;
         long gradedQ = num(ansKpi.get("gradedQ"));
         BigDecimal okQ = dec(ansKpi.get("okQ")), gotSum = dec(ansKpi.get("gotSum")), maxSum = dec(ansKpi.get("maxSum"));
-        long sec = num(timeKpi.get("sec"));
+        long sec = timeKpi.seconds();
 
         Map<String, Object> kpi = new LinkedHashMap<>();
         kpi.put("totalQ", totalQVal);
@@ -152,7 +154,7 @@ public class StudyStatsDashboardService {
         kpi.put("myNotes", noteCount == null ? 0 : noteCount);
         kpi.put("studyHours", BigDecimal.valueOf(sec / 3600.0).setScale(1, RoundingMode.HALF_UP));
         kpi.put("studySeconds", sec);
-        kpi.put("timedQ", num(timeKpi.get("timedQ")));
+        kpi.put("timedQ", timeKpi.timedQuestions());
         out.put("kpi", kpi);
 
         // 模块/题型/薄弱章节共用一次逐题投影查询（每题一行，不重复计数）

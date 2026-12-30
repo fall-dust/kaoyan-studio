@@ -42,6 +42,8 @@ class ReferenceIntegrityMySqlTest {
     private final List<Long> dailyLineIds = new ArrayList<>();
     private final List<Long> dailyDrawIds = new ArrayList<>();
     private final List<String> batchCodes = new ArrayList<>();
+    private final List<Long> timeLogIds = new ArrayList<>();
+    private final List<Long> stateLogIds = new ArrayList<>();
 
     @BeforeEach
     void login() {
@@ -65,6 +67,8 @@ class ReferenceIntegrityMySqlTest {
         for (Long id : packIds) jdbc.update("DELETE FROM studio_share_pack WHERE id=?", id);
         for (Long id : dailyDrawIds) jdbc.update("DELETE FROM studio_daily_draw WHERE id=?", id);
         for (Long id : dailyLineIds) jdbc.update("DELETE FROM studio_daily_line WHERE id=?", id);
+        for (Long id : timeLogIds) jdbc.update("DELETE FROM studio_study_time_log WHERE id=?", id);
+        for (Long id : stateLogIds) jdbc.update("DELETE FROM studio_drill_state_log WHERE id=?", id);
         SecurityContextHolder.clearContext();
     }
 
@@ -219,6 +223,47 @@ class ReferenceIntegrityMySqlTest {
         undoService.undo(batch);
         assertEquals(1, count("SELECT COUNT(*) FROM studio_note WHERE id=? AND uid=?", otherOnly, otherUid), "撤回应恢复他人笔记");
         assertEquals(1, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=? AND question_id=?", otherOnly, qPublic));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void questionDeleteDetachesTimeLogAndDeletesStateLogThenUndoRestoresBoth() {
+        long q = insertQuestion("timelog", uid);
+        long qAlive = insertQuestion("timelogAlive", uid);
+        long attempt = insertAttempt(q);
+        long timeDel1 = insertTimeLog(q, 120);
+        long timeDel2 = insertTimeLog(q, 60);
+        long timeAlive = insertTimeLog(qAlive, 30);
+        long stateDel = insertStateLog(q, attempt);
+        long stateAlive = insertStateLog(qAlive, null);
+
+        Map<String, Object> preview = undoService.preview("QUESTION_DELETE", Map.of("questionIds", List.of(q)));
+        assertEquals(2, ((Number) ((Map<String, Object>) preview.get("impact")).get("timeLogCount")).intValue(),
+                "预演须报出会被解除题目关联的时长记录数");
+        String warning = String.valueOf(preview.get("warning"));
+        assertTrue(warning.contains("2 条学习时长") && warning.contains("时长本身保留"),
+                "预演提示须写明时长记录只断开关联、时长保留：" + warning);
+        String batch = String.valueOf(preview.get("batchCode"));
+        batchCodes.add(batch);
+        undoService.execute(batch);
+
+        assertEquals(2, count("SELECT COUNT(*) FROM studio_study_time_log WHERE id IN (?,?) AND question_id IS NULL", timeDel1, timeDel2),
+                "时长记录必须保留行、只把被删题的 question_id 置 NULL");
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_study_time_log WHERE id=? AND question_id=?", timeAlive, qAlive),
+                "存活题的时长记录不受影响");
+        assertEquals(210, count("SELECT CAST(COALESCE(SUM(seconds),0) AS SIGNED) FROM studio_study_time_log WHERE id IN (?,?,?)",
+                        timeDel1, timeDel2, timeAlive),
+                "删题不得抹掉学习时长总量");
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_drill_state_log WHERE id=?", stateDel),
+                "复现流转日志随题删除，不能留下指向已删题目的悬挂行");
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_drill_state_log WHERE id=? AND question_id=?", stateAlive, qAlive),
+                "存活题的流转日志不受影响");
+
+        undoService.undo(batch);
+        assertEquals(2, count("SELECT COUNT(*) FROM studio_study_time_log WHERE id IN (?,?) AND question_id=?", timeDel1, timeDel2, q),
+                "撤回应还原时长记录与题目的原关联");
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_drill_state_log WHERE id=? AND question_id=? AND after_attempt_id=?", stateDel, q, attempt),
+                "撤回应插回流转日志并保真其作答记录引用");
     }
 
     @Test
@@ -408,6 +453,22 @@ class ReferenceIntegrityMySqlTest {
         jdbc.update("INSERT INTO studio_practice_attempt(uid, question_id, scene, content_md, verdict, score) " +
                 "VALUES(?,?,'DRILL','作答','WRONG',1.00)", uid, questionId);
         return lastId();
+    }
+
+    private long insertTimeLog(long questionId, int seconds) {
+        jdbc.update("INSERT INTO studio_study_time_log(uid, question_id, seconds, source) VALUES(?,?,?,'manual')",
+                uid, questionId, seconds);
+        long id = lastId();
+        timeLogIds.add(id);
+        return id;
+    }
+
+    private long insertStateLog(long questionId, Long afterAttemptId) {
+        jdbc.update("INSERT INTO studio_drill_state_log(uid, question_id, action, before_state, before_attempt_id, after_attempt_id, detail) " +
+                "VALUES(?,?,'SKIP',NULL,NULL,?,'测试流转')", uid, questionId, afterAttemptId);
+        long id = lastId();
+        stateLogIds.add(id);
+        return id;
     }
 
     private long insertQuestion(String tag, String owner) {

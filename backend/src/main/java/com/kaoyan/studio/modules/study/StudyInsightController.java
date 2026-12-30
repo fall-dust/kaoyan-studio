@@ -33,16 +33,18 @@ public class StudyInsightController {
     private final ObjectMapper objectMapper;
     private final OwnershipGuard guard;
     private final StudyStatsDashboardService studyStatsDashboardService;
+    private final StudyTimeStats studyTimeStats;
 
     public StudyInsightController(JdbcTemplate jdbc, QuestionService questionService,
                                   ViewService viewService, ObjectMapper objectMapper, OwnershipGuard guard,
-                                  StudyStatsDashboardService studyStatsDashboardService) {
+                                  StudyStatsDashboardService studyStatsDashboardService, StudyTimeStats studyTimeStats) {
         this.jdbc = jdbc;
         this.questionService = questionService;
         this.viewService = viewService;
         this.objectMapper = objectMapper;
         this.guard = guard;
         this.studyStatsDashboardService = studyStatsDashboardService;
+        this.studyTimeStats = studyTimeStats;
     }
 
     // ==================== 试卷/视图「我的做题详情」聚合 ====================
@@ -401,15 +403,14 @@ public class StudyInsightController {
         Map<String, Object> ans = jdbc.queryForMap(
                 "SELECT COUNT(*) AS judgedCnt, COUNT(DISTINCT r.question_id) AS gradedQ, COALESCE(SUM(r.is_ok),0) AS okQ " +
                         "FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id WHERE r.uid=?" + cond + vis, argsBefore(visC.args(), uid));
-        Map<String, Object> tm = jdbc.queryForMap(
-                "SELECT COALESCE(SUM(t.seconds),0) AS sec, COUNT(DISTINCT t.question_id) AS timedQ " +
-                        "FROM studio_study_time_log t JOIN studio_question q ON q.id=t.question_id WHERE t.uid=?" + cond + vis, argsBefore(visC.args(), uid));
+        // 学习时长按用户行为事实统计（StudyTimeStats）：题目被删或暂不可见都不会抹掉已花的时间
+        StudyTimeStats.TimeKpi tm = studyTimeStats.total(uid, cond);
         Long inPool = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM studio_wrong_pool_item p JOIN studio_question q ON q.id=p.question_id WHERE p.uid=? AND p.status='IN'" + cond + vis, Long.class, argsBefore(visC.args(), uid));
 
         long tQ = totalQ == null ? 0 : totalQ;
         long gQ = num(ans.get("gradedQ")), judgedCnt = num(ans.get("judgedCnt")), okQ = num(ans.get("okQ"));
-        long sec = num(tm.get("sec"));
+        long sec = tm.seconds();
         Map<String, Object> kpi = new LinkedHashMap<>();
         kpi.put("totalQ", tQ);
         kpi.put("gradedQ", gQ);
@@ -417,7 +418,7 @@ public class StudyInsightController {
         kpi.put("judgedCnt", judgedCnt);
         kpi.put("okRate", judgedCnt > 0 ? BigDecimal.valueOf(okQ * 100.0).divide(BigDecimal.valueOf(judgedCnt), 1, RoundingMode.HALF_UP) : BigDecimal.ZERO);
         kpi.put("studyHours", BigDecimal.valueOf(sec / 3600.0).setScale(1, RoundingMode.HALF_UP));
-        kpi.put("timedQ", num(tm.get("timedQ")));
+        kpi.put("timedQ", tm.timedQuestions());
         kpi.put("inPool", inPool == null ? 0 : inPool);
         out.put("kpi", kpi);
 
@@ -425,12 +426,10 @@ public class StudyInsightController {
         Map<String, Object> todayAns = jdbc.queryForMap(
                 "SELECT COUNT(*) AS cnt, COALESCE(SUM(r.is_ok),0) AS ok FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id " +
                         "WHERE r.uid=? AND DATE(r.judged_at)=CURDATE()" + cond + vis, argsBefore(visC.args(), uid));
-        Long todaySec = jdbc.queryForObject(
-                "SELECT COALESCE(SUM(t.seconds),0) FROM studio_study_time_log t JOIN studio_question q ON q.id=t.question_id " +
-                        "WHERE t.uid=? AND DATE(t.created_at)=CURDATE()" + cond + vis, Long.class, argsBefore(visC.args(), uid));
+        long todaySec = studyTimeStats.today(uid, cond).seconds();
         Map<String, Object> today = new LinkedHashMap<>();
-        today.put("seconds", todaySec == null ? 0 : todaySec);
-        today.put("hours", BigDecimal.valueOf((todaySec == null ? 0 : todaySec) / 3600.0).setScale(1, RoundingMode.HALF_UP));
+        today.put("seconds", todaySec);
+        today.put("hours", BigDecimal.valueOf(todaySec / 3600.0).setScale(1, RoundingMode.HALF_UP));
         today.put("judgedCnt", num(todayAns.get("cnt")));
         today.put("okRate", num(todayAns.get("cnt")) > 0 ? BigDecimal.valueOf(num(todayAns.get("ok")) * 100.0).divide(BigDecimal.valueOf(num(todayAns.get("cnt"))), 1, RoundingMode.HALF_UP) : BigDecimal.ZERO);
         List<Map<String, Object>> goals = jdbc.queryForList("SELECT daily_goal_hours, daily_goal_qs FROM studio_profile WHERE user_id=?", uid);

@@ -125,18 +125,23 @@ public class UndoService {
                 Integer viewCount = jdbc.queryForObject("SELECT COUNT(DISTINCT view_id) FROM studio_view_item WHERE question_id IN (" + placeholders(qids.size()) + ")", Integer.class, qids.toArray());
                 Integer recordCount = countByIds("studio_answer_record", "question_id", qids);
                 List<Long> orphanNoteIds = orphanNoteIdsAfterDeletingQuestions(qids);
+                Integer timeLogCount = countByIds("studio_study_time_log", "question_id", qids);
                 impact.put("questionCount", qids.size());
                 impact.put("memberCount", memberCount);
                 impact.put("viewCount", viewCount);
                 impact.put("recordCount", recordCount);
                 impact.put("noteCount", orphanNoteIds.size());
+                impact.put("timeLogCount", timeLogCount);
                 String qDelBrief = briefQuestions(qids, 2, 18);
                 summary = "彻底删除 " + qids.size() + " 道题目" + (qDelBrief.isEmpty() ? "本体" : "：" + qDelBrief);
                 warning = "这是彻底删除：题目题干、解析、题库/视图成员关系、收藏归夹与笔记关联、AI 精讲版本/运行/步骤、引入映射及最近判分摘要都会一并删除；未封存批次会移出该题并调整汇总，已封存批次的自包含快照保留。"
                         + (orphanNoteIds.isEmpty()
                         ? ""
                         : "其中 " + orphanNoteIds.size() + " 篇笔记只关联本次删除的题目，会连同笔记正文一并删除（笔记必须至少关联一道题）。")
-                        + "可在 30 分钟内完整撤回（包括上述关联、笔记正文与未封存批次汇总）。";
+                        + (timeLogCount == null || timeLogCount == 0
+                        ? ""
+                        : "另有 " + timeLogCount + " 条学习时长记录会解除与这些题目的关联，时长本身保留、仍计入学习总时长。")
+                        + "可在 30 分钟内完整撤回（包括上述关联、笔记正文、时长记录的原题关联与未封存批次汇总）。";
             }
             case "MOUNT_REMOVE" -> {
                 Long viewId = requiredLong(payload, "viewId");
@@ -436,6 +441,13 @@ public class UndoService {
                     snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM " + t + " WHERE question_id IN " + in, qArgs), t);
                     jdbc.update("DELETE FROM " + t + " WHERE question_id IN " + in, qArgs);
                 }
+                // 题目引用里有两张没有外键的流水表，必须显式处理，否则会留下指向已删题目的悬挂行：
+                //   * 学习时长流水：时长是用户自己的行为事实，删题不该抹掉「我在这题上花的时间」，只断开题目关联（置 NULL）并快照旧值供撤回还原；
+                //   * 复现流转日志：它记录的作答记录与复现状态本次同样被删，留着只会悬空，随题删除并快照。
+                snapshots.merge(updatedBefore, jdbc.queryForList("SELECT * FROM studio_study_time_log WHERE question_id IN " + in, qArgs), "studio_study_time_log");
+                jdbc.update("UPDATE studio_study_time_log SET question_id=NULL WHERE question_id IN " + in, qArgs);
+                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_drill_state_log WHERE question_id IN " + in, qArgs), "studio_drill_state_log");
+                jdbc.update("DELETE FROM studio_drill_state_log WHERE question_id IN " + in, qArgs);
                 if (!orphanNoteIds.isEmpty()) {
                     String noteIn = inSql(orphanNoteIds);
                     Object[] noteArgs = orphanNoteIds.toArray();

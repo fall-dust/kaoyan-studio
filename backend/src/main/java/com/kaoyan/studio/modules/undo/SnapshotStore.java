@@ -57,6 +57,9 @@ public class SnapshotStore {
         PK_MAP.put("studio_note", List.of("id"));
         PK_MAP.put("studio_note_question", List.of("id"));
         PK_MAP.put("studio_share_pack_import_item", List.of("id"));
+        // 无题目外键的两张流水表：删题时要快照（时长置 NULL 可还原、流转日志随题删除可还原）
+        PK_MAP.put("studio_study_time_log", List.of("id"));
+        PK_MAP.put("studio_drill_state_log", List.of("id"));
     }
 
     public record Changes(Map<String, List<Map<String, Object>>> deleted,
