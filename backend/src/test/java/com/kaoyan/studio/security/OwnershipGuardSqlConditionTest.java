@@ -71,6 +71,17 @@ class OwnershipGuardSqlConditionTest {
     }
 
     @Test
+    void subjectCodesConditionRejectsInjectionAndUnsafeAlias() {
+        assertEquals("", com.kaoyan.studio.modules.bank.SubjectCodes.sqlCondition("302' OR '1'='1", "q"));
+        assertEquals(" AND q.subject_code = '302'", com.kaoyan.studio.modules.bank.SubjectCodes.sqlCondition("math", "q"));
+        assertEquals(" AND subject_code = '302'", com.kaoyan.studio.modules.bank.SubjectCodes.sqlCondition("math", ""));
+        assertThrows(IllegalArgumentException.class,
+                () -> com.kaoyan.studio.modules.bank.SubjectCodes.sqlCondition("302", "q; DROP TABLE studio_question"));
+        assertThrows(IllegalArgumentException.class,
+                () -> com.kaoyan.studio.modules.bank.SubjectCodes.sqlCondition("302", "q OR 1=1"));
+    }
+
+    @Test
     void sqlConditionCopiesArgsImmutably() {
         List<Object> mutable = new java.util.ArrayList<>(List.of("a"));
         OwnershipGuard.SqlCondition c = new OwnershipGuard.SqlCondition("x=?", mutable);

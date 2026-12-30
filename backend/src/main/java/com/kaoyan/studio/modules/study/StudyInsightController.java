@@ -12,6 +12,7 @@ import com.kaoyan.studio.security.OwnershipGuard;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.*;
 
+import javax.annotation.Untainted;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
@@ -756,7 +757,7 @@ public class StudyInsightController {
         return ApiResult.ok(out);
     }
 
-    private String scopeFilter(String scope, String alias) {
+    private @Untainted String scopeFilter(String scope, String alias) {
         return SubjectCodes.sqlCondition(scope, alias);
     }
 

@@ -1,7 +1,9 @@
 package com.kaoyan.studio.modules.bank;
 
 import com.kaoyan.studio.common.BizException;
+import org.intellij.lang.annotations.Language;
 
+import javax.annotation.Untainted;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -48,7 +50,16 @@ public final class SubjectCodes {
         return s;
     }
 
+    /**
+     * 科目范围 SQL 条件：科目代码严格限定 ^[a-z0-9][a-z0-9_-]{0,31}$（不含引号/空格/注释符），别名仅允许合法标识符，
+     * 因此返回片段只含白名单常量与标识符、绝不含任意用户输入，标注 @Untainted 供 IDE SQL 污点分析验证。
+     */
+    @Untainted
+    @Language("SQL")
     public static String sqlCondition(String scope, String alias) {
+        if (alias != null && !alias.isBlank() && !alias.matches("[A-Za-z_][A-Za-z0-9_]*")) {
+            throw new IllegalArgumentException("非法表别名：" + alias);
+        }
         String norm = normalizeScopeFilter(scope);
         if (norm == null || !isValidCode(norm)) return "";
         String p = (alias == null || alias.isBlank() ? "" : alias + ".");

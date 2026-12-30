@@ -8,6 +8,8 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 
+import javax.annotation.Untainted;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -146,14 +148,16 @@ public class OwnershipGuard {
         throw new BizException(403, "无权访问该私有题目");
     }
 
-    /** 参数化 SQL 条件片段：sql 中 ? 占位符与 args 严格按顺序一一对应；sql 标注 @Language("SQL") 供 IDE 静态安全分析识别。 */
+    /** 参数化 SQL 条件片段：sql 中 ? 占位符与 args 严格按顺序一一对应；@Language("SQL") 供 IDE 识别语法，@Untainted 声明文本无外部污点字面量供污点分析放行。 */
     public record SqlCondition(String sql, List<Object> args) {
         public SqlCondition {
             args = List.copyOf(args);
         }
 
         @Override
-        public @Language("SQL") String sql() { return sql; }
+        @Untainted
+        @Language("SQL")
+        public String sql() { return sql; }
     }
 
     /**
@@ -161,6 +165,8 @@ public class OwnershipGuard {
      * 内容管理员全量；普通用户为「本人题目 + 位于可读题库/视图或本人错题池中的 SYSTEM 公共题」，不裸认 q.scope_type='SYSTEM'。
      * 铁律：他人 USER 私有题绝不能因为被挂入 SYSTEM 库、他人 USER 库或公共视图而绕过发布白名单向陌生人开放。
      */
+    @Untainted
+    @Language("SQL")
     public SqlCondition readableQuestionsCondition(String alias) {
         if (alias == null || !alias.matches("[A-Za-z_][A-Za-z0-9_]*")) {
             throw new IllegalArgumentException("非法表别名：" + alias);

@@ -59,6 +59,13 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-jdbc</artifactId>
         </dependency>
+        <!-- 编译期 @Untainted 契约注解（IDEA SQL 注入污点分析默认识别），provided 作用域不进入运行时包 -->
+        <dependency>
+            <groupId>com.google.code.findbugs</groupId>
+            <artifactId>jsr305</artifactId>
+            <version>3.0.2</version>
+            <scope>provided</scope>
+        </dependency>
 
         <!-- MyBatis-Plus（Boot 4 官方 starter）与分页/多租户解析器 -->
         <dependency>
