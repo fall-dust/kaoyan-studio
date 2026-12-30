@@ -779,6 +779,19 @@ function applyGenJobSnapshot(job: any, opts?: { silent?: boolean; switchTab?: bo
     genError.value = String(job.error || job.detail || 'AI 生成失败，请点击下方「重试」重新生成')
     // 失败记录持久保留在后端与面板 NAlert 中，绝不自动删除导致回来一片空白
     if (jid) markJobSeenAndRefresh(jid)
+    return
+  }
+  if (status === 'CANCELLED') {
+    // 取消完全回退到发起前：停轮询、清空进度与候选、不留「已取消」提示文字
+    stopGenPolling()
+    genLoading.value = false
+    genPercent.value = 0
+    genJobId.value = ''
+    genCandidates.value = []
+    genNotice.value = ''
+    genError.value = ''
+    genRefSource.value = ''
+    genNote.value = ''
   }
 }
 

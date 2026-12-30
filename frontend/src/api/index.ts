@@ -127,10 +127,45 @@ function notifyBackgroundTaskRefresh() {
   try { window.dispatchEvent(new CustomEvent('studio-bg-tasks-refresh')) } catch { /* 非浏览器环境忽略 */ }
 }
 
-// 后台耗时任务总览（顶栏进度入口）
+// 后台任务中心（每日一句生成、每日一句自动核对、单题精讲、批量精讲统一契约）
 export const backgroundTaskApi = {
   active: () => apiGet<any[]>('/api/background-tasks', undefined, { silent: true }),
-  recent: () => apiGet<any[]>('/api/background-tasks/recent', undefined, { silent: true }),
+  recent: (limit = 20, status?: string, kind?: string) => {
+    const params: Record<string, any> = { limit }
+    if (status) params.status = status
+    if (kind) params.kind = kind
+    return apiGet<any[]>('/api/background-tasks/recent', params, { silent: true })
+  },
+  cancel: async (data: { kind: string; taskId: string }) => {
+    const res = await apiPost<any>('/api/background-tasks/cancel', data)
+    notifyBackgroundTaskRefresh()
+    return res
+  },
+  retry: async (data: { kind: string; taskId: string }) => {
+    const res = await apiPost<any>('/api/background-tasks/retry', data)
+    notifyBackgroundTaskRefresh()
+    return res
+  },
+  markSeen: async (data: { kind: string; taskId: string }) => {
+    const res = await apiPost<void>('/api/background-tasks/mark-seen', data, { silent: true })
+    notifyBackgroundTaskRefresh()
+    return res
+  },
+  markAllSeen: async () => {
+    const res = await apiPost<void>('/api/background-tasks/mark-all-seen', {}, { silent: true })
+    notifyBackgroundTaskRefresh()
+    return res
+  },
+  hide: async (data: { kind: string; taskId: string }) => {
+    const res = await apiPost<void>('/api/background-tasks/hide', data, { silent: true })
+    notifyBackgroundTaskRefresh()
+    return res
+  },
+  clearRecent: async () => {
+    const res = await apiPost<void>('/api/background-tasks/clear-recent', {}, { silent: true })
+    notifyBackgroundTaskRefresh()
+    return res
+  },
 }
 
 // 全新 AI 精讲（从零设计：按题定制块序列 + DAG 过程可观测 + 版本回滚）

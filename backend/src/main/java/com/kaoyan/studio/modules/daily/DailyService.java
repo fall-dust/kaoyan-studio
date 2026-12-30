@@ -31,6 +31,9 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
+import jakarta.annotation.PreDestroy;
 
 /**
  * 每日一句核心服务：全局共享句库（uid=''） + 按账号隔离的私有句库。
@@ -56,8 +59,8 @@ public class DailyService {
 
     private final Map<String, Object> userLocks = new ConcurrentHashMap<>();
     private final Set<Long> checkingLineIds = ConcurrentHashMap.newKeySet();
-    /** 当前用户正在执行的每日一句后台自动核对（内存态，随异步任务生命周期维护） */
-    private final Map<String, Map<String, Object>> activeAutoChecks = new ConcurrentHashMap<>();
+    /** 后台自动核对已持久化在 studio_daily_auto_check_job（替代纯内存 Map），此锁串行化本用户核对启动防并发重复。 */
+    private final Object autoCheckStartLock = new Object();
     /** 候选生成任务的提交互斥锁（任务状态本身持久化在 studio_daily_gen_job，重启不丢、历史可查） */
     private final Map<String, Object> genSubmitLocks = new ConcurrentHashMap<>();
     /** 僵尸 RUNNING 任务收割节流时间戳（避免每次轮询都执行 UPDATE） */
@@ -67,6 +70,17 @@ public class DailyService {
         t.setDaemon(true);
         return t;
     });
+    private final ExecutorService autoCheckExecutor = Executors.newFixedThreadPool(2, r -> {
+        Thread t = new Thread(r, "daily-auto-check-worker");
+        t.setDaemon(true);
+        return t;
+    });
+
+    @PreDestroy
+    void shutdownExecutors() {
+        genExecutor.shutdownNow();
+        autoCheckExecutor.shutdownNow();
+    }
 
     public DailyService(JdbcTemplate jdbc, ObjectMapper objectMapper, PromptService promptService,
                         AiEngine aiEngine, AiServiceProviderHolder providerHolder,
@@ -89,6 +103,18 @@ public class DailyService {
                     + "finished_at=NOW(3), updated_at=NOW(3), seen=0 WHERE status='RUNNING'");
         } catch (Exception e) {
             LOG.warn("恢复中断的每日一句生成任务时跳过：{}", e.getMessage());
+        }
+        recoverInterruptedAutoCheckJobs();
+    }
+
+    /** 服务重启后把未跑完的自动核对 RUNNING 标为 FAILED 并写明原因，绝不悄悄消失或吞掉。 */
+    public void recoverInterruptedAutoCheckJobs() {
+        try {
+            jdbc.update("UPDATE studio_daily_auto_check_job SET status='FAILED', percent=0, "
+                    + "detail='后端服务重启导致核对中断', error_message='后端服务重启导致核对中断，尚未完成，可点击「重试」重新核对', "
+                    + "finished_at=NOW(3), updated_at=NOW(3) WHERE status='RUNNING'");
+        } catch (Exception e) {
+            LOG.warn("恢复中断的每日一句自动核对任务时跳过：{}", e.getMessage());
         }
     }
 
@@ -911,7 +937,7 @@ public class DailyService {
     }
 
     /** 生成前置准备结果：主题清洗、角色参考解析、分类自动对齐与权限校验全部在请求线程同步完成。 */
-    private record PreparedGen(String requesterUid, String ownerUid, String targetScope,
+    record PreparedGen(String requesterUid, String ownerUid, String targetScope,
                                Map<String, String> selectedCat, Map<String, String> effectiveCat,
                                int count, String themeInput, String themeClean,
                                QuoteReferenceResolver.CharacterReference charRef,
@@ -929,7 +955,7 @@ public class DailyService {
         return quoteReferenceResolver.lookupCharacter(themeClean, selectedCatCode);
     }
 
-    private PreparedGen prepareGen(String requesterUid, Map<String, Object> body, String targetScope) {
+    PreparedGen prepareGen(String requesterUid, Map<String, Object> body, String targetScope) {
         boolean canWrite = hasAuthority("content:write") || hasAuthority("system:admin");
         String ownerUid = targetOwnerUid(targetScope, requesterUid, canWrite);
         Map<String, String> selectedCat = resolveGenCategory(body.get("categoryCode"), body.get("categoryId"), requesterUid);
@@ -981,48 +1007,91 @@ public class DailyService {
      */
     public Map<String, Object> startGenJob(Map<String, Object> body, String targetScope) {
         String requesterUid = CurrentUser.uid();
-        PreparedGen prep = prepareGen(requesterUid, body, targetScope);
-        AiEngine.ProviderConfig cfg = requireProvider();
-
         Object lock = genSubmitLocks.computeIfAbsent(requesterUid, k -> new Object());
-        String jobKey;
-        boolean reused = false;
+        String reqThemeClean = QuoteReferenceResolver.cleanTheme(str(body.get("theme")).trim());
+        String reqScope = "public".equalsIgnoreCase(str(targetScope)) ? "public" : "mine";
+        String reqCatCode = str(body.get("categoryCode")).trim();
         synchronized (lock) {
             reapStaleGenJobs(requesterUid, true);
             List<Map<String, Object>> running = jdbc.queryForList(
                     "SELECT * FROM studio_daily_gen_job WHERE uid=? AND status='RUNNING' ORDER BY id DESC LIMIT 1", requesterUid);
             if (!running.isEmpty()) {
-                Map<String, Object> view = jobView(running.get(0));
-                view.put("reused", true);
-                return view;
+                Map<String, Object> r = running.get(0);
+                String runningCat = str(r.get("category_code"));
+                String runningEffCat = str(r.get("effective_category_code"));
+                boolean catMatch = !reqCatCode.isEmpty() && (reqCatCode.equals(runningCat) || reqCatCode.equals(runningEffCat));
+                boolean same = catMatch && reqThemeClean.equals(str(r.get("theme_clean")))
+                        && reqScope.equals(str(r.get("target_scope")));
+                if (same) {
+                    Map<String, Object> view = jobView(r);
+                    view.put("reused", true);
+                    return view;
+                }
+                String runningLabel = str(r.get("effective_category_label")).isEmpty()
+                        ? str(r.get("category_label")) : str(r.get("effective_category_label"));
+                String runningTheme = str(r.get("theme_clean"));
+                throw new BizException(409, "已有生成任务正在运行（" + runningLabel
+                        + (runningTheme.isEmpty() ? "" : " · 主题：" + runningTheme)
+                        + "），不同分类/主题的参数不能同时生成，请到后台任务中心取消旧任务后再提交");
             }
-            jobKey = UUID.randomUUID().toString().replace("-", "");
+            PreparedGen prep = prepareGen(requesterUid, body, targetScope);
+            AiEngine.ProviderConfig cfg = requireProvider();
+            String jobKey = UUID.randomUUID().toString().replace("-", "");
             String initDetail = prep.charRef() != null
                     ? "已获取「" + prep.charRef().canonicalName() + "」" + prep.charRef().lines().size() + " 句原台词参考，准备挑选…"
                     : "正在准备提示词与学习者偏好…";
             jdbc.update("INSERT INTO studio_daily_gen_job(job_key, uid, owner_uid, target_scope, category_code, category_label, "
                             + "effective_category_code, effective_category_label, want_count, theme_input, theme_clean, status, percent, detail, "
-                            + "reference_source, notice, started_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'RUNNING',10,?,?,?,NOW(3))",
+                            + "reference_source, notice) VALUES(?,?,?,?,?,?,?,?,?,?,'RUNNING',10,?,?,?)",
                     jobKey, requesterUid, prep.ownerUid(), prep.targetScope(), prep.selectedCat().get("code"), prep.selectedCat().get("label"),
                     prep.effectiveCat().get("code"), prep.effectiveCat().get("label"), prep.count(), prep.themeInput(), prep.themeClean(),
                     initDetail, prep.referenceSource(), prep.notice());
+            try {
+                final String finalJobKey = jobKey;
+                genExecutor.execute(() -> runGenJob(finalJobKey, prep, cfg));
+            } catch (Exception e) {
+                jdbc.update("UPDATE studio_daily_gen_job SET status='FAILED', error_message=?, detail='提交失败', finished_at=NOW(3), seen=0 WHERE job_key=?",
+                        "任务排队失败：" + briefError(e), jobKey);
+                throw new BizException("生成任务排队失败，请稍后重试");
+            }
+            Map<String, Object> view = getGenJob(jobKey);
+            view.put("reused", false);
+            return view;
         }
-        final String finalJobKey = jobKey;
-        try {
-            genExecutor.execute(() -> runGenJob(finalJobKey, prep, cfg));
-        } catch (Exception e) {
-            jdbc.update("UPDATE studio_daily_gen_job SET status='FAILED', error_message=?, detail='提交失败', finished_at=NOW(3), seen=0 WHERE job_key=?",
-                    "任务排队失败：" + briefError(e), finalJobKey);
-            throw new BizException("生成任务排队失败，请稍后重试");
-        }
-        Map<String, Object> view = getGenJob(jobKey);
-        view.put("reused", false);
-        return view;
     }
 
-    private void runGenJob(String jobKey, PreparedGen prep, AiEngine.ProviderConfig cfg) {
+    /** 取消本人正在运行的生成任务：主行原子置 CANCELLED 防在途结果回写，查询侧统一排除，回到发起前状态。 */
+    public Map<String, Object> cancelGenJob(String jobKey) {
+        String uid = CurrentUser.uid();
+        String key = jobKey == null ? "" : jobKey.trim();
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT status FROM studio_daily_gen_job WHERE uid=? AND job_key=? LIMIT 1", uid, key);
+        if (rows.isEmpty()) throw new BizException(404, "生成任务不存在");
+        jdbc.update("UPDATE studio_daily_gen_job SET status='CANCELLED', percent=0, finished_at=NOW(3), updated_at=NOW(3), seen=1 "
+                + "WHERE uid=? AND job_key=? AND status='RUNNING'", uid, key);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("jobId", key);
+        out.put("status", "CANCELLED");
+        return out;
+    }
+
+    public static class TaskCancelledException extends RuntimeException {
+        public TaskCancelledException(String message) { super(message); }
+    }
+
+    private boolean isGenJobRunning(String jobKey) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT status FROM studio_daily_gen_job WHERE job_key=? LIMIT 1", jobKey);
+        return !rows.isEmpty() && "RUNNING".equals(str(rows.get(0).get("status")));
+    }
+
+    void runGenJob(String jobKey, PreparedGen prep, AiEngine.ProviderConfig cfg) {
         try {
-            Map<String, Object> result = executeGenPipeline(prep, cfg, (p, msg) -> updateGenJobProgress(jobKey, p, msg));
+            int started = jdbc.update("UPDATE studio_daily_gen_job SET started_at=NOW(3), updated_at=NOW(3) WHERE job_key=? AND status='RUNNING'", jobKey);
+            if (started == 0) return;
+            Map<String, Object> result = executeGenPipeline(prep, cfg,
+                    (p, msg) -> updateGenJobProgress(jobKey, p, msg),
+                    () -> !isGenJobRunning(jobKey));
             int count = inum(result.get("count"));
             String noticeText = str(result.get("notice"));
             String detail = count > 0
@@ -1032,6 +1101,8 @@ public class DailyService {
                             + "result_json=?, finished_at=NOW(3), updated_at=NOW(3), seen=0 WHERE job_key=? AND status='RUNNING'",
                     detail, cut(str(result.get("referenceSource")), 255), cut(noticeText, 500),
                     objectMapper.writeValueAsString(result), jobKey);
+        } catch (TaskCancelledException ce) {
+            LOG.info("每日一句生成任务已按取消回退 job={}", jobKey);
         } catch (Exception e) {
             LOG.warn("每日一句 AI 候选后台生成失败 job={}: {}", jobKey, e.getMessage());
             String err = e instanceof BizException ? cut(e.getMessage(), 480) : cut(briefError(e), 480);
@@ -1058,14 +1129,14 @@ public class DailyService {
         lastGenReapAt.put(uid, now);
         jdbc.update("UPDATE studio_daily_gen_job SET status='FAILED', percent=0, detail='生成超时未完成', "
                         + "error_message='生成任务超过 10 分钟未完成，已自动标记失败，请点击重试', finished_at=NOW(3), updated_at=NOW(3), seen=0 "
-                        + "WHERE uid=? AND status='RUNNING' AND created_at < DATE_SUB(NOW(3), INTERVAL 10 MINUTE)", uid);
+                        + "WHERE uid=? AND status='RUNNING' AND updated_at < DATE_SUB(NOW(3), INTERVAL 10 MINUTE)", uid);
     }
 
     /** 最近一次生成任务（含 RUNNING/SUCCESS/FAILED 全部状态，绝不因失败自动删除导致回到页面空白）。 */
     public Map<String, Object> latestGenJob() {
         reapStaleGenJobs(CurrentUser.uid(), false);
         List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT * FROM studio_daily_gen_job WHERE uid=? ORDER BY id DESC LIMIT 1", CurrentUser.uid());
+                "SELECT * FROM studio_daily_gen_job WHERE uid=? AND status<>'CANCELLED' ORDER BY id DESC LIMIT 1", CurrentUser.uid());
         return rows.isEmpty() ? null : jobView(rows.get(0));
     }
 
@@ -1073,7 +1144,7 @@ public class DailyService {
         reapStaleGenJobs(CurrentUser.uid(), false);
         int n = clamp(limit, 1, 20);
         List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT * FROM studio_daily_gen_job WHERE uid=? ORDER BY id DESC LIMIT " + n, CurrentUser.uid());
+                "SELECT * FROM studio_daily_gen_job WHERE uid=? AND status<>'CANCELLED' ORDER BY id DESC LIMIT " + n, CurrentUser.uid());
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> r : rows) out.add(jobView(r));
         return out;
@@ -1140,8 +1211,13 @@ public class DailyService {
 
     /** 顶栏「最近完成」列表数据（带 seen 未读标记、参数、结果摘要，供点击直达恢复）。 */
     public List<Map<String, Object>> recentGenTasks() {
+        return recentGenTasks(8);
+    }
+
+    public List<Map<String, Object>> recentGenTasks(int fetchLimit) {
+        int n = clamp(fetchLimit, 1, 50);
         List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT * FROM studio_daily_gen_job WHERE uid=? AND status IN ('SUCCESS','FAILED') ORDER BY id DESC LIMIT 8",
+                "SELECT * FROM studio_daily_gen_job WHERE uid=? AND status IN ('SUCCESS','FAILED') ORDER BY id DESC LIMIT " + n,
                 CurrentUser.uid());
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> r : rows) {
@@ -1175,6 +1251,7 @@ public class DailyService {
             t.put("notice", str(r.get("notice")));
             t.put("error", err);
             t.put("percent", "SUCCESS".equals(status) ? 100 : 0);
+            t.put("startedAt", fmtDbTime(r.get("started_at")));
             t.put("finishedAt", fmtDbTime(r.get("finished_at")));
             Map<String, Object> params = new LinkedHashMap<>();
             params.put("targetScope", str(r.get("target_scope")));
@@ -1313,6 +1390,12 @@ public class DailyService {
      * AI 调用统一走低思考强度、有 maxTokens 与超时边界的短结构化参数，避免模型长考一分钟以上。
      */
     private Map<String, Object> executeGenPipeline(PreparedGen prep, AiEngine.ProviderConfig cfg, BiConsumer<Integer, String> progress) {
+        return executeGenPipeline(prep, cfg, progress, null);
+    }
+
+    private Map<String, Object> executeGenPipeline(PreparedGen prep, AiEngine.ProviderConfig cfg,
+                                                   BiConsumer<Integer, String> progress, Supplier<Boolean> cancelCheck) {
+        throwIfCancelled(cancelCheck);
         String catCode = prep.effectiveCat().get("code");
         String catLabel = prep.effectiveCat().get("label");
         QuoteReferenceResolver.CharacterReference charRef = prep.charRef();
@@ -1323,6 +1406,7 @@ public class DailyService {
             themePool = quoteReferenceResolver.lookupThemePool(prep.themeClean(), catCode);
         }
 
+        throwIfCancelled(cancelCheck);
         List<GroundedLine> pool = new ArrayList<>();
         String referenceBlock = "无";
         String referenceSource = prep.referenceSource();
@@ -1355,10 +1439,14 @@ public class DailyService {
         boolean aiFailed = false;
         String aiErrorMsg = "";
         try {
+            throwIfCancelled(cancelCheck);
             String content = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false,
                     AiEngine.RichCallOptions.structuredFast()).content();
+            throwIfCancelled(cancelCheck);
             raw = extractItems(content);
         } catch (Exception e) {
+            if (e instanceof TaskCancelledException tce) throw tce;
+            throwIfCancelled(cancelCheck);
             if (pool.isEmpty()) {
                 if (e instanceof BizException be) throw be;
                 throw new BizException("AI 调用失败：" + briefError(e));
@@ -1477,6 +1565,7 @@ public class DailyService {
         if (aiFailed && !aiErrorMsg.isEmpty()) {
             extraNotes.add("本次 AI 选句接口异常（" + aiErrorMsg + "），候选由系统直接从原台词池精选");
         }
+        throwIfCancelled(cancelCheck);
         if (progress != null) progress.accept(94, "正在整理候选结果…");
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("items", out);
@@ -1489,6 +1578,10 @@ public class DailyService {
         result.put("referenceSource", referenceSource == null ? "" : referenceSource);
         result.put("notice", String.join("；", extraNotes));
         return result;
+    }
+
+    private static void throwIfCancelled(Supplier<Boolean> cancelCheck) {
+        if (cancelCheck != null && Boolean.TRUE.equals(cancelCheck.get())) throw new TaskCancelledException("生成任务已取消");
     }
 
     private Set<String> ownedNormHashes(String ownerUid) {
@@ -1598,13 +1691,17 @@ public class DailyService {
         return checkLinesInternal(body, cfgOverride, scope, targetUid);
     }
 
-    private Map<String, Object> checkOwnLinesAsync(long limit, AiEngine.ProviderConfig cfg, String ownerUid) {
+    private Map<String, Object> checkOwnLinesAsync(long limit, AiEngine.ProviderConfig cfg, String ownerUid, BooleanSupplier stopBeforeApply) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("limit", limit);
-        return checkLinesInternal(body, cfg, "mine", ownerUid);
+        return checkLinesInternal(body, cfg, "mine", ownerUid, stopBeforeApply);
     }
 
     private Map<String, Object> checkLinesInternal(Map<String, Object> body, AiEngine.ProviderConfig cfgOverride, String scope, String targetUid) {
+        return checkLinesInternal(body, cfgOverride, scope, targetUid, null);
+    }
+
+    private Map<String, Object> checkLinesInternal(Map<String, Object> body, AiEngine.ProviderConfig cfgOverride, String scope, String targetUid, BooleanSupplier stopBeforeApply) {
         AiEngine.ProviderConfig cfg = cfgOverride != null ? cfgOverride : requireProvider();
         List<Object> ownerArgs = new ArrayList<>();
         String ownerSql;
@@ -1668,7 +1765,9 @@ public class DailyService {
             catch (Exception e) { throw new BizException("构造核对请求失败"); }
             PromptService.RenderedPrompt rp = promptService.render("daily_check", Map.of("itemsJson", itemsJson));
 
+            checkStopBeforeApply(stopBeforeApply);
             String out = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false, AiEngine.RichCallOptions.structuredFast()).content();
+            checkStopBeforeApply(stopBeforeApply);
             List<Map<String, Object>> results = extractItems(out);
             Map<Long, Map<String, Object>> byId = new HashMap<>();
             for (Map<String, Object> r : results) {
@@ -1697,6 +1796,10 @@ public class DailyService {
         } finally {
             for (Long id : lockedIds) checkingLineIds.remove(id);
         }
+    }
+
+    private static void checkStopBeforeApply(BooleanSupplier stopBeforeApply) {
+        if (stopBeforeApply != null && stopBeforeApply.getAsBoolean()) throw new TaskCancelledException("核对任务已取消");
     }
 
     private Map<String, Object> checkSummary(int checked, int ok, int suspect, int skipped, List<Map<String, Object>> items) {
@@ -2263,37 +2366,123 @@ public class DailyService {
         int claimed = jdbc.update("UPDATE studio_daily_user_pref SET last_auto_check_date=? WHERE uid=? AND (last_auto_check_date IS NULL OR last_auto_check_date < ?)",
                 today, uid, today);
         if (claimed == 0) return;
-        int pending = 0;
+        Integer c = null;
         try {
-            Integer c = jdbc.queryForObject("SELECT COUNT(*) FROM studio_daily_line WHERE uid=? AND verified=0", Integer.class, uid);
-            pending = c == null ? 0 : c;
+            c = jdbc.queryForObject("SELECT COUNT(*) FROM studio_daily_line WHERE uid=? AND verified=0", Integer.class, uid);
         } catch (Exception ignored) {}
-        if (pending <= 0) return;
-        int todo = Math.min(limit, pending);
-        Map<String, Object> task = new LinkedHashMap<>();
-        task.put("key", "daily-auto-check-" + uid);
-        task.put("kind", "daily_auto_check");
-        task.put("taskId", 0);
-        task.put("title", "每日一句 · 自动核对");
-        task.put("subtitle", "正在用 AI 核对你的专属句库");
-        task.put("detail", "本次最多核对 " + todo + " 句，完成后自动更新核对状态");
-        task.put("done", 0);
-        task.put("total", 0);
-        task.put("percent", 0);
-        task.put("startedAt", java.time.LocalDateTime.now().toString());
-        activeAutoChecks.put(uid, task);
+        if (c == null || c <= 0) return;
         try {
-            CompletableFuture.runAsync(() -> {
-                try { checkOwnLinesAsync(limit, cfg, uid); }
-                catch (Exception ignored) { /* 后台核对失败不影响出句，条目保留待核 */ }
-                finally { activeAutoChecks.remove(uid, task); }
-            });
-        } catch (RuntimeException e) {
-            activeAutoChecks.remove(uid, task);
+            startAutoCheckJob(limit, cfg, uid);
+        } catch (Exception e) {
+            LOG.warn("触发每日一句后台自动核对未启动：{}", e.getMessage());
         }
     }
 
-    /** 当前用户正在运行的每日一句后台自动核对任务（供顶栏进度入口展示） */
+    /** 启动一个持久化自动核对任务（每天自动触发与任务中心手动重试共用同一执行方法）。 */
+    public Map<String, Object> startAutoCheckJob(long limit, AiEngine.ProviderConfig cfg, String uid) {
+        if (uid == null || uid.isEmpty()) throw new BizException(401, "请先登录");
+        if (cfg == null || cfg.apiKey() == null || cfg.apiKey().isBlank()) throw new BizException(AiEngine.NO_PRIVATE_KEY_MSG);
+        long effLimit = limit > 0 ? limit : 5;
+        synchronized (autoCheckStartLock) {
+            List<Map<String, Object>> running = jdbc.queryForList(
+                    "SELECT id FROM studio_daily_auto_check_job WHERE uid=? AND status='RUNNING' LIMIT 1", uid);
+            if (!running.isEmpty()) {
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("id", running.get(0).get("id"));
+                out.put("reused", true);
+                return out;
+            }
+            try {
+                jdbc.update("INSERT INTO studio_daily_auto_check_job(uid, status, total, percent, detail, started_at) "
+                        + "VALUES(?, 'RUNNING', 0, 5, '准备核对原句…', NOW(3))", uid);
+            } catch (DuplicateKeyException dup) {
+                List<Map<String, Object>> concurrent = jdbc.queryForList(
+                        "SELECT id FROM studio_daily_auto_check_job WHERE uid=? AND status='RUNNING' LIMIT 1", uid);
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("id", concurrent.isEmpty() ? null : concurrent.get(0).get("id"));
+                out.put("reused", true);
+                return out;
+            }
+            Long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+            final long jobId = id == null ? 0L : id.longValue();
+            try {
+                autoCheckExecutor.execute(() -> runAutoCheckJob(jobId, effLimit, cfg, uid));
+            } catch (Exception e) {
+                jdbc.update("UPDATE studio_daily_auto_check_job SET status='FAILED', percent=0, error_message='核对任务排队失败', finished_at=NOW(3) WHERE id=? AND status='RUNNING'", jobId);
+                throw new BizException("核对任务排队失败，请稍后重试");
+            }
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("id", jobId);
+            out.put("reused", false);
+            return out;
+        }
+    }
+
+    public Map<String, Object> cancelAutoCheck(long jobId) {
+        String uid = CurrentUser.uid();
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT status FROM studio_daily_auto_check_job WHERE id=? AND uid=? LIMIT 1", jobId, uid);
+        if (rows.isEmpty()) throw new BizException(404, "核对任务不存在");
+        jdbc.update("UPDATE studio_daily_auto_check_job SET status='CANCELLED', finished_at=NOW(3), updated_at=NOW(3) "
+                + "WHERE id=? AND uid=? AND status='RUNNING'", jobId, uid);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", jobId);
+        out.put("status", "CANCELLED");
+        return out;
+    }
+
+    public Map<String, Object> retryAutoCheck(long jobId) {
+        String uid = CurrentUser.uid();
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT * FROM studio_daily_auto_check_job WHERE id=? AND uid=? LIMIT 1", jobId, uid);
+        if (rows.isEmpty()) throw new BizException(404, "核对任务不存在");
+        Map<String, Object> row = rows.get(0);
+        String st = str(row.get("status"));
+        if ("CANCELLED".equals(st)) throw new BizException(400, "已取消的任务不可直接重试");
+        if ("RUNNING".equals(st)) throw new BizException(409, "该核对任务正在运行中");
+        AiEngine.ProviderConfig cfg = safeActiveProvider();
+        if (cfg == null || cfg.apiKey() == null || cfg.apiKey().isBlank()) throw new BizException(AiEngine.NO_PRIVATE_KEY_MSG);
+        long lim = inum(row.get("total")) > 0 ? inum(row.get("total")) : 5;
+        return startAutoCheckJob(lim, cfg, uid);
+    }
+
+    private boolean isAutoCheckRunning(long jobId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT status FROM studio_daily_auto_check_job WHERE id=? LIMIT 1", jobId);
+        return !rows.isEmpty() && "RUNNING".equals(str(rows.get(0).get("status")));
+    }
+
+    void runAutoCheckJob(long jobId, long limit, AiEngine.ProviderConfig cfg, String ownerUid) {
+        try {
+            Integer pendingObj = jdbc.queryForObject("SELECT COUNT(*) FROM studio_daily_line WHERE uid=? AND verified=0", Integer.class, ownerUid);
+            int pending = pendingObj == null ? 0 : pendingObj;
+            int batchTotal = Math.min(clamp((int) limit, 1, 10), pending);
+            if (batchTotal <= 0) {
+                jdbc.update("UPDATE studio_daily_auto_check_job SET status='SUCCESS', total=0, done=0, percent=100, detail='当前没有待核对句子', finished_at=NOW(3), updated_at=NOW(3) WHERE id=? AND status='RUNNING'", jobId);
+                return;
+            }
+            int updated = jdbc.update("UPDATE studio_daily_auto_check_job SET total=?, percent=15, detail=?, updated_at=NOW(3) WHERE id=? AND status='RUNNING'",
+                    batchTotal, "正在核对 " + batchTotal + " 句原句…", jobId);
+            if (updated == 0) return;
+            Map<String, Object> summary = checkOwnLinesAsync(limit, cfg, ownerUid, () -> !isAutoCheckRunning(jobId));
+            int checked = inum(summary.get("checked"));
+            int ok = inum(summary.get("ok"));
+            int suspect = inum(summary.get("suspect"));
+            jdbc.update("UPDATE studio_daily_auto_check_job SET status='SUCCESS', done=?, percent=100, detail=?, finished_at=NOW(3), updated_at=NOW(3) WHERE id=? AND status='RUNNING'",
+                    checked, "核对 " + checked + " 句：通过 " + ok + (suspect > 0 ? " · 存疑 " + suspect : ""), jobId);
+        } catch (TaskCancelledException ce) {
+            jdbc.update("UPDATE studio_daily_auto_check_job SET status='CANCELLED', finished_at=NOW(3), updated_at=NOW(3) WHERE id=?", jobId);
+        } catch (Exception e) {
+            LOG.warn("每日一句后台自动核对失败 jobId={}: {}", jobId, e.getMessage());
+            String msg = e instanceof BizException ? cut(e.getMessage(), 480) : cut(briefError(e), 480);
+            try {
+                jdbc.update("UPDATE studio_daily_auto_check_job SET status='FAILED', percent=0, detail='自动核对未完成', error_message=?, finished_at=NOW(3), updated_at=NOW(3) WHERE id=? AND status='RUNNING'",
+                        msg, jobId);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    /** 当前用户正在运行的每日一句后台任务（生成 + 持久化自动核对，供任务中心聚合展示）。 */
     public List<Map<String, Object>> activeBackgroundTasks() {
         String uid = CurrentUser.uid();
         reapStaleGenJobs(uid, false);
@@ -2318,8 +2507,22 @@ public class DailyService {
             t.put("startedAt", fmtDbTime(r.get("started_at")));
             out.add(t);
         }
-        Map<String, Object> task = activeAutoChecks.get(uid);
-        if (task != null) out.add(new LinkedHashMap<>(task));
+        for (Map<String, Object> r : jdbc.queryForList(
+                "SELECT * FROM studio_daily_auto_check_job WHERE uid=? AND status='RUNNING' ORDER BY id DESC LIMIT 5", uid)) {
+            long cid = lnum(r.get("id"));
+            Map<String, Object> task = new LinkedHashMap<>();
+            task.put("key", "daily-check-" + cid);
+            task.put("kind", "daily_auto_check");
+            task.put("taskId", String.valueOf(cid));
+            task.put("title", "每日一句 · 自动核对");
+            task.put("subtitle", "正在用 AI 核对你的专属句库");
+            task.put("detail", str(r.get("detail")));
+            task.put("done", inum(r.get("done")));
+            task.put("total", inum(r.get("total")));
+            task.put("percent", inum(r.get("percent")));
+            task.put("startedAt", fmtDbTime(r.get("started_at")));
+            out.add(task);
+        }
         return out;
     }
 

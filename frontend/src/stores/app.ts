@@ -10,7 +10,8 @@ const notifiedFinishKeys = new Set<string>()
 let bgInitialLoaded = false
 
 function taskTrackKey(t: any): string {
-  return String(t?.taskId || t?.key || '')
+  // 全局唯一键只认 t.key（daily-gen- / daily-check- / tutor-run- / tutor-batch-），绝不直接拿数字 taskId 跨类型拼接
+  return String(t?.key || t?.taskId || '')
 }
 function normalizeTaskId(t: any): string {
   const k = taskTrackKey(t)
@@ -36,6 +37,10 @@ export const useAppStore = defineStore('app', {
     dailyPanelJobId: '' as string,
     dailyPanelTick: 0,
     dailySavedTick: 0,
+    tutorTaskQuestionId: null as number | null,
+    tutorTaskDrawerShow: false,
+    tutorBatchId: null as number | null,
+    batchTaskDrawerShow: false,
     loadedNav: false,
   }),
   actions: {
@@ -96,7 +101,12 @@ export const useAppStore = defineStore('app', {
         return
       }
       // 新出现的运行任务加入跟踪；从运行列表消失的进入「待确认终态」队列，直到在 recent 中看到其成功/失败状态
-      for (const t of this.bgTasks) knownRunning.set(taskTrackKey(t), t)
+      for (const t of this.bgTasks) {
+        const k = taskTrackKey(t)
+        knownRunning.set(k, t)
+        // 同一任务重试后重新进入 RUNNING（尤其复用 runId 的精讲续跑），重置终态通知门禁使下次完成可再次提醒
+        notifiedFinishKeys.delete(k)
+      }
       const now = Date.now()
       for (const k of Array.from(knownRunning.keys())) {
         if (!stillActive.has(k)) {
@@ -106,15 +116,15 @@ export const useAppStore = defineStore('app', {
       }
       const toNotify: any[] = []
       for (const [k, firstMissingAt] of Array.from(pendingFinishCheck.entries())) {
-        const r = this.bgRecent.find(x => taskTrackKey(x) === k || normalizeTaskId(x) === k)
+        const r = this.bgRecent.find(x => taskTrackKey(x) === k)
         if (r && (r.status === 'SUCCESS' || r.status === 'FAILED')) {
           if (!notifiedFinishKeys.has(k)) {
             notifiedFinishKeys.add(k)
             toNotify.push(r)
           }
           pendingFinishCheck.delete(k)
-        } else if (now - firstMissingAt > 90000) {
-          // 超过 90 秒仍查不到终态（例如非每日一句类临时内存任务），停止追踪
+        } else if (now - firstMissingAt > 10000) {
+          // 取消的任务完全回退、不进入 recent；10 秒内确认不到终态即视为已取消，静默丢弃绝不弹失败通知
           pendingFinishCheck.delete(k)
         }
       }
@@ -159,6 +169,10 @@ export const useAppStore = defineStore('app', {
       this.dailyPanelShow = false
       this.dailyPanelJobId = ''
       this.dailyPanelTab = 'mine'
+      this.tutorTaskQuestionId = null
+      this.tutorTaskDrawerShow = false
+      this.tutorBatchId = null
+      this.batchTaskDrawerShow = false
     },
     /** 每日一句数据变更专用信号（不借用题库全局 refreshTick，避免误触发题库管理/题卡抽屉刷新） */
     notifyDailySaved() {
@@ -172,10 +186,45 @@ export const useAppStore = defineStore('app', {
       this.dailyPanelShow = true
       if (jobId) {
         dailyApi.markGenJobSeen(jobId).then(() => {
-          const row = this.bgRecent.find(r => taskTrackKey(r) === jobId || normalizeTaskId(r) === jobId)
+          const row = this.bgRecent.find(r => (r.kind === 'daily_gen_preview') && (normalizeTaskId(r) === jobId || r.taskId === jobId))
           if (row) row.seen = true
         }).catch(() => {})
       }
+    },
+    /** 全局查看某题 AI 精讲（不跳研习卷、不干扰研习卷浏览位置记忆）。 */
+    openTutorTask(questionId: number) {
+      const qid = Number(questionId)
+      if (!qid) return
+      this.tutorTaskQuestionId = qid
+      this.tutorTaskDrawerShow = true
+    },
+    /** 全局查看批量 AI 精讲批次详情抽屉。 */
+    openTaskBatch(batchId: number) {
+      const bid = Number(batchId)
+      if (!bid) return
+      this.tutorBatchId = bid
+      this.batchTaskDrawerShow = true
+    },
+    /** 任务中心「查看结果」统一入口：按 kind 打开对应结果载体，并消除该条未读。 */
+    openTaskResult(task: any) {
+      const kind = String(task?.kind || '')
+      if (!task) return
+      this.markTaskSeen(task).catch(() => {})
+      if (kind === 'daily_gen_preview') {
+        const jobId = String(task.jobId || task.taskId || '').replace(/^daily-gen-/, '')
+        this.openDailyLibrary('studio', jobId)
+      } else if (kind === 'daily_auto_check') {
+        this.openDailyLibrary('mine', '')
+      } else if (kind === 'tutor_run') {
+        this.openTutorTask(Number(task.questionId))
+      } else if (kind === 'tutor_batch') {
+        this.openTaskBatch(Number(task.batchId || task.taskId))
+      }
+    },
+    async markTaskSeen(task: any) {
+      if (!task || task.seen) return
+      task.seen = true
+      await backgroundTaskApi.markSeen({ kind: String(task.kind), taskId: String(task.taskId) }).catch(() => {})
     },
   },
 })

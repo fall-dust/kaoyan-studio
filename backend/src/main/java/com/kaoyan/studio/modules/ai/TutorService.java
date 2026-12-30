@@ -60,7 +60,7 @@ public class TutorService {
     public void recoverStaleRuns() {
         try {
             jdbc.update("UPDATE studio_tutor_step SET state='FAILED', error_msg='服务重启导致中断，可点击重试从本步继续', finished_at=NOW(3) WHERE state IN ('RUNNING','PENDING') AND run_id IN (SELECT id FROM (SELECT id FROM studio_tutor_run WHERE state='RUNNING') t)");
-            jdbc.update("UPDATE studio_tutor_run SET state='FAILED', error_msg='服务重启导致任务中断，可点击「继续重试」从断点继续' WHERE state='RUNNING'");
+            jdbc.update("UPDATE studio_tutor_run SET state='FAILED', error_msg='服务重启导致任务中断，可点击「继续重试」从断点继续', finished_at=NOW(3) WHERE state='RUNNING'");
             try {
                 List<Map<String, Object>> staleBatches = jdbc.queryForList("SELECT id, detail_json FROM studio_tutor_batch WHERE state='RUNNING'");
                 for (Map<String, Object> sb : staleBatches) {
@@ -635,9 +635,12 @@ public class TutorService {
 
     public List<Map<String, Object>> listBatches(int limit) {
         int lim = Math.min(Math.max(limit, 1), 50);
+        String batchListSql = guard.isAdmin()
+                ? "SELECT * FROM studio_tutor_batch WHERE state<>'CANCELLED' ORDER BY id DESC LIMIT " + lim
+                : "SELECT * FROM studio_tutor_batch WHERE uid=? AND state<>'CANCELLED' ORDER BY id DESC LIMIT " + lim;
         List<Map<String, Object>> rows = guard.isAdmin()
-                ? jdbc.queryForList("SELECT * FROM studio_tutor_batch ORDER BY id DESC LIMIT " + lim)
-                : jdbc.queryForList("SELECT * FROM studio_tutor_batch WHERE uid=? ORDER BY id DESC LIMIT " + lim, CurrentUser.uid());
+                ? jdbc.queryForList(batchListSql)
+                : jdbc.queryForList(batchListSql, CurrentUser.uid());
         List<Map<String, Object>> out = new ArrayList<>();
         synchronized (batchLock) {
             for (Map<String, Object> b : rows) out.add(toBatchOut(b, readBatchItems(b.get("detail_json"))));
@@ -671,9 +674,12 @@ public class TutorService {
 
     public List<Map<String, Object>> listRuns(int limit) {
         int lim = Math.min(Math.max(limit, 1), 200);
+        String runListSql = guard.isAdmin()
+                ? "SELECT id, question_id, batch_id, uid, scope, model, state, feedback, vision_used, doc_version_id, current_step, error_msg, started_at, finished_at, created_at FROM studio_tutor_run WHERE state<>'CANCELLED' ORDER BY id DESC LIMIT " + lim
+                : "SELECT id, question_id, batch_id, uid, scope, model, state, feedback, vision_used, doc_version_id, current_step, error_msg, started_at, finished_at, created_at FROM studio_tutor_run WHERE uid=? AND state<>'CANCELLED' ORDER BY id DESC LIMIT " + lim;
         List<Map<String, Object>> rows = guard.isAdmin()
-                ? jdbc.queryForList("SELECT id, question_id, batch_id, uid, scope, model, state, feedback, vision_used, doc_version_id, current_step, error_msg, started_at, finished_at, created_at FROM studio_tutor_run ORDER BY id DESC LIMIT " + lim)
-                : jdbc.queryForList("SELECT id, question_id, batch_id, uid, scope, model, state, feedback, vision_used, doc_version_id, current_step, error_msg, started_at, finished_at, created_at FROM studio_tutor_run WHERE uid=? ORDER BY id DESC LIMIT " + lim, CurrentUser.uid());
+                ? jdbc.queryForList(runListSql)
+                : jdbc.queryForList(runListSql, CurrentUser.uid());
         List<Long> qids = new ArrayList<>();
         for (Map<String, Object> r : rows) if (r.get("question_id") instanceof Number n) qids.add(n.longValue());
         Map<Long, Map<String, Object>> infoMap = loadQuestionSummaries(jdbc, qids);

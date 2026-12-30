@@ -1,40 +1,87 @@
 package com.kaoyan.studio.modules.ops;
 
 import com.kaoyan.studio.common.ApiResult;
-import com.kaoyan.studio.modules.ai.TutorService;
-import com.kaoyan.studio.modules.daily.DailyService;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 /**
- * 后台耗时任务总入口：顶栏任务中心轮询此接口，返回当前用户正在运行的任务与最近完成的生成记录。
- * 目前聚合：AI 精讲单题运行、批量 AI 精讲、每日一句 AI 生成候选与后台自动核对；后续新增后台任务可在此扩展。
+ * 后台任务中心（四类任务统一聚合：每日一句生成、每日一句自动核对、单题精讲、批量精讲）。
+ * 所有动作委托 BackgroundTaskService → 各业务 Service 现有方法，严格按 CurrentUser.uid() 隔离。
  */
 @RestController
+@RequestMapping("/api/background-tasks")
 public class BackgroundTaskController {
-    private final TutorService tutorService;
-    private final DailyService dailyService;
+    private final BackgroundTaskService taskService;
 
-    public BackgroundTaskController(TutorService tutorService, DailyService dailyService) {
-        this.tutorService = tutorService;
-        this.dailyService = dailyService;
+    public BackgroundTaskController(BackgroundTaskService taskService) {
+        this.taskService = taskService;
     }
 
-    @GetMapping("/api/background-tasks")
+    /** 进行中的任务（统一 key/kind/taskId/percent/title/subtitle/detail 结构）。 */
+    @GetMapping
     public ApiResult<List<Map<String, Object>>> active() {
-        List<Map<String, Object>> out = new ArrayList<>();
-        out.addAll(dailyService.activeBackgroundTasks());
-        out.addAll(tutorService.activeBackgroundTasks());
-        return ApiResult.ok(out);
+        return ApiResult.ok(taskService.active());
     }
 
-    /** 最近完成的生成任务（含成功/失败与未读标记），供任务中心保留查看入口与跨页通知。 */
-    @GetMapping("/api/background-tasks/recent")
-    public ApiResult<List<Map<String, Object>>> recent() {
-        return ApiResult.ok(dailyService.recentGenTasks());
+    /** 最近完成的任务（四类合并、CANCELLED 已在 SQL 排除、hidden 隐藏与 seen 未读统一处理，过滤后排序取前 N 条）。 */
+    @GetMapping("/recent")
+    public ApiResult<List<Map<String, Object>>> recent(@RequestParam(defaultValue = "20") int limit,
+                                                      @RequestParam(required = false) String status,
+                                                      @RequestParam(required = false) String kind) {
+        return ApiResult.ok(taskService.recent(limit, status, kind));
+    }
+
+    /** 取消任务（完全回退到发起前，不留已取消记录）。 */
+    @PostMapping("/cancel")
+    public ApiResult<Map<String, Object>> cancel(@RequestBody Map<String, Object> body) {
+        return ApiResult.ok(taskService.cancel(strVal(body, "kind"), strVal(body, "taskId")));
+    }
+
+    /** 重试失败任务（精讲续跑失败步、批次重试失败题、生成/核对重跑一次）。 */
+    @PostMapping("/retry")
+    @PreAuthorize("hasAuthority('ai:use')")
+    public ApiResult<Map<String, Object>> retry(@RequestBody Map<String, Object> body) {
+        return ApiResult.ok(taskService.retry(strVal(body, "kind"), strVal(body, "taskId")));
+    }
+
+    /** 标记单条任务已读（同时兼容同步每日一句任务抽屉的 seen 字段）。 */
+    @PostMapping("/mark-seen")
+    public ApiResult<Void> markSeen(@RequestBody Map<String, Object> body) {
+        taskService.markSeen(strVal(body, "kind"), strVal(body, "taskId"));
+        return ApiResult.ok();
+    }
+
+    /** 全部标记已读（消除任务中心未读角标）。 */
+    @PostMapping("/mark-all-seen")
+    public ApiResult<Void> markAllSeen() {
+        taskService.markAllSeen();
+        return ApiResult.ok();
+    }
+
+    /** 移除单条最近完成记录（逻辑隐藏，不影响已生成讲义与已入库句子）。 */
+    @PostMapping("/hide")
+    public ApiResult<Void> hide(@RequestBody Map<String, Object> body) {
+        taskService.hideRecent(strVal(body, "kind"), strVal(body, "taskId"));
+        return ApiResult.ok();
+    }
+
+    /** 清空最近完成列表（逻辑隐藏全部终态记录，不影响源业务数据与讲义版本）。 */
+    @PostMapping("/clear-recent")
+    public ApiResult<Void> clearRecent() {
+        taskService.clearRecent();
+        return ApiResult.ok();
+    }
+
+    private static String strVal(Map<String, Object> body, String key) {
+        Object v = body == null ? null : body.get(key);
+        return v == null ? "" : String.valueOf(v);
     }
 }
