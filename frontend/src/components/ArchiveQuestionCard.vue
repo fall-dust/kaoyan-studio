@@ -942,9 +942,10 @@ function onHeaderClick() { emit('toggle') }
 .aq-head-ops { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 
 .aq-loading { padding: 24px; }
-.aq-split { --aq-col-h: min(66vh, 620px); display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 0; align-items: stretch; }
+/* 双列高度随内容自适应，只受统一上限约束：短题卡不撑满一屏，长题干/长解析到上限后在列内滚动；两列仍等高（stretch）不错位 */
+.aq-split { --aq-col-h: min(72vh, 680px); display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 0; align-items: stretch; }
 @media (max-width: 1180px) { .aq-split { grid-template-columns: minmax(0, 1fr); } .aq-mod-col { border-left: none !important; border-top: 1px solid var(--border-soft); } .aq-stem-col, .aq-mod-col { height: auto; max-height: var(--aq-col-h); } }
-.aq-stem-col { box-sizing: border-box; display: flex; flex-direction: column; height: var(--aq-col-h); min-height: 0; padding: 14px 18px; border-right: 1px dashed var(--border-soft); min-width: 0; }
+.aq-stem-col { box-sizing: border-box; display: flex; flex-direction: column; height: auto; max-height: var(--aq-col-h); min-height: 0; padding: 14px 18px; border-right: 1px dashed var(--border-soft); min-width: 0; }
 .aq-stem-col > .aq-col-title { flex-shrink: 0; }
 .aq-stem-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior-y: auto; padding-right: 4px; }
 .aq-answer-foot { flex-shrink: 0; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--border-soft); }
@@ -981,7 +982,7 @@ function onHeaderClick() { emit('toggle') }
 .aq-stem-ops { display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 
 /* 右列双区胶囊标签 */
-.aq-mod-col { box-sizing: border-box; display: flex; flex-direction: column; height: var(--aq-col-h); min-height: 0; min-width: 0; border-left: 0; }
+.aq-mod-col { box-sizing: border-box; display: flex; flex-direction: column; height: auto; max-height: var(--aq-col-h); min-height: 0; min-width: 0; border-left: 0; }
 .qmodtabs-wrap { flex-shrink: 0; padding: 12px 18px 8px; background: var(--paper-card); border-bottom: 1px solid var(--border-soft); display: flex; flex-direction: column; gap: 6px; }
 .qmodtabs-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-bottom: 2px; }
 .mod-grp-lab { font-size: 10.5px; color: var(--ink-muted); background: var(--paper-bg-soft); padding: 2px 7px; border-radius: 4px; flex-shrink: 0; letter-spacing: .5px; }
