@@ -56,6 +56,8 @@ public class DailyService {
     private final Map<String, Map<String, Object>> activeAutoChecks = new ConcurrentHashMap<>();
     /** 候选生成任务的提交互斥锁（任务状态本身持久化在 studio_daily_gen_job，重启不丢、历史可查） */
     private final Map<String, Object> genSubmitLocks = new ConcurrentHashMap<>();
+    /** 僵尸 RUNNING 任务收割节流时间戳（避免每次轮询都执行 UPDATE） */
+    private final Map<String, Long> lastGenReapAt = new ConcurrentHashMap<>();
     private final ExecutorService genExecutor = Executors.newFixedThreadPool(2, r -> {
         Thread t = new Thread(r, "daily-gen-worker");
         t.setDaemon(true);
@@ -785,14 +787,14 @@ public class DailyService {
         List<String> skipReasons = new ArrayList<>();
         Set<String> batchSeen = new HashSet<>();
         for (Object o : list) {
-            if (!(o instanceof Map<?, ?> m)) continue;
+            if (!(o instanceof Map<?, ?> m)) { skipped++; skipReasons.add("条目格式无效已跳过"); continue; }
             Map<String, Object> item = new LinkedHashMap<>();
             for (Map.Entry<?, ?> e : m.entrySet()) item.put(String.valueOf(e.getKey()), e.getValue());
             String itemCode = str(item.get("categoryCode")).trim();
             if (itemCode.isEmpty()) itemCode = defaultCode;
             item.put("categoryCode", itemCode);
             String text = str(item.get("text")).trim();
-            if (text.isEmpty()) continue;
+            if (text.isEmpty()) { skipped++; skipReasons.add("存在正文为空的条目，已跳过"); continue; }
             // 批量入库只写入已存在分类，绝不因脏 code 静默新建个人分类（mapOrCreateMyCategory 会造出垃圾分类）
             boolean catExists = ownerUid.isEmpty()
                     ? (myCategoryByCode(CurrentUser.uid(), itemCode) != null || myCategoryByCode("", itemCode) != null)
@@ -970,10 +972,7 @@ public class DailyService {
         String jobKey;
         boolean reused = false;
         synchronized (lock) {
-            // 超时兜底：超过 10 分钟仍卡 RUNNING 的任务视为异常终止，避免永远阻塞用户重新生成
-            jdbc.update("UPDATE studio_daily_gen_job SET status='FAILED', percent=0, detail='生成超时未完成', "
-                    + "error_message='生成任务超过 10 分钟未完成，已自动标记失败，请重试', finished_at=NOW(3), seen=0 "
-                    + "WHERE uid=? AND status='RUNNING' AND created_at < DATE_SUB(NOW(3), INTERVAL 10 MINUTE)", requesterUid);
+            reapStaleGenJobs(requesterUid, true);
             List<Map<String, Object>> running = jdbc.queryForList(
                     "SELECT * FROM studio_daily_gen_job WHERE uid=? AND status='RUNNING' ORDER BY id DESC LIMIT 1", requesterUid);
             if (!running.isEmpty()) {
@@ -1028,14 +1027,31 @@ public class DailyService {
                 clamp(percent, 0, 95), cut(detail, 255), jobKey);
     }
 
+    /**
+     * 超时兜底：超过 10 分钟仍为 RUNNING 的任务自动标 FAILED。
+     * 即使不重新提交、只是打开抽屉或轮询顶栏进度，僵尸 RUNNING 也会被清理，不会永远转圈/卡在 2 秒高频轮询。
+     */
+    private void reapStaleGenJobs(String uid, boolean force) {
+        if (uid == null || uid.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        Long prev = lastGenReapAt.get(uid);
+        if (!force && prev != null && now - prev < 15000L) return;
+        lastGenReapAt.put(uid, now);
+        jdbc.update("UPDATE studio_daily_gen_job SET status='FAILED', percent=0, detail='生成超时未完成', "
+                        + "error_message='生成任务超过 10 分钟未完成，已自动标记失败，请点击重试', finished_at=NOW(3), updated_at=NOW(3), seen=0 "
+                        + "WHERE uid=? AND status='RUNNING' AND created_at < DATE_SUB(NOW(3), INTERVAL 10 MINUTE)", uid);
+    }
+
     /** 最近一次生成任务（含 RUNNING/SUCCESS/FAILED 全部状态，绝不因失败自动删除导致回到页面空白）。 */
     public Map<String, Object> latestGenJob() {
+        reapStaleGenJobs(CurrentUser.uid(), false);
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT * FROM studio_daily_gen_job WHERE uid=? ORDER BY id DESC LIMIT 1", CurrentUser.uid());
         return rows.isEmpty() ? null : jobView(rows.get(0));
     }
 
     public List<Map<String, Object>> listGenJobs(int limit) {
+        reapStaleGenJobs(CurrentUser.uid(), false);
         int n = clamp(limit, 1, 20);
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT * FROM studio_daily_gen_job WHERE uid=? ORDER BY id DESC LIMIT " + n, CurrentUser.uid());
@@ -1076,13 +1092,19 @@ public class DailyService {
                 boolean adopted = Boolean.TRUE.equals(up.get("adopted"));
                 boolean exists = Boolean.TRUE.equals(up.get("exists"));
                 for (Object itObj : items) {
-                    if (itObj instanceof Map<?, ?> itm && orig.equals(DailyLibrarySeeder.normText(str(itm.get("text"))))) {
-                        @SuppressWarnings("unchecked") Map<String, Object> it = (Map<String, Object>) itObj;
-                        if (!newText.isEmpty()) it.put("text", newText);
-                        it.put("adopted", adopted);
-                        it.put("exists", exists && !adopted);
-                        it.put("checked", false);
-                        break;
+                    if (itObj instanceof Map<?, ?> itm) {
+                        // 优先按固定 origText 匹配，避免第一次修改 text 后第二次采纳/编辑失配
+                        String key = str(itm.get("origText"));
+                        if (key.isEmpty()) key = str(itm.get("text"));
+                        if (orig.equals(DailyLibrarySeeder.normText(key))) {
+                            @SuppressWarnings("unchecked") Map<String, Object> it = (Map<String, Object>) itObj;
+                            it.put("origText", key);
+                            if (!newText.isEmpty()) it.put("text", newText);
+                            it.put("adopted", adopted);
+                            it.put("exists", exists && !adopted);
+                            it.put("checked", false);
+                            break;
+                        }
                     }
                 }
             }
@@ -1291,6 +1313,7 @@ public class DailyService {
                 if (!seenBatch.add(nh) || ownedHashes.contains(nh)) continue;
                 Map<String, Object> item = normalizeCandidate(m, catCode);
                 item.put("text", canonical);
+                item.put("origText", canonical);
                 item.put("characterName", charRef.canonicalName());
                 item.put("source", charRef.workLabel());
                 item.put("grounded", true);
@@ -1313,6 +1336,7 @@ public class DailyService {
                     m.put("source", charRef.workLabel());
                     m.put("note", "");
                     Map<String, Object> item = normalizeCandidate(m, catCode);
+                    item.put("origText", line);
                     item.put("grounded", true);
                     annotateCandidateDup(item, line, nh, prep.ownerUid(), pubIdx);
                     out.add(item);
@@ -1323,18 +1347,24 @@ public class DailyService {
                 throw new BizException("角色「" + charRef.canonicalName() + "」语音页原台词中的句子均已收录在你的句库里，没有更多未收录的新句了");
             }
         } else {
+            int ownedSkipped = 0;
             for (Map<String, Object> m : raw) {
                 if (out.size() >= prep.count()) break;
                 String text = cleanCandidateText(str(m.get("text")));
                 if (text.isEmpty()) continue;
                 String normHash = DailyLibrarySeeder.normHash(text);
                 if (!seenBatch.add(normHash)) continue;
+                if (ownedHashes.contains(normHash)) { ownedSkipped++; continue; }
                 Map<String, Object> item = normalizeCandidate(m, catCode);
                 item.put("text", text);
+                item.put("origText", text);
                 annotateCandidateDup(item, text, normHash, prep.ownerUid(), pubIdx);
                 out.add(item);
             }
             if (out.isEmpty()) {
+                if (ownedSkipped > 0) {
+                    throw new BizException("本次 AI 给出的 " + ownedSkipped + " 句均已收录在你的句库里，没有更多新句；可换个主题或稍后重试");
+                }
                 if (!prep.themeClean().isEmpty()) throw new BizException("AI 未返回既符合主题「" + cut(prep.themeClean(), 40) + "」又确信准确的原句；可换更明确的角色名或放宽主题要求后重试");
                 throw new BizException("AI 未返回可解析的原句条目（请检查提示词是否要求输出 JSON 数组）");
             }
@@ -1356,7 +1386,7 @@ public class DailyService {
         result.put("categoryLabel", catLabel);
         result.put("selectedCategoryCode", prep.selectedCat().get("code"));
         result.put("selectedCategoryLabel", prep.selectedCat().get("label"));
-        result.put("themeClean", prep.themeClean());
+        result.put("themeClean", charRef != null ? charRef.canonicalName() : prep.themeClean());
         result.put("referenceSource", prep.referenceSource());
         result.put("notice", String.join("；", extraNotes));
         return result;
@@ -2167,6 +2197,7 @@ public class DailyService {
     /** 当前用户正在运行的每日一句后台自动核对任务（供顶栏进度入口展示） */
     public List<Map<String, Object>> activeBackgroundTasks() {
         String uid = CurrentUser.uid();
+        reapStaleGenJobs(uid, false);
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> r : jdbc.queryForList(
                 "SELECT * FROM studio_daily_gen_job WHERE uid=? AND status='RUNNING' ORDER BY id DESC LIMIT 5", uid)) {

@@ -66,4 +66,18 @@ class QuoteReferenceResolverTest {
         assertEquals("", resolver.workLabel("wangzhe"));
         assertEquals("", resolver.detectWorkCategory("  "));
     }
+
+    @Test
+    void nearCharacterNameAllowsSingleTypoButRejectsThemeWordsHijack() {
+        // 同音/单字错字容错保留
+        assertTrue(QuoteReferenceResolver.isNearCharacterName("哥伦比亚", "哥伦比娅"));
+        assertTrue(QuoteReferenceResolver.isNearCharacterName("玛维卡", "玛薇卡"));
+        assertTrue(QuoteReferenceResolver.isNearCharacterName("哥伦比娅", "哥伦比娅"));
+        // 普通主题词/长词绝不劫持到无关角色（实测线上曾发生「下雨」→「班尼特」）
+        assertFalse(QuoteReferenceResolver.isNearCharacterName("下雨", "班尼特"));
+        assertFalse(QuoteReferenceResolver.isNearCharacterName("晚安", "恩肖"));
+        assertFalse(QuoteReferenceResolver.isNearCharacterName("可爱", "可爱玩偶"));
+        assertFalse(QuoteReferenceResolver.isNearCharacterName("可", "可莉"));
+        assertFalse(QuoteReferenceResolver.isNearCharacterName("勇气", "勇气戴于心上"));
+    }
 }

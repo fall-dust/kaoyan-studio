@@ -48,6 +48,9 @@ public class QuoteReferenceResolver {
     private static final long MISS_TTL_MS = 10L * 60 * 1000;
     private static final long ERR_TTL_MS = 30L * 1000; // 网络/WAF 临时失败只短暂缓存 30s，避免一次抖动卡用户 10 分钟
     private static final int MAX_CACHE_SIZE = 2000;
+    /** 同步参考检索总时间预算：避免在请求线程内串行多轮 HTTP 超过 30 秒拖慢提交响应。 */
+    private static final long LOOKUP_BUDGET_MS = 6500L;
+    private static final long SINGLE_HTTP_TIMEOUT_MS = 6000L;
 
     private static final Pattern TYPE_LINE = Pattern.compile("^\\|\\s*语音类型\\s*=\\s*(.+)$");
     private static final Pattern CONTENT_LINE = Pattern.compile("^\\|\\s*语音内容\\s*=\\s*(.+)$");
@@ -155,24 +158,67 @@ public class QuoteReferenceResolver {
 
     private CharacterReference fetchCharacterRef(Wiki wiki, String core) throws Exception {
         String base = wiki.base();
+        long deadline = System.currentTimeMillis() + LOOKUP_BUDGET_MS;
         String target = core + "语音";
-        for (String title : searchTitles(base, target, 10)) {
+        for (String title : searchTitles(base, target, 10, deadline)) {
+            if (timeLeft(deadline) < 300) break;
             if (target.equals(title) || target.equals(title.replace(' ', '_'))) {
-                List<String> lines = extractPureLines(fetchWikitext(base, title));
-                if (!lines.isEmpty()) return buildRef(wiki, title, core, lines);
+                List<String> lines = extractPureLines(fetchWikitext(base, title, deadline));
+                if (!lines.isEmpty()) return buildRef(wiki, title, canonicalFromPage(title, core), lines);
             }
         }
-        // 同音错字/别称容错：仅对短角色名（≤6 字）尝试，避免普通短语多轮网络请求阻塞提交
-        if (core.length() > 6) return null;
+        // 同音错字容错：仅限短角色名（2–6 字）且候选标题与输入极接近（编辑距离 ≤1），
+        // 避免普通主题词（如「下雨」搜到正文提到下雨的「班尼特」、「晚安」搜到「恩肖」）被误判成角色并强塞台词。
+        if (core.length() < 2 || core.length() > 6) return null;
         int tried = 0;
-        for (String title : searchTitles(base, core, 8)) {
-            if (tried >= 2 || !isPlainCharacterTitle(title)) continue;
+        for (String title : searchTitles(base, core, 8, deadline)) {
+            if (tried >= 2 || timeLeft(deadline) < 500) break;
+            if (!isPlainCharacterTitle(title) || !isNearCharacterName(core, title)) continue;
             tried++;
             String candidate = title + "语音";
-            List<String> lines = extractPureLines(fetchWikitext(base, candidate));
-            if (!lines.isEmpty()) return buildRef(wiki, candidate, title, lines);
+            List<String> lines = extractPureLines(fetchWikitext(base, candidate, deadline));
+            if (lines.size() >= 5) return buildRef(wiki, candidate, canonicalFromPage(candidate, title), lines);
         }
         return null;
+    }
+
+    private static long timeLeft(long deadlineMs) {
+        return deadlineMs - System.currentTimeMillis();
+    }
+
+    private static String canonicalFromPage(String pageTitle, String fallback) {
+        if (pageTitle != null && pageTitle.endsWith("语音") && pageTitle.length() > 2) {
+            return pageTitle.substring(0, pageTitle.length() - 2).trim().replace('_', ' ');
+        }
+        return fallback;
+    }
+
+    /**
+     * 候选词条名与用户输入的角色名容错距离校验：要求极小编辑距离（同音/形近单字错字），
+     * 纯子串包含或长距离模糊匹配一律拒绝（防止普通词义主题劫持到无关角色）。
+     */
+    static boolean isNearCharacterName(String core, String candidate) {
+        if (core == null || candidate == null) return false;
+        String a = core.trim(), b = candidate.trim();
+        int minLen = Math.min(a.length(), b.length());
+        if (minLen < 2) return false;
+        if (Math.abs(a.length() - b.length()) > 1) return false;
+        return editDistance(a, b) <= 1;
+    }
+
+    static int editDistance(String a, String b) {
+        int m = a.length(), n = b.length();
+        int[] prev = new int[n + 1], cur = new int[n + 1];
+        for (int j = 0; j <= n; j++) prev[j] = j;
+        for (int i = 1; i <= m; i++) {
+            cur[0] = i;
+            for (int j = 1; j <= n; j++) {
+                int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
+                cur[j] = Math.min(Math.min(cur[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
+            }
+            int[] tmp = prev; prev = cur; cur = tmp;
+        }
+        return prev[n];
     }
 
     private CharacterReference buildRef(Wiki wiki, String pageTitle, String canonicalName, List<String> pureLines) {
@@ -201,10 +247,10 @@ public class QuoteReferenceResolver {
         return t;
     }
 
-    private List<String> searchTitles(String base, String query, int limit) throws Exception {
+    private List<String> searchTitles(String base, String query, int limit, long deadlineMs) throws Exception {
         String url = base + "/api.php?action=query&list=search&format=json&formatversion=2&srlimit=" + limit + "&srsearch="
                 + URLEncoder.encode(query, StandardCharsets.UTF_8);
-        JsonNode arr = getJson(url).path("query").path("search");
+        JsonNode arr = getJson(url, deadlineMs).path("query").path("search");
         List<String> out = new ArrayList<>();
         if (arr.isArray()) {
             for (JsonNode n : arr) {
@@ -224,15 +270,17 @@ public class QuoteReferenceResolver {
         return true;
     }
 
-    private String fetchWikitext(String base, String page) throws Exception {
+    private String fetchWikitext(String base, String page, long deadlineMs) throws Exception {
         String url = base + "/api.php?action=parse&prop=wikitext&format=json&formatversion=2&page="
                 + URLEncoder.encode(page, StandardCharsets.UTF_8);
-        return getJson(url).path("parse").path("wikitext").asText("");
+        return getJson(url, deadlineMs).path("parse").path("wikitext").asText("");
     }
 
-    private JsonNode getJson(String url) throws Exception {
+    private JsonNode getJson(String url, long deadlineMs) throws Exception {
+        long remain = timeLeft(deadlineMs);
+        if (remain < 200) throw new IllegalStateException("角色参考检索超出时间预算");
         HttpRequest req = HttpRequest.newBuilder(URI.create(url))
-                .timeout(Duration.ofSeconds(6))
+                .timeout(Duration.ofMillis(Math.min(SINGLE_HTTP_TIMEOUT_MS, remain)))
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
                 .header("Accept", "application/json")
                 .header("Accept-Language", "zh-CN,zh;q=0.9")

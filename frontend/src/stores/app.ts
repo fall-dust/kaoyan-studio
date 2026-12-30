@@ -142,6 +142,23 @@ export const useAppStore = defineStore('app', {
         window.removeEventListener('studio-bg-tasks-refresh', bgRefreshHandler)
         bgRefreshHandler = null
       }
+      // 清空模块级跟踪状态与旧用户缓存列表，避免 SPA 内切换账号后带入上一账号的基线与未完成任务
+      knownRunning.clear()
+      pendingFinishCheck.clear()
+      notifiedFinishKeys.clear()
+      bgInitialLoaded = false
+      this.bgTasks = []
+      this.bgRecent = []
+    },
+    /** SPA 内退出登录（AppShell 卸载）时清理跨用户不应保留的全局缓存与抽屉状态。 */
+    resetSessionState() {
+      this.stopBackgroundTaskPolling()
+      this.stopUndoPolling()
+      this.loadedNav = false
+      this.undoList = []
+      this.dailyPanelShow = false
+      this.dailyPanelJobId = ''
+      this.dailyPanelTab = 'mine'
     },
     /** 每日一句数据变更专用信号（不借用题库全局 refreshTick，避免误触发题库管理/题卡抽屉刷新） */
     notifyDailySaved() {

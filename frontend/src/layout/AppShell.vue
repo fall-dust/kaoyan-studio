@@ -53,6 +53,7 @@ onBeforeUnmount(() => {
   removeAfterEach()
   window.removeEventListener('keydown', onHistKeydown)
   window.removeEventListener('popstate', onHistPop)
+  app.resetSessionState()
 })
 
 /* ================= 布局与多级菜单状态 ================= */

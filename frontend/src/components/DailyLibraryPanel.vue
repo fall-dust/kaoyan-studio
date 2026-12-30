@@ -677,6 +677,11 @@ const genNote = ref('')
 const adoptingGen = ref(false)
 
 const genSelectedCount = computed(() => genCandidates.value.filter(c => c.checked && !c.exists && !c.adopted).length)
+const genSelectableCount = computed(() => genCandidates.value.filter(c => !c.exists && !c.adopted).length)
+const genAllChecked = computed(() => genSelectableCount.value > 0 && genSelectedCount.value === genSelectableCount.value)
+function isOrigUnedited(c: any) {
+  return String(c.text || '').trim() === String(c._origText || c.origText || '').trim()
+}
 const existPoolLabel = computed(() => genTargetScope.value === 'mine' ? '你的专属句库' : '公共句库')
 function similarBrief(s: any) {
   const kind = s.relation === 'contain' ? '局部重合' : '文本相似'
@@ -751,7 +756,7 @@ function applyGenJobSnapshot(job: any, opts?: { silent?: boolean; switchTab?: bo
     const items = Array.isArray(r.items) ? r.items : []
     genCandidates.value = items.map((it: any) => ({
       ...it,
-      _origText: it._origText || String(it.text || ''),
+      _origText: it._origText || it.origText || String(it.text || ''),
       checked: it.adopted || it.exists ? false : (it.checked !== undefined ? !!it.checked : true),
       adopted: !!it.adopted,
       exists: !!it.exists,
@@ -808,7 +813,19 @@ async function restoreJobOnOpen() {
       return
     }
     const job: any = await dailyApi.latestGenJob()
-    if (!job) return
+    if (!job) {
+      // 当前账号没有任何历史生成任务时，清空内存里残留的上一账号/旧任务表单与候选
+      stopGenPolling()
+      genLoading.value = false
+      genPercent.value = 0
+      genJobId.value = ''
+      genCandidates.value = []
+      genNotice.value = ''
+      genError.value = ''
+      genRefSource.value = ''
+      genNote.value = ''
+      return
+    }
     // 若面板已经在展示同一次任务结果，不重复覆盖用户勾选状态；否则恢复后端最新一次（含失败记录）。
     // 普通从「我的句子」入口打开时：旧的成功/失败记录只在后台预填 studio 数据，不强行把用户从当前 Tab 拽走。
     const switchTab = activeTab.value === 'studio' || job.status === 'RUNNING'
@@ -938,9 +955,21 @@ async function adoptParse() {
       })),
       origin: 'import', verified: parseVerified.value, targetScope: genTargetScope.value,
     })
-    chosen.forEach(c => { c.adopted = true; c.checked = false })
+    // 与 AI 候选采纳同一口径：只把后端实际入库的标为已导入，去重/跳过的标回已有或保持未采纳，不虚报
+    const savedCount = new Map<string, number>()
+    for (const it of (r.items || [])) {
+      const k = String(it.text || '').trim()
+      savedCount.set(k, (savedCount.get(k) || 0) + 1)
+    }
+    chosen.forEach(c => {
+      const k = String(c.text || '').trim()
+      const n = savedCount.get(k) || 0
+      c.checked = false
+      if (n > 0) { savedCount.set(k, n - 1); c.adopted = true }
+      else { c.exists = true }
+    })
     const where = genTargetScope.value === 'mine' ? '我的私有句库' : '全站公共句库'
-    message.success(`导入成功 ${r.saved} 句到${where}${r.duplicates ? `，跳过重复 ${r.duplicates} 句` : ''}`)
+    message.success(`导入成功 ${r.saved} 句到${where}${r.duplicates ? `，跳过重复 ${r.duplicates} 句` : ''}${r.skipped ? `，${r.skipped} 句未通过校验跳过` : ''}`)
     await refreshLists(true)
   } catch {} finally { adoptingParse.value = false }
 }
@@ -1222,7 +1251,7 @@ onBeforeUnmount(stopGenPolling)
 
                 <div v-if="genCandidates.length" style="margin-top: 14px">
                   <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px">
-                    <NSpace :size="10"><NCheckbox @update:value="toggleAllGen">全选未入库</NCheckbox><span class="muted-sm">已选 {{ genSelectedCount }} 条</span></NSpace>
+                    <NSpace :size="10"><NCheckbox :checked="genAllChecked" :disabled="!genSelectableCount" @update:value="toggleAllGen">全选未入库</NCheckbox><span class="muted-sm">已选 {{ genSelectedCount }} 条</span></NSpace>
                     <NButton size="small" type="success" :disabled="!genSelectedCount" :loading="adoptingGen" @click="adoptGen">
                       采纳到{{ genTargetScope === 'mine' ? '我的句库' : '公共库' }}{{ genTargetScope === 'public' && genAutoCheck && canAi ? '并 AI 核对' : '（标待核）' }}
                     </NButton>
@@ -1234,7 +1263,8 @@ onBeforeUnmount(stopGenPolling)
                       </NCheckbox>
                     </div>
                     <div v-if="(!c.exists && c.inPublic) || (c.grounded && !c.adopted && !c.exists) || (!c.exists && c.similars && c.similars.length)" style="margin-top: 6px; display:flex; flex-wrap:wrap; gap:4px; align-items:center">
-                      <NTag v-if="c.grounded && !c.adopted && !c.exists" size="tiny" type="success" :bordered="false">逐字核对原台词</NTag>
+                      <NTag v-if="c.grounded && !c.adopted && !c.exists && isOrigUnedited(c)" size="tiny" type="success" :bordered="false">逐字核对原台词</NTag>
+                      <NTag v-else-if="c.grounded && !c.adopted && !c.exists && !isOrigUnedited(c)" size="tiny" type="warning" :bordered="false">已修改原句文本，将按新文本入库</NTag>
                       <NTag v-if="!c.exists && c.inPublic" size="tiny" type="info" :bordered="false">公共库已有，采纳即收为私有副本</NTag>
                       <NTooltip v-if="!c.exists && c.similars && c.similars.length">
                         <template #trigger><NTag size="tiny" type="warning" :bordered="false">疑似近似公共句（{{ c.similars[0].similarity }}%）</NTag></template>

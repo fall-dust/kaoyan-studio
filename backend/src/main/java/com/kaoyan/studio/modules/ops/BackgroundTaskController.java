@@ -11,8 +11,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 后台耗时任务总入口：顶栏进度入口轮询此接口，只返回当前用户正在运行的任务。
- * 目前聚合：AI 精讲单题运行、批量 AI 精讲、每日一句后台自动核对；后续新增后台任务可在此扩展。
+ * 后台耗时任务总入口：顶栏任务中心轮询此接口，返回当前用户正在运行的任务与最近完成的生成记录。
+ * 目前聚合：AI 精讲单题运行、批量 AI 精讲、每日一句 AI 生成候选与后台自动核对；后续新增后台任务可在此扩展。
  */
 @RestController
 public class BackgroundTaskController {
