@@ -21,8 +21,8 @@ public class MybatisPlusConfig {
 
     /** 仅对严格以 uid 列做归属且主要为单表查询的用户私有表启用官方多租户插件 */
     private static final Set<String> UID_TENANT_TABLES = Set.of(
-            "answer_record", "practice_attempt", "drill_state", "drill_progress",
-            "study_time_log", "paper_score", "ai_chat_session"
+            "answer_record", "practice_attempt", "drill_state",
+            "study_time_log", "ai_chat_session"
     );
 
     @Bean

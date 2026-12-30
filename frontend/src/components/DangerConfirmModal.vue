@@ -15,7 +15,6 @@ const impactEntries = computed(() => {
     viewCount: '涉及视图（个）',
     menuCount: '撤下的菜单入口（个）',
     sessionCount: '一并清除的作答批次（个）',
-    drillProgressCount: '一并清除的复现进度（条）',
     groupCount: '分组（个）',
     mountCount: '挂载关系（条）',
     targetBankCount: '目标题库（个）',

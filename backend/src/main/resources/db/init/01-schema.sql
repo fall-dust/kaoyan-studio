@@ -324,75 +324,12 @@ CREATE TABLE `studio_daily_user_pref` (
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `studio_drill_progress` (
-  `uid` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
-  `view_id` bigint NOT NULL,
-  `queue_json` json DEFAULT NULL,
-  `current_qid` varchar(80) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
-  `round_no` int NOT NULL DEFAULT '1',
-  `finished` tinyint(1) NOT NULL DEFAULT '0',
-  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  PRIMARY KEY (`uid`,`view_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='已废弃：旧版按 view_id 的复现进度，V28 起由 studio_drill_round / item 取代';
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `studio_drill_round` (
-  `id` bigint NOT NULL AUTO_INCREMENT,
-  `uid` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
-  `round_no` int NOT NULL COMMENT '按 (uid, subject_code) 递增的轮次号；0 为迁移归档轮',
-  `subject_code` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '科目代码：408 / math / db / english（不跨科）',
-  `source_type` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'POOL' COMMENT 'POOL / VIEW / BANK',
-  `source_key` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'POOL' COMMENT '同一来源的复现键，如 POOL、VIEW:12、BANK:3',
-  `source_label` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
-  `view_id` bigint DEFAULT NULL,
-  `bank_id` bigint DEFAULT NULL,
-  `status` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'ACTIVE' COMMENT 'ACTIVE / FINISHED / SUPERSEDED',
-  `total_count` int NOT NULL DEFAULT '0',
-  `ok_count` int NOT NULL DEFAULT '0',
-  `wrong_count` int NOT NULL DEFAULT '0',
-  `skip_count` int NOT NULL DEFAULT '0',
-  `unseen_count` int NOT NULL DEFAULT '0',
-  `graded_count` int NOT NULL DEFAULT '0',
-  `earned_score` decimal(10,2) NOT NULL DEFAULT '0.00',
-  `full_score` decimal(10,2) NOT NULL DEFAULT '0.00',
-  `pdf_url` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
-  `note` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
-  `started_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  `finished_at` datetime(3) DEFAULT NULL,
-  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_drill_round_sub_no` (`uid`,`subject_code`,`round_no`),
-  KEY `idx_drill_round_source` (`uid`,`source_key`,`status`),
-  KEY `idx_drill_round_view` (`view_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='错题复现轮次';
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `studio_drill_round_item` (
-  `id` bigint NOT NULL AUTO_INCREMENT,
-  `round_id` bigint NOT NULL,
-  `question_id` bigint NOT NULL,
-  `seq_no` int NOT NULL DEFAULT '1',
-  `label` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
-  `max_score` decimal(6,2) NOT NULL DEFAULT '10.00',
-  `state` varchar(12) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'UNSEEN',
-  `got_score` decimal(6,2) DEFAULT NULL,
-  `user_answer` mediumtext CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
-  `images_json` json DEFAULT NULL,
-  `review_json` json DEFAULT NULL,
-  `note_md` mediumtext CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
-  `judged_at` datetime(3) DEFAULT NULL,
-  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_drill_round_q` (`round_id`,`question_id`),
-  KEY `idx_drill_round_item_q` (`question_id`,`state`),
-  CONSTRAINT `fk_dri_q` FOREIGN KEY (`question_id`) REFERENCES `studio_question` (`id`) ON DELETE CASCADE,
-  CONSTRAINT `fk_dri_round` FOREIGN KEY (`round_id`) REFERENCES `studio_drill_round` (`id`) ON DELETE CASCADE,
-  CONSTRAINT `chk_drill_item_state` CHECK ((`state` in (_utf8mb4'UNSEEN',_utf8mb4'OK',_utf8mb4'WRONG',_utf8mb4'SKIP')))
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='错题复现轮次明细与本轮四态';
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
@@ -1199,27 +1136,9 @@ CREATE TABLE `studio_wrong_pool_item` (
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `z_archive_studio_view_bank` (
-  `view_id` bigint NOT NULL,
-  `bank_id` bigint NOT NULL,
-  `sort_order` int NOT NULL DEFAULT '0',
-  PRIMARY KEY (`view_id`,`bank_id`),
-  KEY `fk_vb_bank` (`bank_id`),
-  CONSTRAINT `fk_vb_bank` FOREIGN KEY (`bank_id`) REFERENCES `studio_bank` (`id`) ON DELETE CASCADE,
-  CONSTRAINT `fk_vb_view` FOREIGN KEY (`view_id`) REFERENCES `studio_view_def` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `z_archive_studio_view_question` (
-  `view_id` bigint NOT NULL,
-  `question_id` bigint NOT NULL,
-  `sort_order` int NOT NULL DEFAULT '0',
-  PRIMARY KEY (`view_id`,`question_id`),
-  KEY `fk_vq_q` (`question_id`),
-  CONSTRAINT `fk_vq_q` FOREIGN KEY (`question_id`) REFERENCES `studio_question` (`id`) ON DELETE CASCADE,
-  CONSTRAINT `fk_vq_view` FOREIGN KEY (`view_id`) REFERENCES `studio_view_def` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 

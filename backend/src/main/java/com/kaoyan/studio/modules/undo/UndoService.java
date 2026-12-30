@@ -219,9 +219,7 @@ public class UndoService {
                 String vIn = inSql(vids);
                 Object[] vArgs = vids.toArray();
                 Long sessionCount = jdbc.queryForObject("SELECT COUNT(*) FROM studio_study_session WHERE view_id IN " + vIn, Long.class, vArgs);
-                Long drillCount = jdbc.queryForObject("SELECT COUNT(*) FROM studio_drill_progress WHERE view_id IN " + vIn, Long.class, vArgs);
                 impact.put("sessionCount", sessionCount == null ? 0L : sessionCount);
-                impact.put("drillProgressCount", drillCount == null ? 0L : drillCount);
                 List<String> delViewNames = jdbc.queryForList("SELECT name FROM studio_view_def WHERE id IN " + vIn, String.class, vArgs);
                 summary = "删除视图" + briefNames(delViewNames, 2) + (menuIds.isEmpty() ? "" : "，并撤下 " + menuIds.size() + " 个菜单入口");
                 warning = (menuIds.isEmpty()
@@ -421,7 +419,7 @@ public class UndoService {
                 // 3) 活跃外键关系：显式清理并快照，不能只靠外键级联（否则撤回无法还原）。
                 String[] childTables = {
                         "studio_bank_item", "studio_view_item", "studio_question_tag", "studio_question_user_meta",
-                        "studio_wrong_pool_item", "studio_drill_round_item", "studio_fav_item", "studio_note_question",
+                        "studio_wrong_pool_item", "studio_fav_item", "studio_note_question",
                         "studio_share_pack_import_item",
                         "studio_answer_record", "studio_practice_attempt", "studio_drill_state"
                 };
@@ -526,17 +524,7 @@ public class UndoService {
                 }
                 jdbc.update("DELETE FROM studio_study_session WHERE view_id IN " + in, vArgs);
 
-                // 2) 视图级复现进度
-                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM studio_drill_progress WHERE view_id IN " + in, vArgs), "studio_drill_progress");
-                jdbc.update("DELETE FROM studio_drill_progress WHERE view_id IN " + in, vArgs);
-
-                // 3) 仍带外键引用 studio_view_def 的归档挂载/题单表（删除避免 FK 报错，快照保证撤回可完整还原）
-                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM z_archive_studio_view_bank WHERE view_id IN " + in, vArgs), "z_archive_studio_view_bank");
-                jdbc.update("DELETE FROM z_archive_studio_view_bank WHERE view_id IN " + in, vArgs);
-                snapshots.merge(deleted, jdbc.queryForList("SELECT * FROM z_archive_studio_view_question WHERE view_id IN " + in, vArgs), "z_archive_studio_view_question");
-                jdbc.update("DELETE FROM z_archive_studio_view_question WHERE view_id IN " + in, vArgs);
-
-                // 4) 菜单入口：精准匹配实际跳转指向本视图的叶子菜单；其下保留的子菜单先提升一层避免 parent_id 孤儿
+                // 2) 菜单入口：精准匹配实际跳转指向本视图的叶子菜单；其下保留的子菜单先提升一层避免 parent_id 孤儿
                 Set<Long> menuIds = findMenuIdsForViews(vids);
                 if (!menuIds.isEmpty()) {
                     List<Object> mArgs = new ArrayList<>(menuIds);

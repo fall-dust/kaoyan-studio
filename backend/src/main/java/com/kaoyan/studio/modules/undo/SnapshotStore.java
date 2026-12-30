@@ -36,11 +36,8 @@ public class SnapshotStore {
         PK_MAP.put("studio_view_def", List.of("id"));
         PK_MAP.put("studio_view_source", List.of("view_id", "bank_id"));
         PK_MAP.put("studio_view_item", List.of("view_id", "question_id"));
-        PK_MAP.put("z_archive_studio_view_bank", List.of("view_id", "bank_id"));
-        PK_MAP.put("z_archive_studio_view_question", List.of("view_id", "question_id"));
         PK_MAP.put("studio_study_session", List.of("id"));
         PK_MAP.put("studio_study_session_item", List.of("id"));
-        PK_MAP.put("studio_drill_progress", List.of("uid", "view_id"));
         PK_MAP.put("studio_tag_category", List.of("id"));
         PK_MAP.put("studio_tag", List.of("id"));
         PK_MAP.put("studio_question_tag", List.of("uid", "question_id", "tag_id"));
@@ -49,8 +46,6 @@ public class SnapshotStore {
         PK_MAP.put("studio_answer_record", List.of("uid", "question_id"));
         PK_MAP.put("studio_practice_attempt", List.of("id"));
         PK_MAP.put("studio_drill_state", List.of("uid", "question_id"));
-        PK_MAP.put("studio_drill_round", List.of("id"));
-        PK_MAP.put("studio_drill_round_item", List.of("id"));
         PK_MAP.put("studio_menu_node", List.of("id"));
         PK_MAP.put("studio_daily_category", List.of("id"));
         PK_MAP.put("studio_daily_line", List.of("id"));
