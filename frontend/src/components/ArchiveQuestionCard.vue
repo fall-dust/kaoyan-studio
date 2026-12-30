@@ -629,6 +629,7 @@ function onHeaderClick() { emit('toggle') }
               :value="textDraftInput"
               :type="isMultiLineInput ? 'textarea' : 'text'"
               :rows="isMultiLineInput ? 4 : 1"
+              show-count
               :placeholder="drillIsChoice ? '填写选项字母（多选连写如 AC）' : (isMultiLineInput ? '输入作答过程或关键步骤，支持 Markdown，也可直接粘贴截图（自动保存）…' : '填写答案（多空按顺序分隔），支持粘贴/拖入图片，自动保存…')"
               @update:value="onTextAnswer"
             />
@@ -941,7 +942,7 @@ function onHeaderClick() { emit('toggle') }
 .aq-head-ops { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 
 .aq-loading { padding: 24px; }
-.aq-split { --aq-col-h: min(42vh, 380px); display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 0; align-items: stretch; }
+.aq-split { --aq-col-h: min(54vh, 480px); display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 0; align-items: stretch; }
 @media (max-width: 1180px) { .aq-split { grid-template-columns: minmax(0, 1fr); } .aq-mod-col { border-left: none !important; border-top: 1px solid var(--border-soft); } .aq-stem-col, .aq-mod-col { height: auto; max-height: var(--aq-col-h); } }
 .aq-stem-col { box-sizing: border-box; display: flex; flex-direction: column; height: var(--aq-col-h); min-height: 0; padding: 14px 18px; border-right: 1px dashed var(--border-soft); min-width: 0; }
 .aq-stem-col > .aq-col-title { flex-shrink: 0; }

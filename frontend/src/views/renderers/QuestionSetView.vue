@@ -1537,8 +1537,9 @@ onBeforeUnmount(() => {
           </div>
         </NAlert>
 
-        <div v-if="mainTab === 'paper'" class="paper-card qs-filter">
-            <div v-if="viewRenderCfg.showFilters" class="qs-pills">
+        <div ref="qsStickyRef" class="qs-sticky">
+          <div class="paper-card qs-filter">
+            <div v-if="mainTab === 'paper' && viewRenderCfg.showFilters" class="qs-pills">
               <button
                 v-for="t in filterTabs" :key="t.key" type="button" class="qs-pill"
                 :class="{ on: filterKey === t.key }"
@@ -1549,12 +1550,77 @@ onBeforeUnmount(() => {
               </button>
               <NButton v-if="!isBlindFirstBrush" size="tiny" quaternary type="primary" @click="goGlobalPool">全部错题池（{{ poolTotalCount }}）→</NButton>
             </div>
+            <div v-else-if="mainTab !== 'paper'" class="muted-sm" style="font-weight:600; padding:0 4px">
+              {{ mainTab === 'drill' ? '错题复现' : '批次与报告' }}
+            </div>
             <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap">
-              <NInput v-model:value="kw" size="small" clearable placeholder="搜索题号 / 题干" style="width:180px" />
-              <NButton size="tiny" quaternary @click="setExpandAll(true)">全展开</NButton>
-              <NButton size="tiny" quaternary @click="setExpandAll(false)">全收起</NButton>
-              <NButton v-if="canWriteContent && !isBlindFirstBrush" size="tiny" quaternary :loading="batchGen.running" :disabled="batchGen.running" title="一键为本视图未生成 AI 解析的题目生成精讲；正在生成的题号会在答题卡发出紫色光效" @click="generateAllAi">{{ batchGen.running ? 'AI 解析中…' : 'AI 解析' }}</NButton>
-              <NButton size="tiny" quaternary class="mobile-sheet-btn" @click="showSheetMobile = true">答题卡</NButton>
+              <template v-if="mainTab === 'paper'">
+                <NInput v-model:value="kw" size="small" clearable placeholder="搜索题号 / 题干" style="width:180px" />
+                <NButton size="tiny" quaternary @click="setExpandAll(true)">全展开</NButton>
+                <NButton size="tiny" quaternary @click="setExpandAll(false)">全收起</NButton>
+                <NButton v-if="canWriteContent && !isBlindFirstBrush" size="tiny" quaternary :loading="batchGen.running" :disabled="batchGen.running" title="一键为本视图未生成 AI 解析的题目生成精讲；正在生成的题号会在答题卡发出紫色光效" @click="generateAllAi">{{ batchGen.running ? 'AI 解析中…' : 'AI 解析' }}</NButton>
+                <NButton size="tiny" quaternary class="mobile-sheet-btn" @click="showSheetMobile = true">答题卡</NButton>
+              </template>
+              <span v-if="viewRenderCfg.showStats" class="qs-sticky-stats" :title="`已答 ${answeredCount}/${totalQ} · 已判 ${gradedCount}/${totalQ} · 得分 ${earnedScore}/${batchMaxScore}`">
+                已判 <b>{{ gradedCount }}</b>/{{ totalQ }} · 得分 <b class="qs-score-num">{{ earnedScore }}</b>/{{ batchMaxScore }}
+              </span>
+              <span v-if="aiGradeState" class="qs-sticky-stats" style="display:inline-flex; align-items:center; gap:6px">
+                <NProgress type="line" size="small" style="width:64px" :percentage="Math.round((aiGradeState.done / Math.max(1, aiGradeState.total)) * 100)" :show-indicator="false" />
+                判卷 {{ aiGradeState.done }}/{{ aiGradeState.total }}
+              </span>
+              <NPopover :show="headOpsPopShow" trigger="click" placement="bottom-end" style="width:auto; max-width:calc(100vw - 24px)" @update:show="headOpsPopShow = $event">
+                <template #trigger>
+                  <NButton size="small" type="primary" secondary title="展开批次切换、页签切换与判卷/封存操作（完整卷头已向上滚动让位，此处随时可用）">
+                    批次与操作 <AppIcon name="ChevronDown" :size="13" style="margin-left:4px" />
+                  </NButton>
+                </template>
+                <div class="qs-head-pop">
+                  <div class="qs-head-pop-head">
+                    <span class="qs-head-pop-title" :title="viewTitle">{{ viewTitle }}</span>
+                    <NTag size="small" :type="headStatusType" :bordered="false" style="flex-shrink:0">{{ headStatusText }}</NTag>
+                  </div>
+                  <div v-if="viewRenderCfg.showStats" class="qs-inline-stats">
+                    <span>已答 <b>{{ answeredCount }}</b>/{{ totalQ }}</span>
+                    <span>已判 <b>{{ gradedCount }}</b>/{{ totalQ }}</span>
+                    <span>得分 <b class="qs-score-num">{{ earnedScore }}</b>/{{ batchMaxScore }}</span>
+                    <span v-if="statCounts.right || statCounts.part || statCounts.wrong" class="qs-inline-split">
+                      <span class="qs-c-ok">对 {{ statCounts.right }}</span> · <span class="qs-c-warn">部 {{ statCounts.part }}</span> · <span class="qs-c-bad">错 {{ statCounts.wrong }}</span>
+                    </span>
+                  </div>
+                  <NSelect
+                    v-if="sessionList.length"
+                    size="small" style="width:100%"
+                    :value="activeSessionId"
+                    :options="sessionOptions"
+                    :node-props="sessionOptionNodeProps"
+                    placeholder="选择作答批次"
+                    @update:value="onPopSelectBatch"
+                  />
+                  <NRadioGroup :value="mainTab" size="small" style="width:100%" @update:value="onPopMainTab">
+                    <NRadioButton value="paper" style="flex:1; text-align:center">作答研习</NRadioButton>
+                    <NRadioButton value="drill" style="flex:1; text-align:center" :title="hasSealedFirst ? '错题复现' : '首刷封存后开放错题复现'">错题复现</NRadioButton>
+                    <NRadioButton value="batches" style="flex:1; text-align:center">批次与报告（{{ sessionList.length }}）</NRadioButton>
+                  </NRadioGroup>
+                  <div class="qs-head-pop-btns">
+                    <NButtonGroup v-if="canWriteBatch">
+                      <NButton size="small" type="primary" :loading="gradingAll" :disabled="gradingAll" @click="headOpsPopShow = false; runBatchGrading('ungraded')">
+                        {{ gradingAll ? '判卷中…' : `判卷${ungradedAnsweredCount ? `（待判 ${ungradedAnsweredCount}）` : ''}` }}
+                      </NButton>
+                      <NDropdown trigger="click" placement="bottom-end" :options="gradeMenuOptions" @select="onGradeMenuSelect">
+                        <NButton size="small" type="primary" title="选择判卷范围" aria-label="选择判卷范围">
+                          <template #icon><AppIcon name="ChevronDown" :size="14" /></template>
+                        </NButton>
+                      </NDropdown>
+                    </NButtonGroup>
+                    <NButton v-if="activeSessionId && !isSealedCurrent" size="small" type="warning" secondary @click="headOpsPopShow = false; sealSessionById(Number(activeSessionId))">{{ activeSessionIsUnsealedFirst ? '封存首刷' : '封存本轮研习' }}</NButton>
+                    <NButton v-if="!canWriteBatch" size="small" type="primary" :loading="batchActionLoading" title="开启下一轮研习（需先封存当前轮次）" @click="headOpsPopShow = false; startStudyBatch(true)">开启研习重刷</NButton>
+                    <NDropdown trigger="click" placement="bottom-end" :options="moreMenuOptions" @select="onMoreSelect">
+                      <NButton size="small" quaternary>更多</NButton>
+                    </NDropdown>
+                    <NButton size="small" quaternary type="primary" title="平滑滚动回页面顶部的完整试卷面板" @click="scrollToFullHead">回到完整卷头</NButton>
+                  </div>
+                </div>
+              </NPopover>
             </div>
           </div>
         </div>
@@ -1789,11 +1855,15 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* 顶部标题/页签/统计与筛选栏整体吸顶：滚动题卡时始终可见；高度由 ResizeObserver 写入 --qs-sticky-h 供锚点与答题卡联动 */
+/* 轻量筛选与批次操作工具条吸顶；完整卷头在文档流中自然滚动让位。高度由 ResizeObserver 写入 --qs-sticky-h 供锚点与答题卡联动 */
 .qs-sticky { position: sticky; top: 0; z-index: 60; background: var(--paper-bg); padding: 8px 0 0; margin: -8px 0 12px; }
-.qs-sticky .qs-head { margin-bottom: 10px; }
 .qs-sticky .qs-filter { margin-bottom: 0; }
-.qs-sticky :deep(.n-alert) { margin-bottom: 10px; }
+.qs-sticky-stats { font-size: 12px; color: var(--ink-secondary); white-space: nowrap; }
+.qs-sticky-stats b { color: var(--ink-primary); }
+.qs-head-pop { display: flex; flex-direction: column; gap: 10px; width: min(390px, calc(100vw - 48px)); }
+.qs-head-pop-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.qs-head-pop-title { font-weight: 600; color: var(--ink-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qs-head-pop-btns { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .qs-head { padding: 16px 20px 12px; margin-bottom: 12px; }
 .qs-head-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .qs-title { margin: 0; font-size: 19px; line-height: 1.3; }
