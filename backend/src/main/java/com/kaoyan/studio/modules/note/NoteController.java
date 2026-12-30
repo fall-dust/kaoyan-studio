@@ -1,6 +1,7 @@
 package com.kaoyan.studio.modules.note;
 
 import com.kaoyan.studio.common.ApiResult;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
@@ -11,6 +12,7 @@ import java.util.Map;
  */
 @RestController
 @RequestMapping("/api/note")
+@PreAuthorize("hasAuthority('study:self')")
 public class NoteController {
     private final NoteService note;
 

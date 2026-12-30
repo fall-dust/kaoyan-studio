@@ -294,5 +294,103 @@ class RbacGovernanceUnitTest {
         verify(userMapper).clearLockById("u100");
         verify(userMapper, never()).updateById(any(SysUser.class));
     }
+
+    private void bindPrivilegedRoleTo(String uid, long rid, String permCode) {
+        when(userMapper.selectById(uid)).thenReturn(user(uid, "target_" + uid, "ACTIVE"));
+        when(roleMapper.findRoleIdsByUserId(uid)).thenReturn(List.of(rid));
+        when(permMapper.findPermCodesByRoleId(rid)).thenReturn(List.of(permCode));
+        when(roleMapper.findRoleCodesByUserId(uid)).thenReturn(List.of("CUSTOM_ADMIN"));
+    }
+
+    @Test
+    void userManageOnlyCannotHijackOrDisableOrKickPrivilegedRoleAccount() {
+        callAs("um1", "useradmin", "user:manage");
+        bindPrivilegedRoleTo("admX", 88L, "system:admin");
+
+        BizException exReset = assertThrows(BizException.class, () -> service.resetPassword("admX", null));
+        assertEquals(403, exReset.getCode());
+        BizException exDis = assertThrows(BizException.class, () -> service.updateUser("admX", Map.of("status", "DISABLED")));
+        assertEquals(403, exDis.getCode());
+        BizException exName = assertThrows(BizException.class, () -> service.updateUser("admX", Map.of("displayName", "hijacked")));
+        assertEquals(403, exName.getCode());
+        BizException exKick = assertThrows(BizException.class, () -> service.kickManagedUser("admX"));
+        assertEquals(403, exKick.getCode());
+        BizException exUnlock = assertThrows(BizException.class, () -> service.unlockUser("admX"));
+        assertEquals(403, exUnlock.getCode());
+
+        verify(userMapper, never()).updateById(any(SysUser.class));
+        verify(userMapper, never()).clearLockById(anyString());
+        verify(service, never()).kickUser("admX");
+    }
+
+    @Test
+    void userManageOnlyAlsoBlockedForTargetsHoldingUserManageOrRoleManage() {
+        callAs("um1", "useradmin", "user:manage");
+        bindPrivilegedRoleTo("um2", 89L, "user:manage");
+        assertEquals(403, assertThrows(BizException.class, () -> service.resetPassword("um2", "NewStrong123")).getCode());
+        verify(userMapper, never()).updateById(any(SysUser.class));
+    }
+
+    @Test
+    void superAdminCanMaintainNonOwnerPrivilegedRoleAccount() {
+        callAs("super1", "owner", "system:admin", "user:manage");
+        bindPrivilegedRoleTo("admX", 88L, "system:admin");
+        service.resetPassword("admX", "BrandNewPass99");
+        verify(userMapper).updateById(any(SysUser.class));
+        service.unlockUser("admX");
+        verify(userMapper, times(2)).clearLockById("admX");
+    }
+
+    @Test
+    void roleManageCannotRemovePrivilegedRoleOrStripAllRoles() {
+        callAs("rm1", "roleadmin", "role:manage");
+        SysRole privRole = role(55L, "SUPER_X", false);
+        when(roleMapper.selectBatchIds(anyCollection())).thenReturn(List.of(privRole));
+        when(permMapper.findPermCodesByRoleId(55L)).thenReturn(List.of("system:admin"));
+        when(userMapper.selectById("admX")).thenReturn(user("admX", "admX", "ACTIVE"));
+        when(roleMapper.findRoleIdsByUserId("admX")).thenReturn(List.of(55L));
+
+        BizException ex = assertThrows(BizException.class,
+                () -> service.updateUser("admX", Map.of("roleIds", List.of())));
+        assertEquals(403, ex.getCode());
+        verify(roleMapper, never()).clearUserRoles(anyString());
+        verify(userMapper, never()).updateById(any(SysUser.class));
+
+        // 增删普通角色时不含高管码角色变动，仍允许
+        SysRole normalRole = role(56L, "NORMAL_X", false);
+        when(roleMapper.selectBatchIds(anyCollection())).thenReturn(List.of(privRole, normalRole));
+        when(permMapper.findPermCodesByRoleId(56L)).thenReturn(List.of("audit:read"));
+        service.updateUser("admX", Map.of("roleIds", List.of(55L, 56L)));
+        verify(roleMapper).clearUserRoles("admX");
+    }
+
+    @Test
+    void roleManageOnlyCannotChangeDisplayNameOrEmail() {
+        callAs("rm1", "roleadmin", "role:manage");
+        when(userMapper.selectById("u2")).thenReturn(user("u2", "learner2", "ACTIVE"));
+        BizException ex = assertThrows(BizException.class,
+                () -> service.updateUser("u2", Map.of("displayName", "改名攻击", "email", "a@b.com")));
+        assertEquals(403, ex.getCode());
+        verify(userMapper, never()).updateById(any(SysUser.class));
+    }
+
+    @Test
+    void createUserDefaultsMustChangeTrueUnlessExplicitlyFalse() {
+        callAs("um1", "useradmin", "user:manage");
+        when(roleMapper.selectList(any())).thenReturn(List.of(role(3L, "LEARNER", true)));
+
+        service.createUser(Map.of("username", "newadminmade", "password", "StrongPass123"));
+        ArgumentCaptor<SysUser> cap = ArgumentCaptor.forClass(SysUser.class);
+        verify(userMapper).insert(cap.capture());
+        assertEquals(Boolean.TRUE, cap.getValue().getMustChange(), "管理员建号默认强制首登改密");
+
+        Map<String, Object> body2 = new HashMap<>();
+        body2.put("username", "explicitnoc");
+        body2.put("password", "StrongPass123");
+        body2.put("mustChange", false);
+        service.createUser(body2);
+        verify(userMapper, times(2)).insert(cap.capture());
+        assertEquals(Boolean.FALSE, cap.getValue().getMustChange(), "显式传 mustChange=false 时尊重调用方");
+    }
 }
 

@@ -119,6 +119,7 @@ public class AuthController {
         }
 
         if (existing != null) {
+            userMapper.clearLockById(existing.getId());
             existing.setFailedCount(0);
             existing.setLockedUntil(null);
             existing.setLastLoginAt(LocalDateTime.now());

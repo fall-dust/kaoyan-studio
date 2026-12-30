@@ -592,7 +592,7 @@ const globalQuickItems = [
   { label: '视图管理', to: '/views', viewKey: 'views', icon: 'Layers', permsAny: null as string[] | null },
   { label: '菜单管理', to: '/menus', viewKey: 'menus', icon: 'Menu', permsAny: null as string[] | null },
   { label: '错题复现', to: '/drill', viewKey: 'drill', icon: 'RotateCcw', permsAny: null as string[] | null },
-  { label: '权限与子系统治理', to: '/system', viewKey: 'system', icon: 'Shield', permsAny: ['user:manage', 'role:manage', 'system:admin'] as string[] | null },
+  { label: '权限与子系统治理', to: '/system', viewKey: 'system', icon: 'Shield', permsAny: ['user:manage', 'role:manage', 'audit:read', 'ops:system', 'system:admin'] as string[] | null },
 ]
 const visibleGlobalQuickItems = computed(() =>
   globalQuickItems.filter(q => !q.permsAny || q.permsAny.some(p => auth.hasPerm(p))),
@@ -611,18 +611,28 @@ function onAdminMenuSelect(key: string) {
   if (key.startsWith('go:')) router.push(key.slice(3))
 }
 
-const settingsMenuOptions = computed(() => [
-  { label: '收藏（题目星标与收藏夹）', key: 'go:/favorites', icon: renderNavIcon('Star') },
-  { label: '笔记（与题目绑定）', key: 'go:/notes', icon: renderNavIcon('NotebookPen') },
-  { type: 'divider', key: 'd0' },
-  { label: '主题中心（切换书斋主题）', key: 'go:/theme', icon: renderNavIcon('Palette') },
-  { label: 'AI 工坊', key: 'go:/ai/studio', icon: renderNavIcon('KeyRound') },
-  { label: '我的 AI 提示词', key: 'go:/my/prompts', icon: renderNavIcon('Wand2') },
-  { label: 'AI 工作台', key: 'go:/ai/chat', icon: renderNavIcon('Sparkles') },
-  { type: 'divider', key: 'd1' },
-  { label: '空间显示与隐藏…', key: 'space-vis', icon: renderNavIcon('Layers') },
-  { label: '浏览全部功能与未挂载视图', key: 'all-func', icon: renderNavIcon('Layers') },
-])
+const settingsMenuOptions = computed(() => {
+  const canUseAi = auth.hasPerm('ai:use')
+  const aiItems: any[] = []
+  if (canUseAi) {
+    aiItems.push({ label: 'AI 工坊', key: 'go:/ai/studio', icon: renderNavIcon('KeyRound') })
+  }
+  aiItems.push({ label: '我的 AI 提示词', key: 'go:/my/prompts', icon: renderNavIcon('Wand2') })
+  if (canUseAi) {
+    aiItems.push({ label: 'AI 工作台', key: 'go:/ai/chat', icon: renderNavIcon('Sparkles') })
+  }
+  const opts: any[] = [
+    { label: '收藏（题目星标与收藏夹）', key: 'go:/favorites', icon: renderNavIcon('Star') },
+    { label: '笔记（与题目绑定）', key: 'go:/notes', icon: renderNavIcon('NotebookPen') },
+    { type: 'divider', key: 'd0' },
+    { label: '主题中心（切换书斋主题）', key: 'go:/theme', icon: renderNavIcon('Palette') },
+    ...aiItems,
+    { type: 'divider', key: 'd1' },
+    { label: '空间显示与隐藏…', key: 'space-vis', icon: renderNavIcon('Layers') },
+    { label: '浏览全部功能与未挂载视图', key: 'all-func', icon: renderNavIcon('Layers') },
+  ]
+  return opts
+})
 function onSettingsMenuSelect(key: string) {
   if (key === 'space-vis') { spaceVisModalShow.value = true; return }
   if (key === 'all-func') { allFuncDrawerOpen.value = true; return }
@@ -874,7 +884,7 @@ function doSearch() {
 
       <!-- 底部轻栏：AI / 视图库 / 主题中心（合并到 1 行 3 个轻入口，不占空间轨） -->
       <div class="mp-foot">
-        <button type="button" class="mp-foot-ai" title="AI 工作台（跨空间通用）" @click="router.push('/ai/chat')">
+        <button v-if="auth.hasPerm('ai:use')" type="button" class="mp-foot-ai" title="AI 工作台（跨空间通用）" @click="router.push('/ai/chat')">
           <AppIcon name="Sparkles" :size="14" /><span>AI 工作台</span>
         </button>
         <NTooltip placement="top">

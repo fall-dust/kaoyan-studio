@@ -71,6 +71,16 @@ public class SecurityConfig {
             .exceptionHandling(ex -> ex
                 .authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED))
             )
+            .headers(h -> h
+                .contentTypeOptions(org.springframework.security.config.Customizer.withDefaults())
+                // 用户上传目录统一禁脚本执行（SVG 矢量题图仍可在 <img> 中正常显示，直接打开 URL 不会执行脚本/发起外链）
+                .addHeaderWriter((req, res) -> {
+                    String uri = req.getRequestURI();
+                    if (uri != null && uri.startsWith("/uploads/")) {
+                        res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:;");
+                    }
+                })
+            )
             .formLogin(AbstractHttpConfigurer::disable)
             .httpBasic(AbstractHttpConfigurer::disable)
             .logout(AbstractHttpConfigurer::disable);

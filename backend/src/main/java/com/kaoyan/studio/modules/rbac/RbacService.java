@@ -85,7 +85,8 @@ public class RbacService {
         u.setDisplayName(displayName.isEmpty() ? username : displayName);
         u.setEmail(body.get("email") == null ? null : String.valueOf(body.get("email")));
         u.setStatus("ACTIVE");
-        u.setMustChange(Boolean.TRUE.equals(body.get("mustChange")));
+        // 管理员建号默认强制首登改密（除非显式指定 mustChange=false）
+        u.setMustChange(!body.containsKey("mustChange") || Boolean.TRUE.equals(body.get("mustChange")));
         u.setFailedCount(0);
         try {
             userMapper.insert(u);
@@ -155,6 +156,10 @@ public class RbacService {
         if (protectedOwner && !isSystemAdmin()) {
             throw new BizException(403, "所有者账号受保护，非超管不可修改其资料或状态");
         }
+        boolean touchesProfileOrStatus = body.get("status") != null || body.get("displayName") != null || body.containsKey("email");
+        if (touchesProfileOrStatus && !isSystemAdmin() && holdsPrivilegedRolePermission(id)) {
+            throw new BizException(403, "目标账号持有角色/用户管理或系统管理权限，仅超管可维护");
+        }
         Set<String> toKick = new LinkedHashSet<>();
 
         if (body.get("status") != null) {
@@ -170,8 +175,11 @@ public class RbacService {
             if (becomingDisabled) toKick.add(id);
             u.setStatus(status);
         }
-        if (body.get("displayName") != null) u.setDisplayName(String.valueOf(body.get("displayName")).trim());
-        if (body.containsKey("email")) u.setEmail(body.get("email") == null ? null : String.valueOf(body.get("email")));
+        if (body.get("displayName") != null || body.containsKey("email")) {
+            if (!canUserManage) throw new BizException(403, "修改账号资料需要用户管理权限");
+            if (body.get("displayName") != null) u.setDisplayName(String.valueOf(body.get("displayName")).trim());
+            if (body.containsKey("email")) u.setEmail(body.get("email") == null ? null : String.valueOf(body.get("email")));
+        }
 
         List<Long> validatedRoleIds = null;
         if (body.get("roleIds") != null) {
@@ -231,12 +239,15 @@ public class RbacService {
             throw new BizException(403, "GATE 系统内部角色不可通过接口分配或移除");
         }
         if (!isSystemAdmin()) {
-            Set<Long> added = new LinkedHashSet<>(newSet);
-            added.removeAll(oldSet);
-            for (Long rid : added) {
+            Set<Long> changed = new LinkedHashSet<>(newSet);
+            changed.removeAll(oldSet);
+            Set<Long> removed = new LinkedHashSet<>(oldSet);
+            removed.removeAll(newSet);
+            changed.addAll(removed);
+            for (Long rid : changed) {
                 List<String> perms = permMapper.findPermCodesByRoleId(rid);
                 if (perms != null && perms.stream().anyMatch(PermissionCatalog.SUPER_ADMIN_ONLY_CODES::contains)) {
-                    throw new BizException(403, "非超管不可分配包含角色/用户管理或系统管理权限的角色");
+                    throw new BizException(403, "非超管不可授予或移除包含角色/用户管理或系统管理权限的角色");
                 }
             }
         }
@@ -248,6 +259,9 @@ public class RbacService {
         SysUser u = userMapper.selectById(id);
         if (u == null) throw new BizException(404, "用户不存在");
         if (isProtectedOwnerAccount(u)) throw new BizException(403, "所有者账号受保护，请通过个人中心修改密码");
+        if (!isSystemAdmin() && holdsPrivilegedRolePermission(id)) {
+            throw new BizException(403, "非超管不可重置持有管理权限账号的密码");
+        }
         boolean generated = newPassword == null || newPassword.isBlank();
         String plain = generated ? generateTemporaryPassword() : newPassword;
         if (!generated) com.kaoyan.studio.modules.auth.RegistrationPolicy.validatePassword(plain);
@@ -279,6 +293,9 @@ public class RbacService {
         SysUser u = userMapper.selectById(id);
         if (u == null) throw new BizException(404, "用户不存在");
         if (isProtectedOwnerAccount(u) && !isSystemAdmin()) throw new BizException(403, "解锁所有者账号需要系统管理权限");
+        if (!isSystemAdmin() && holdsPrivilegedRolePermission(id)) {
+            throw new BizException(403, "非超管不可解锁持有管理权限的账号");
+        }
         userMapper.clearLockById(id);
     }
 
@@ -286,7 +303,23 @@ public class RbacService {
         SysUser u = userMapper.selectById(id);
         if (u == null) throw new BizException(404, "用户不存在");
         if (isProtectedOwnerAccount(u)) throw new BizException(403, "所有者账号不可被管理员强制踢下线");
+        if (!isSystemAdmin() && holdsPrivilegedRolePermission(id)) {
+            throw new BizException(403, "非超管不可强制踢下线持有管理权限的账号");
+        }
         kickUser(id);
+    }
+
+    /** 目标账号当前绑定角色中是否包含任一高管专属权限码（system:admin / role:manage / user:manage）。 */
+    private boolean holdsPrivilegedRolePermission(String userId) {
+        List<Long> rids = roleMapper.findRoleIdsByUserId(userId);
+        if (rids == null || rids.isEmpty()) return false;
+        for (Long rid : rids) {
+            List<String> perms = permMapper.findPermCodesByRoleId(rid);
+            if (perms != null && perms.stream().anyMatch(PermissionCatalog.SUPER_ADMIN_ONLY_CODES::contains)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean hasAuthority(String code) {
