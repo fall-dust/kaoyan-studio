@@ -435,7 +435,8 @@ async function preloadQueue(ids: number[], concurrency = 4) {
 const cardPage = ref(1)
 const cardPageSize = 20
 const pagedCards = computed(() => filteredItems.value.slice((cardPage.value - 1) * cardPageSize, cardPage.value * cardPageSize))
-watch([filterKey, kw], () => { cardPage.value = 1 })
+watch([filterKey, kw], () => { cardPage.value = 1; nextTick(() => scheduleSpyRefresh(120)) })
+watch(cardPage, () => nextTick(() => scheduleSpyRefresh(120)))
 watch(() => filteredItems.value.length, () => {
   const maxP = Math.max(1, Math.ceil(filteredItems.value.length / cardPageSize))
   if (cardPage.value > maxP) cardPage.value = maxP
@@ -458,14 +459,20 @@ function restoreLastQuestion() {
 }
 
 function toggleCard(q: any) {
-  expandedMap[q.id] = !expandedMap[q.id]
-  if (expandedMap[q.id]) { ensureInode(q.id); timerFocusQid.value = Number(q.id); rememberCurrentQuestion(q.id) }
-  else if (timerFocusQid.value === Number(q.id)) timerFocusQid.value = null
+  const opening = !expandedMap[q.id]
+  expandedMap[q.id] = opening
+  // 点开/收起哪张卡，哪张就是当前题：同步答题卡高亮与浏览位置记忆，避免高亮停在上一题
+  if (opening) { ensureInode(q.id); activateCard(q.id) }
+  else {
+    if (timerFocusQid.value === Number(q.id)) timerFocusQid.value = null
+    activateQuestion(q.id)
+  }
 }
 function setExpandAll(expand: boolean) {
   const targets = expand ? pagedCards.value : entries.value
   targets.forEach(q => { expandedMap[q.id] = expand })
   if (expand) preloadQueue(pagedCards.value.map(q => q.id), 4)
+  scheduleSpyRefresh(120)
 }
 /** 题卡吸顶定位与滚动监听共用的判定线默认值（顶部吸顶区尚未测量时的兜底）。 */
 const QS_SCROLL_ANCHOR_OFFSET = 84
@@ -475,7 +482,11 @@ const qsStickyH = ref(0)
 const qsCardAnchor = computed(() => (mainTab.value === 'paper' && qsStickyH.value > 0 ? qsStickyH.value + 12 : QS_SCROLL_ANCHOR_OFFSET))
 let qsStickyRO: ResizeObserver | null = null
 function measureQsSticky() {
-  qsStickyH.value = qsStickyRef.value ? Math.round(qsStickyRef.value.getBoundingClientRect().height) : 0
+  const next = qsStickyRef.value ? Math.round(qsStickyRef.value.getBoundingClientRect().height) : 0
+  if (next === qsStickyH.value) return
+  qsStickyH.value = next
+  // 吸顶区高度变化（批量解析提示出现/消失、筛选行换行）会移动判定线与答题卡吸附位置，需复核当前题
+  scheduleSpyRefresh(60)
 }
 watch(qsStickyRef, (el) => {
   if (qsStickyRO) { qsStickyRO.disconnect(); qsStickyRO = null }
@@ -490,8 +501,30 @@ watch(qsStickyRef, (el) => {
   }
 })
 function anchorOffset() { return qsCardAnchor.value }
-/** 点击答题卡跳题后的滚动锁定截止时间戳：跳转/展开导致的布局与滚动事件不得把高亮改回旧题号。 */
+/** 点击答题卡跳题/用户显式操作后的滚动锁定截止时间戳：跳转、展开与异步重排不得把当前题高亮改回旧题号。 */
 let anchorSpyLockUntil = 0
+let spyRefreshTimer: any = null
+/** 统一维护「当前题目」：答题卡高亮与浏览位置记忆共用一个出口，避免交互改了计时/记忆却漏掉高亮。 */
+function setCurrentQuestion(id: number | string | null | undefined) {
+  const qid = Number(id || 0)
+  if (!qid) return
+  if (activeAnchorId.value !== qid) activeAnchorId.value = qid
+  rememberCurrentQuestion(qid)
+}
+/** 用户显式点开/操作某题：立刻同步为当前题，并短暂锁定滚动监听，防止旧题的滚动事件把高亮抢回去。 */
+function activateQuestion(id: number | string | null | undefined) {
+  const qid = Number(id || 0)
+  if (!qid) return
+  setCurrentQuestion(qid)
+  anchorSpyLockUntil = Math.max(anchorSpyLockUntil, Date.now() + 450)
+}
+/** 题卡内点击/聚焦（作答、展开、切页签等）：该题即当前题，同时接管停留计时焦点。 */
+function activateCard(id: number | string | null | undefined) {
+  const qid = Number(id || 0)
+  if (!qid) return
+  timerFocusQid.value = qid
+  activateQuestion(qid)
+}
 function findScrollContainer(el: HTMLElement): HTMLElement | null {
   let box: HTMLElement | null = el.parentElement
   while (box) {
@@ -519,51 +552,91 @@ function scrollToQ(q: any) {
   if (idx < 0) return
   cardPage.value = Math.floor(idx / cardPageSize) + 1
   expandedMap[q.id] = true
-  activeAnchorId.value = q.id
   anchorSpyLockUntil = Date.now() + 900
   timerFocusQid.value = Number(q.id)
-  rememberCurrentQuestion(q.id)
+  setCurrentQuestion(q.id)
   showSheetMobile.value = false
   sheetHover.value = false
   ensureInode(q.id)
   scrollCardDomIntoView(q.id)
-  setTimeout(() => { if (activeAnchorId.value === q.id) positionCardNow(q.id) }, 120)
-  setTimeout(() => { if (activeAnchorId.value === q.id) positionCardNow(q.id) }, 420)
+  setTimeout(() => { if (activeAnchorId.value === Number(q.id)) positionCardNow(q.id) }, 120)
+  setTimeout(() => { if (activeAnchorId.value === Number(q.id)) positionCardNow(q.id) }, 420)
 }
 function onCardPageChange(p: number) {
   cardPage.value = p
   const first = pagedCards.value[0]
-  if (first) { scrollCardDomIntoView(first.id); rememberCurrentQuestion(first.id) }
+  if (!first) return
+  anchorSpyLockUntil = Date.now() + 700
+  setCurrentQuestion(first.id)
+  scrollCardDomIntoView(first.id)
+  setTimeout(() => { if (activeAnchorId.value === Number(first.id)) positionCardNow(first.id) }, 160)
 }
 let scrollRaf = 0
+/**
+ * 按「可见占比」判定当前正在看的题：
+ * - 已越过吸顶判定线的上一题给 1.5 倍偏好，只有下一题可见区域明显更大（上一题只剩小尾巴）才切换；
+ * - 滚到底时最后几题无法顶到判定线，仍以本页最后一题为准（不可滚动的短页面不启用）；
+ * - 全部不可见时退回「最后一个越过判定线的题」。
+ */
+function computeVisibleCurrent(): number | null {
+  const cards = pagedCards.value
+  if (!cards.length) return null
+  const firstEl = document.getElementById('qcard-' + cards[0].id)
+  const box = firstEl ? findScrollContainer(firstEl) : null
+  const boxRect = box ? box.getBoundingClientRect() : null
+  const vpTop = boxRect ? boxRect.top : 0
+  const vpBottom = boxRect ? boxRect.bottom : window.innerHeight
+  // 与 positionCardNow 同一判定线：按容器顶部 + 锚点偏移判断，避免跳题后因视口阈值不一致把高亮算到上一题
+  const line = vpTop + anchorOffset() + 2
+  const canScroll = box ? box.scrollHeight > box.clientHeight + 2 : document.documentElement.scrollHeight > window.innerHeight + 2
+  const atBottom = canScroll && (box
+    ? box.scrollTop + box.clientHeight >= box.scrollHeight - 2
+    : window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2)
+  if (atBottom) return Number(cards[cards.length - 1].id)
+  let best: number | null = null
+  let bestScore = 0
+  let crossed: number | null = null
+  for (const q of cards) {
+    const el = document.getElementById('qcard-' + q.id)
+    if (!el) continue
+    const r = el.getBoundingClientRect()
+    const isCrossing = r.top <= line
+    if (isCrossing) crossed = Number(q.id)
+    const visible = Math.max(0, Math.min(r.bottom, vpBottom) - Math.max(r.top, line))
+    if (visible <= 0) continue
+    const score = isCrossing ? visible * 1.5 : visible
+    if (score > bestScore) { best = Number(q.id); bestScore = score }
+  }
+  return best != null ? best : crossed
+}
+function runAnchorSpy() {
+  if (mainTab.value !== 'paper') return
+  if (Date.now() < anchorSpyLockUntil) return
+  const cur = computeVisibleCurrent()
+  if (cur != null) setCurrentQuestion(cur)
+}
 function onScrollSpy() {
   if (scrollRaf || mainTab.value !== 'paper') return
   scrollRaf = requestAnimationFrame(() => {
     scrollRaf = 0
-    if (Date.now() < anchorSpyLockUntil) return
-    const cards = pagedCards.value
-    if (!cards.length) return
-    const firstEl = document.getElementById('qcard-' + cards[0].id)
-    const box = firstEl ? findScrollContainer(firstEl) : null
-    // 与 positionCardNow 同一判定线：按容器顶部 + 锚点偏移判断，避免跳题后因视口阈值不一致把高亮算到上一题
-    const line = box ? box.getBoundingClientRect().top + anchorOffset() + 2 : 140
-    let cur: number | null = null
-    for (const q of cards) {
-      const el = document.getElementById('qcard-' + q.id)
-      if (el && el.getBoundingClientRect().top <= line) cur = q.id
-    }
-    // 滚到底时最后几题无法顶到判定线，此时以本页最后一题为准（否则会一直高亮倒数第二题）；不可滚动的短页面不启用
-    const canScroll = box ? box.scrollHeight > box.clientHeight + 2 : document.documentElement.scrollHeight > window.innerHeight + 2
-    const atBottom = canScroll && (box
-      ? box.scrollTop + box.clientHeight >= box.scrollHeight - 2
-      : window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2)
-    if (atBottom) cur = Number(cards[cards.length - 1].id)
-    if (cur !== null) {
-      if (cur !== activeAnchorId.value) activeAnchorId.value = cur
-      rememberCurrentQuestion(cur)
-    }
+    runAnchorSpy()
   })
 }
+/** 布局变化（展开/收起、详情异步加载、筛选/翻页、吸顶区高度变化）后重新判定当前题，避免高亮停留在旧题。 */
+function scheduleSpyRefresh(delay = 80) {
+  if (spyRefreshTimer) clearTimeout(spyRefreshTimer)
+  spyRefreshTimer = setTimeout(() => { spyRefreshTimer = null; runAnchorSpy() }, delay)
+}
+/** 题卡容器尺寸变化监听：卡片展开/收起、详情与图片异步加载都会重排，需复核当前题。 */
+const qsCardsRef = ref<HTMLElement | null>(null)
+let qsCardsRO: ResizeObserver | null = null
+watch(qsCardsRef, (el) => {
+  if (qsCardsRO) { qsCardsRO.disconnect(); qsCardsRO = null }
+  if (el && typeof ResizeObserver !== 'undefined') {
+    qsCardsRO = new ResizeObserver(() => scheduleSpyRefresh())
+    qsCardsRO.observe(el)
+  }
+})
 function patchEntry(id: number, patch: Record<string, any>) {
   const e = entries.value.find(x => x.id === id)
   if (e) Object.assign(e, patch)
@@ -1174,6 +1247,8 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener('scroll', onScrollSpy, { capture: true })
   if (qsStickyRO) { qsStickyRO.disconnect(); qsStickyRO = null }
+  if (qsCardsRO) { qsCardsRO.disconnect(); qsCardsRO = null }
+  if (spyRefreshTimer) { clearTimeout(spyRefreshTimer); spyRefreshTimer = null }
   if (scrollRaf) cancelAnimationFrame(scrollRaf)
   if (batchPollTimer) { clearTimeout(batchPollTimer); batchPollTimer = null }
   if (aiRunMonitorTimer) { clearTimeout(aiRunMonitorTimer); aiRunMonitorTimer = null }
@@ -1391,7 +1466,7 @@ onBeforeUnmount(() => {
               <div v-else-if="!pagedCards.length" class="paper-card" style="padding:28px">
                 <AppEmpty size="small" description="当前筛选条件下没有题目" />
               </div>
-              <div v-else class="qs-cards" :class="['cols-' + viewRenderCfg.questionColumns]">
+              <div v-else ref="qsCardsRef" class="qs-cards" :class="['cols-' + viewRenderCfg.questionColumns]">
                 <ArchiveQuestionCard
                   v-for="(q, i) in pagedCards" :key="`${viewId}-${q.id}-${activeSessionId || 'none'}`"
                   :item="cardEntryFor(q)"
@@ -1417,7 +1492,7 @@ onBeforeUnmount(() => {
                   @note-saved="onNoteSaved"
                   @patch-entry="(p) => patchEntry(q.id, p)"
                   @tick-time="(s) => onTickTime(q.id, s)"
-                  @activate-timer="timerFocusQid = Number(q.id)"
+                  @activate-timer="activateCard(q.id)"
                   @open-detail="openDetail"
                   @directory-dirty="onCardDirectoryDirty"
                   @answer-change="(v) => onAnswerChange(Number(q.id), v)"
