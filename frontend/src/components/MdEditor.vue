@@ -432,6 +432,11 @@ function insertFormula() {
 
 <style scoped>
 .md-wrap { position: relative; width: 100%; }
+/* 编辑器处于分屏预览、窄弹窗等窄容器时，工具栏自动换行，保证所有按钮都可见 */
+.md-wrap :deep(.md-editor-toolbar-wrapper) { overflow-x: visible; }
+.md-wrap :deep(.md-editor-toolbar) { flex-wrap: wrap; row-gap: 2px; }
+.md-wrap :deep(.md-editor-toolbar-left),
+.md-wrap :deep(.md-editor-toolbar-right) { flex-wrap: wrap; row-gap: 2px; }
 .md-wrap :deep(.md-editor-dark) { --md-bk-color: var(--paper-card); --md-color: var(--ink-primary); }
 .md-wrap :deep(.default-theme) { --md-color: var(--ink-primary); --md-bk-color: var(--paper-card); }
 .img-size-tb-trigger { display: inline-flex; align-items: center; justify-content: center; }

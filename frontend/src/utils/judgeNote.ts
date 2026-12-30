@@ -1,57 +1,8 @@
 /**
- * 判卷依据讲评（Markdown）工具：
- * - 解析讲评正文里的四要素卡片（①作答与判定 / ②断点 / ③正确路径 / ④提醒…）与卡片后的 Markdown 尾部（如「详细判分解析」）；
- * - 把旧 AI 判卷 JSON 中的 HTML 解析（段落、加粗、表格等）转为标准 Markdown，使整块判卷分析可在同一编辑器内修订；
- * - 组装编辑弹窗的初始 Markdown。
+ * 判卷讲评（Markdown）工具：
+ * - 所有试卷统一把判卷依据整块内容组装为标准 Markdown（讲评正文 + 旧 AI 判卷 HTML 解析转成的 Markdown + 具体失分点）；
+ * - 编辑弹窗初始内容、弹窗预览与判卷依据页展示全部复用同一份 Markdown，不再拆分四要素卡片或附加固定区域标题。
  */
-
-export interface JudgeNoteSection {
-  icon: string
-  title: string
-  body: string
-  kind: string
-}
-
-export interface ParsedJudgeNote {
-  sections: JudgeNoteSection[]
-  tail: string
-}
-
-const SECTION_RE = /([①②③④⑤⑥])\s*([^：:\n<]{1,16})[：:]\s*/g
-
-/** 拆分讲评：至少两个四要素标题才按卡片展示；卡片之后若出现 Markdown 标题（如 ### 详细判分解析）则作为独立尾部渲染。 */
-export function parseJudgeNote(markdown: string): ParsedJudgeNote {
-  const text = String(markdown || '').trim()
-  if (!text) return { sections: [], tail: '' }
-  const all = Array.from(text.matchAll(SECTION_RE))
-  if (all.length < 2) return { sections: [], tail: '' }
-
-  let main = text
-  let tail = ''
-  const firstIdx = all[0].index || 0
-  const rest = text.slice(firstIdx)
-  const headingOffset = rest.search(/\n#{1,6}\s+/)
-  if (headingOffset >= 0) {
-    const cut = firstIdx + headingOffset + 1
-    main = text.slice(0, cut).trim()
-    tail = text.slice(cut).trim()
-  }
-
-  const matches = Array.from(main.matchAll(SECTION_RE))
-  if (matches.length < 2) return { sections: [], tail: '' }
-  const sections: JudgeNoteSection[] = matches.map((m, i) => {
-    const start = (m.index || 0) + m[0].length
-    const end = i + 1 < matches.length ? matches[i + 1].index! : main.length
-    const title = m[2].trim()
-    let kind = 'plain'
-    if (title.includes('断点') || title.includes('错因')) kind = 'loss'
-    else if (title.includes('判定') || title.includes('作答')) kind = 'judge'
-    else if (title.includes('提醒') || title.includes('易错')) kind = 'tip'
-    else if (title.includes('路径') || title.includes('正解')) kind = 'path'
-    return { icon: m[1], title, body: main.slice(start, end).trim(), kind }
-  })
-  return { sections, tail }
-}
 
 const BLOCK_TAGS = new Set(['p', 'div', 'section', 'article', 'header', 'footer', 'ul', 'ol', 'li', 'table', 'blockquote', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr'])
 
