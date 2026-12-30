@@ -721,7 +721,19 @@ async function adoptGen() {
       })),
       origin: 'ai', verified: false, targetScope: genTargetScope.value,
     })
-    chosen.forEach(c => { c.adopted = true; c.checked = false })
+    // 以后端实际入库结果回标：被后端判重跳过的条目标为已存在，不再误显示「已采纳入库」
+    const savedCount = new Map<string, number>()
+    for (const it of (r.items || [])) {
+      const k = String(it.text || '').trim()
+      savedCount.set(k, (savedCount.get(k) || 0) + 1)
+    }
+    chosen.forEach(c => {
+      const k = String(c.text || '').trim()
+      const n = savedCount.get(k) || 0
+      c.checked = false
+      if (n > 0) { savedCount.set(k, n - 1); c.adopted = true }
+      else { c.exists = true }
+    })
     await refreshLists(true)
     const toPublic = genTargetScope.value === 'public'
     const ids: number[] = (r.items || []).map((it: any) => it.id).filter(Boolean)
@@ -1025,7 +1037,6 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
                   </NFormItem>
                   <NFormItem label="本次补充主题与要求（最高优先级；填角色/作品时所有候选都只出该角色/作品，可少写不多凑）">
                     <NInput v-model:value="genForm.theme" placeholder="例如：玛薇卡（角色）/ 原神（作品）/ 考研坚持自律 / 励志英文台词" />
-                    <div class="muted-sm" style="margin-top: 4px">填原神角色名且目标分类选「原神」时，会自动联网检索该角色语音页的真实台词作为依据；选错分类会提示切换。</div>
                   </NFormItem>
                 </NForm>
                 <NButton type="primary" block :loading="genLoading" :disabled="genLoading || !genCatOptions.length" @click="runGenPreview">生成候选预览（不落库）</NButton>
