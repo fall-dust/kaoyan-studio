@@ -19,6 +19,10 @@ public class AttributeGovernanceService {
     private static final List<FieldPolicy> FIELDS = buildFields();
     private static final ObjectMapper DEEP_COPY_MAPPER = new ObjectMapper();
 
+    /** meta_json 中唯一登记为可选来源字段的白名单子键（其余 meta 键与 meta 整包仍为 NEVER）。 */
+    public static final String META_EXAM_FIELD = "meta.exam";
+    public static final Set<String> EXAM_KINDS = Set.of("PAST", "MOCK", "PREDICT");
+
     public Map<String, Object> contract() {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("contractVersion", 4);
@@ -76,12 +80,41 @@ public class AttributeGovernanceService {
         if (source == null) return out;
         Set<String> approved = approvedOptionalFields == null ? Set.of() : approvedOptionalFields;
         for (FieldPolicy p : FIELDS) {
-            if (!source.containsKey(p.field())) continue;
+            if (META_EXAM_FIELD.equals(p.field()) || !source.containsKey(p.field())) continue;
             boolean allow = "INCLUDE".equals(p.publishRule())
                     || ("OPTIONAL_REVIEW".equals(p.publishRule()) && approved.contains(p.field()));
             if (allow) out.put(p.field(), deepCopy(source.get(p.field())));
         }
+        if (approved.contains(META_EXAM_FIELD)) {
+            Map<String, Object> exam = sanitizeExamProvenance(source.get("meta"));
+            if (exam != null) out.put("meta", Map.of("exam", exam));
+        }
         return out;
+    }
+
+    /**
+     * 严格清洗 meta.exam 白名单子对象：只保留合法的 year（1900–2100 整数）与 kind（PAST/MOCK/PREDICT），
+     * 其余子键与 meta 下其它键一律丢弃。不合法返回 null（宁可不携带也不猜错）。
+     */
+    public static Map<String, Object> sanitizeExamProvenance(Object metaObj) {
+        if (!(metaObj instanceof Map<?, ?> meta)) return null;
+        Object exObj = meta.get("exam");
+        if (!(exObj instanceof Map<?, ?> ex)) return null;
+        Object yearRaw = ex.get("year");
+        Integer year = null;
+        if (yearRaw instanceof Number n) {
+            double dv = n.doubleValue();
+            if (!Double.isNaN(dv) && !Double.isInfinite(dv) && dv == Math.floor(dv)) year = (int) dv;
+        } else if (yearRaw instanceof String s && s.trim().matches("\\d{4}")) {
+            year = Integer.parseInt(s.trim());
+        }
+        if (year == null || year < 1900 || year > 2100) return null;
+        String kind = ex.get("kind") == null ? "" : String.valueOf(ex.get("kind")).trim();
+        if (!EXAM_KINDS.contains(kind)) return null;
+        Map<String, Object> clean = new LinkedHashMap<>();
+        clean.put("year", year);
+        clean.put("kind", kind);
+        return clean;
     }
 
     private static Object deepCopy(Object value) {
@@ -132,7 +165,8 @@ public class AttributeGovernanceService {
         add(l, "part", "分部标识", "SOURCE_PROVENANCE", "SOURCE", "SOURCE_DOCUMENT", "EDITOR", false, "OPTIONAL_REVIEW", "ORIGIN_REF", "NEVER_OVERWRITE_LOCAL", "来源版式定位", "随来源信息提供，不作个人标签");
         add(l, "subNo", "小问序号", "SOURCE_PROVENANCE", "SOURCE", "SOURCE_DOCUMENT", "EDITOR", false, "OPTIONAL_REVIEW", "ORIGIN_REF", "NEVER_OVERWRITE_LOCAL", "题号/小问定位", "题面结构来源信息");
         add(l, "sourceNote", "出处补充说明", "SOURCE_PROVENANCE", "SOURCE", "SOURCE_DOCUMENT", "EDITOR", false, "OPTIONAL_REVIEW", "OPTIONAL_ORIGIN_TEXT", "NEVER_OVERWRITE_LOCAL", "出处次级展示", "发布前确认不含内部批注");
-        add(l, "meta", "混合 meta_json", "SOURCE_PROVENANCE", "MIXED_UNDECLARED", "UNSTRUCTURED_JSON", "MIXED", false, "NEVER", "NEVER_IMPORT_RAW", "NEVER_SYNC", "内容不确定，可能含迁移指针与内部标记", "禁止整包发布；未来只能按键白名单提取已登记来源字段");
+        add(l, "meta", "混合 meta_json", "SOURCE_PROVENANCE", "MIXED_UNDECLARED", "UNSTRUCTURED_JSON", "MIXED", false, "NEVER", "NEVER_IMPORT_RAW", "NEVER_SYNC", "内容不确定，可能含迁移指针与内部标记", "禁止整包发布；仅允许下方 meta.exam 白名单子键按审核携带");
+        add(l, META_EXAM_FIELD, "真题年份与卷种扩展（meta.exam）", "SOURCE_PROVENANCE", "SOURCE", "EXAM_PROVENANCE_JSON", "EDITOR_OR_ORIGIN", false, "OPTIONAL_REVIEW", "OPTIONAL_ORIGIN_META_EXAM", "NEVER_OVERWRITE_LOCAL", "历年真题来源年份与真题/预测/模拟分层统计", "从 meta_json.exam 白名单提取 {year,kind}，需显式审核勾选才随出处携带；其余 meta 键绝不发布");
 
         // 题库、公共标签与个人分类
         add(l, "labels", "发布包公共标签描述", "BANK_ORGANIZATION", "QUESTION_VERSION", "SEMANTIC_LABEL", "PUBLISHER", false, "EXPLICIT_DESCRIPTOR", "RECIPIENT_LOCAL_CATEGORY_OR_IGNORE", "NEVER_OVERWRITE_LOCAL", "共享发现与接收方本地归类", "只含名称与颜色，不含 studio_tag id；仅作包展示检索标签，与题目上的「我的标签」互不混写");

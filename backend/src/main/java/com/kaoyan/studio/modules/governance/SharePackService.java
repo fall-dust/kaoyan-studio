@@ -393,6 +393,7 @@ public class SharePackService {
                 raw.put("figures", q.getFigures());
                 raw.put("modules", q.getModules());
                 raw.put("sourceNote", q.getSourceNote());
+                raw.put("meta", q.getMeta());
                 Map<String, Object> projected = governance.publicBodyProjection(raw, optionalApproved);
                 Set<String> itemAssets = new TreeSet<>();
                 Object rewritten = rewriteAssets(projected, packUid, writtenFiles, itemAssets);
@@ -971,7 +972,8 @@ public class SharePackService {
                         "JSON_UNQUOTE(JSON_EXTRACT(body_json, '$.section')) AS section, " +
                         "JSON_UNQUOTE(JSON_EXTRACT(body_json, '$.part')) AS part, " +
                         "JSON_UNQUOTE(JSON_EXTRACT(body_json, '$.subNo')) AS subNo, " +
-                        "JSON_UNQUOTE(JSON_EXTRACT(body_json, '$.sourceNote')) AS sourceNote " +
+                        "JSON_UNQUOTE(JSON_EXTRACT(body_json, '$.sourceNote')) AS sourceNote, " +
+                        "JSON_EXTRACT(body_json, '$.meta.exam') AS metaExam " +
                         "FROM studio_share_pack_item WHERE pack_id=? ORDER BY sort_order, id", packId);
         Map<String, Map<String, Object>> subjMap = new LinkedHashMap<>();
         Map<String, Map<String, Object>> qtMap = new LinkedHashMap<>();
@@ -982,6 +984,7 @@ public class SharePackService {
                 {"part", "原卷分部"}, {"subNo", "题号/小问"}, {"sourceNote", "出处备注"}
         };
         for (String[] sd : sourceDefs) sourceVals.put(sd[0], new LinkedHashSet<>());
+        Set<String> examVals = new LinkedHashSet<>();
 
         for (Map<String, Object> r : rows) {
             String subjName = r.get("subject_name") == null ? "未命名科目" : String.valueOf(r.get("subject_name"));
@@ -1026,6 +1029,13 @@ public class SharePackService {
                     sourceVals.get(sd[0]).add(String.valueOf(v).trim());
                 }
             }
+            Map<String, Object> exam = readExamObj(r.get("metaExam"));
+            if (exam != null) {
+                String kindLabel = switch (String.valueOf(exam.get("kind"))) {
+                    case "PAST" -> "真题"; case "PREDICT" -> "预测卷"; default -> "模拟卷";
+                };
+                examVals.add(exam.get("year") + " · " + kindLabel);
+            }
         }
         List<Map<String, Object>> sources = new ArrayList<>();
         for (String[] sd : sourceDefs) {
@@ -1036,6 +1046,14 @@ public class SharePackService {
             sm.put("label", sd[1]);
             sm.put("totalDistinct", vals.size());
             sm.put("values", vals.stream().limit(8).toList());
+            sources.add(sm);
+        }
+        if (!examVals.isEmpty()) {
+            Map<String, Object> sm = new LinkedHashMap<>();
+            sm.put("field", AttributeGovernanceService.META_EXAM_FIELD);
+            sm.put("label", "真题/预测标记");
+            sm.put("totalDistinct", examVals.size());
+            sm.put("values", examVals.stream().limit(8).toList());
             sources.add(sm);
         }
         Map<String, Object> out = new LinkedHashMap<>();
@@ -1095,7 +1113,8 @@ public class SharePackService {
         local.setUid(uid);
         local.setCreatedBy(uid);
         local.setQid(null);
-        local.setMeta(null);
+        Map<String, Object> cleanExam = AttributeGovernanceService.sanitizeExamProvenance(bodyMap.get("meta"));
+        local.setMeta(cleanExam != null ? Map.of("exam", cleanExam) : null);
         Question saved = questionService.saveQuestion(local, null, List.of(targetBankId));
         return saved.getId();
     }
@@ -1406,6 +1425,17 @@ public class SharePackService {
             if (o instanceof Map<?, ?> m) return new LinkedHashMap<>((Map<String, Object>) m);
             return objectMapper.readValue(String.valueOf(o), new TypeReference<Map<String, Object>>() {});
         } catch (Exception e) { throw new IllegalStateException("包快照 JSON 解析失败", e); }
+    }
+
+    private Map<String, Object> readExamObj(Object raw) {
+        if (raw == null || String.valueOf(raw).isBlank()) return null;
+        try {
+            Map<String, Object> m = raw instanceof Map<?, ?> rm ? (Map<String, Object>) rm
+                    : objectMapper.readValue(String.valueOf(raw), new TypeReference<Map<String, Object>>() {});
+            return AttributeGovernanceService.sanitizeExamProvenance(Map.of("exam", m));
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private List<Map<String, Object>> readList(Object o) {

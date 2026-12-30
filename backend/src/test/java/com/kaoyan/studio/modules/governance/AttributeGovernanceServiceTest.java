@@ -87,5 +87,48 @@ class AttributeGovernanceServiceTest {
         assertTrue(service.fields().stream().noneMatch(f -> f.field().contains("personalCategory")), "个人分类字段已从治理契约移除");
         assertEquals(4, service.contract().get("contractVersion"));
     }
+
+    @Test
+    void metaExamWhitelistOnlyPublishesSanitizedSubobjectWhenExplicitlyApproved() {
+        AttributeGovernanceService service = new AttributeGovernanceService();
+
+        // meta 整包仍为 NEVER，即使批准 meta.exam 也不能连带泄漏其它 meta 键
+        Map<String, Object> dirtyExam = new LinkedHashMap<>();
+        dirtyExam.put("year", 2013L);
+        dirtyExam.put("kind", "PAST");
+        dirtyExam.put("hack", "PAYLOAD");
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("exam", dirtyExam);
+        meta.put("secret", "TOP_SECRET");
+        meta.put("legacyPaperId", 99);
+        Map<String, Object> source = new LinkedHashMap<>();
+        source.put("stemMd", "题干");
+        source.put("meta", meta);
+
+        Map<String, Object> plain = service.publicBodyProjection(source);
+        assertFalse(plain.containsKey("meta"), "未批准 meta.exam 时不得携带 meta");
+
+        Map<String, Object> approved = service.publicBodyProjection(source, Set.of("meta.exam", "meta"));
+        assertEquals(Map.of("exam", Map.of("year", 2013, "kind", "PAST")), approved.get("meta"),
+                "批准 meta.exam 时只能带出校验后的 year/kind 两个键");
+
+        // 非法 kind / 越界或非整数年份一律不发布
+        for (Map<String, Object> badExam : List.<Map<String, Object>>of(
+                Map.of("year", 2013, "kind", "UNKNOWN"),
+                Map.of("year", 1800, "kind", "PAST"),
+                Map.of("year", 2200, "kind", "PAST"),
+                Map.of("year", "abc", "kind", "PAST"),
+                Map.of("year", 2013.5, "kind", "PAST"))) {
+            Map<String, Object> badSource = new LinkedHashMap<>();
+            badSource.put("meta", Map.of("exam", badExam, "secret", "X"));
+            assertFalse(service.publicBodyProjection(badSource, Set.of("meta.exam")).containsKey("meta"),
+                    "非法 exam 扩展不得进入投影：" + badExam);
+        }
+
+        // 注册表中 meta.exam 必须是可选审核来源字段，且 meta 本身仍是 NEVER
+        var policy = service.fields().stream().filter(f -> f.field().equals("meta.exam")).findFirst().orElseThrow();
+        assertEquals("OPTIONAL_REVIEW", policy.publishRule());
+        assertEquals("SOURCE_PROVENANCE", policy.layer());
+    }
 }
 

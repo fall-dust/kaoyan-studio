@@ -331,8 +331,9 @@ async function save() {
 
         <NTabPane key="meta" name="meta" tab="扩展字段 JSON">
           <NForm label-placement="top">
-            <NFormItem label="个人/元数据 meta（JSON 对象）">
-              <NInput v-model:value="form.metaText" type="textarea" rows="4" style="font-family:monospace" />
+            <NFormItem label="个人/元数据 meta（JSON 对象；exam 为真题来源白名单键）">
+              <NInput v-model:value="form.metaText" type="textarea" rows="4" style="font-family:monospace"
+                      placeholder='例如 {"exam":{"year":2013,"kind":"PAST"}}（kind 取 PAST 真题 / PREDICT 预测卷 / MOCK 模拟卷；真题走势只认 exam 键，其余键不外传）' />
             </NFormItem>
             <NFormItem label="自定义模块 modules（JSON 对象或数组）">
               <NInput v-model:value="form.modulesText" type="textarea" rows="5" style="font-family:monospace" />

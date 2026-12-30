@@ -457,7 +457,7 @@ const title = ref('')
 const description = ref('')
 const selectedMap = ref<Map<number, any>>(new Map())
 const includeSourceInfo = ref(true)
-const ALL_SOURCE_FIELDS = ['bookName', 'chapterName', 'section', 'part', 'subNo', 'sourceNote']
+const ALL_SOURCE_FIELDS = ['bookName', 'chapterName', 'section', 'part', 'subNo', 'sourceNote', 'meta.exam']
 
 const packLabels = ref<{ name: string; color: string }[]>([])
 
@@ -710,7 +710,7 @@ onMounted(() => {
             </div>
             <div>
               <div class="field-label">是否附带出处信息</div>
-              <NCheckbox v-model:checked="includeSourceInfo">附带教材与出处信息（教材名、原资料章节、卷内板块、题号等）</NCheckbox>
+              <NCheckbox v-model:checked="includeSourceInfo">附带教材与出处信息（教材名、原资料章节、卷内板块、题号、已登记的真题年份标记等）</NCheckbox>
               <div class="muted-text" style="margin-top:6px; line-height:1.7">
                 勾上后对方能看到题目出自哪本教材或资料的哪一章，方便查找；不想透露资料来源可以不勾。题目上的科目和标签会自动随包带上，对方本地没有会自动新建；你自己的作答、笔记、错题状态不会发布。
               </div>
@@ -1052,7 +1052,7 @@ onMounted(() => {
       <ul style="margin:0 0 10px; padding-left:20px; line-height:1.8">
         <li>包名：<b>{{ title }}</b></li>
         <li>包含题目：{{ selectedList.slice(0, 3).map(q => (q.stemBrief || q.qid || '').slice(0, 24)).join('；') }}{{ selectedList.length > 3 ? ' 等' : '' }}</li>
-        <li>出处信息：{{ includeSourceInfo ? '附带（教材、原资料章节、板块、小问序号等）' : '不附带（只发布题目本体）' }}</li>
+        <li>出处信息：{{ includeSourceInfo ? '附带（教材、原资料章节、板块、小问序号、已登记的真题年份标记等）' : '不附带（只发布题目本体）' }}</li>
       </ul>
       <NAlert v-if="dupTitlePack" type="warning" :bordered="false" style="margin-bottom:10px">
         你已有一个同名共享包（{{ dupTitlePack.status === 'PUBLISHED' ? '公开中' : '已撤回' }}）。如果只是给原包改信息或重新上架，请到「我的发布」用「编辑信息」或「重新发布」；确为修订后的新版本可以继续发布为新包。

@@ -32,14 +32,17 @@ public class StudyInsightController {
     private final ViewService viewService;
     private final ObjectMapper objectMapper;
     private final OwnershipGuard guard;
+    private final StudyStatsDashboardService studyStatsDashboardService;
 
     public StudyInsightController(JdbcTemplate jdbc, QuestionService questionService,
-                                  ViewService viewService, ObjectMapper objectMapper, OwnershipGuard guard) {
+                                  ViewService viewService, ObjectMapper objectMapper, OwnershipGuard guard,
+                                  StudyStatsDashboardService studyStatsDashboardService) {
         this.jdbc = jdbc;
         this.questionService = questionService;
         this.viewService = viewService;
         this.objectMapper = objectMapper;
         this.guard = guard;
+        this.studyStatsDashboardService = studyStatsDashboardService;
     }
 
     // ==================== 试卷/视图「我的做题详情」聚合 ====================
@@ -85,7 +88,8 @@ public class StudyInsightController {
                 cam.put("gradedAt", str(r.get("judged_at")));
                 ansMap.put(num(r.get("question_id")), cam);
             }
-            for (Map<String, Object> t : jdbc.queryForList("SELECT question_id, SUM(seconds) AS sec FROM studio_study_time_log WHERE question_id IN " + in + " GROUP BY question_id", idArgs)) {
+            List<Object> stayArgs = new ArrayList<>(uargs);
+            for (Map<String, Object> t : jdbc.queryForList("SELECT question_id, SUM(seconds) AS sec FROM studio_study_time_log WHERE uid=? AND question_id IN " + in + " GROUP BY question_id", stayArgs.toArray())) {
                 stayMap.put(num(t.get("question_id")), num(t.get("sec")));
             }
         }
@@ -158,171 +162,7 @@ public class StudyInsightController {
 
     @GetMapping("/api/stats/dashboard")
     public ApiResult<Map<String, Object>> statsDashboard(@RequestParam(defaultValue = "all") String scope) {
-        String uid = CurrentUser.uid();
-        OwnershipGuard.SqlCondition visC = guard.readableQuestionsCondition("q");
-        String cond = scopeFilter(scope, "q") + " AND " + visC.sql();
-        Map<String, Object> out = new LinkedHashMap<>();
-
-        Map<String, Object> kpi = jdbc.queryForMap(
-                "SELECT COUNT(*) AS totalQ, SUM(CASE WHEN q.subject_code='" + SubjectCodes.CS408 + "' THEN 1 ELSE 0 END) AS q408, " +
-                        "SUM(CASE WHEN q.subject_code='" + SubjectCodes.MATH + "' THEN 1 ELSE 0 END) AS qMath, " +
-                        "SUM(CASE WHEN q.subject_code IS NULL OR q.subject_code NOT IN ('" + SubjectCodes.CS408 + "','" + SubjectCodes.MATH + "') THEN 1 ELSE 0 END) AS qOther " +
-                        "FROM studio_question q WHERE 1=1 " + cond, argsBefore(visC.args()));
-        Map<String, Object> ansKpi = jdbc.queryForMap(
-                "SELECT COUNT(*) AS gradedQ, SUM(r.is_ok) AS okQ, SUM(r.got_score) AS gotSum, SUM(r.max_score) AS maxSum " +
-                        "FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id WHERE r.uid=? " + cond, argsBefore(visC.args(), uid));
-        Long poolInCnt = jdbc.queryForObject("SELECT COUNT(*) FROM studio_wrong_pool_item pi JOIN studio_question q ON q.id=pi.question_id WHERE pi.uid=? AND pi.status='IN' " + cond, Long.class, argsBefore(visC.args(), uid));
-        Map<String, Object> starKpi = jdbc.queryForMap(
-                "SELECT COUNT(*) AS starred FROM studio_question_user_meta m JOIN studio_question q ON q.id=m.question_id WHERE m.uid=? AND m.starred=1 " + cond, argsBefore(visC.args(), uid));
-        Map<String, Object> poolKpi = new LinkedHashMap<>();
-        poolKpi.put("inPool", poolInCnt);
-        poolKpi.put("starred", starKpi.get("starred"));
-        Long noteCount = jdbc.queryForObject(
-                "SELECT COUNT(DISTINCT nq.question_id) FROM studio_note n JOIN studio_note_question nq ON nq.note_id=n.id JOIN studio_question q ON q.id=nq.question_id WHERE n.uid=? " + cond,
-                Long.class, argsBefore(visC.args(), uid));
-        Map<String, Object> timeKpi = jdbc.queryForMap("SELECT COALESCE(SUM(t.seconds),0) AS sec, COUNT(DISTINCT t.question_id) AS timedQ FROM studio_study_time_log t JOIN studio_question q ON q.id=t.question_id WHERE t.uid=? " + cond, argsBefore(visC.args(), uid));
-
-        long sec = num(timeKpi.get("sec"));
-        BigDecimal okQ = dec(ansKpi.get("okQ")), gradedQ = dec(ansKpi.get("gradedQ"));
-        out.put("kpi", Map.ofEntries(
-                Map.entry("totalQ", num(kpi.get("totalQ"))),
-                Map.entry("q408", num(kpi.get("q408"))), Map.entry("qMath", num(kpi.get("qMath"))), Map.entry("qOther", Math.max(0, num(kpi.get("qOther")))),
-                Map.entry("gradedQ", num(gradedQ)),
-                Map.entry("okRate", gradedQ.signum() > 0 ? okQ.multiply(BigDecimal.valueOf(100)).divide(gradedQ, 1, RoundingMode.HALF_UP) : BigDecimal.ZERO),
-                Map.entry("inPool", num(poolKpi.get("inPool"))),
-                Map.entry("starred", num(poolKpi.get("starred"))),
-                Map.entry("myNotes", noteCount == null ? 0 : noteCount),
-                Map.entry("studyHours", BigDecimal.valueOf(sec / 3600.0).setScale(1, RoundingMode.HALF_UP)),
-                Map.entry("studySeconds", sec),
-                Map.entry("timedQ", num(timeKpi.get("timedQ")))
-        ));
-
-        // 各视图首刷得分（由作答批次实时汇总，paperScores 兼容旧工作台配置字段名）
-        List<Map<String, Object>> scoreList = new ArrayList<>();
-        Set<Long> seenViewIds = new HashSet<>();
-        String sessionSubjectCond = "";
-        String normScope = SubjectCodes.normalizeScopeFilter(scope);
-        if (normScope != null && SubjectCodes.isValidCode(normScope)) {
-            sessionSubjectCond = " AND EXISTS (SELECT 1 FROM studio_study_session_item si JOIN studio_question sq ON sq.id=si.question_id WHERE si.session_id=s.id AND sq.subject_code='" + normScope + "')";
-        }
-        for (Map<String, Object> r : jdbc.queryForList(
-                "SELECT s.id, s.view_id, s.title, s.total_score AS earned, s.max_score AS fullScore, " +
-                        "CASE WHEN COALESCE(s.max_score,0)>0 THEN ROUND(s.total_score*100/s.max_score,1) ELSE 0 END AS rate " +
-                        "FROM studio_study_session s WHERE s.uid=? AND s.kind='FIRST' AND s.status='GRADED' AND s.view_id IS NOT NULL " + sessionSubjectCond +
-                        "ORDER BY (s.sealed=1) DESC, s.id DESC", uid)) {
-            Long vid = ((Number) r.get("view_id")).longValue();
-            if (!seenViewIds.add(vid)) continue;
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("id", r.get("id"));
-            row.put("viewId", vid);
-            row.put("title", r.get("title"));
-            java.util.regex.Matcher m = java.util.regex.Pattern.compile("(19|20)\\d{2}").matcher(str(r.get("title")));
-            row.put("year", m.find() ? Integer.valueOf(m.group()) : null);
-            row.put("fullScore", r.get("fullScore"));
-            row.put("earned", r.get("earned"));
-            row.put("rate", r.get("rate"));
-            scoreList.add(row);
-        }
-        out.put("viewScores", scoreList);
-        out.put("paperScores", scoreList);
-
-        // 四科/数学模块得分率
-        List<Map<String, Object>> subjRates = jdbc.queryForList(
-                "SELECT CASE WHEN q.subject_code='" + SubjectCodes.MATH + "' THEN '数学（二）' WHEN q.subject_code='" + SubjectCodes.DB + "' THEN '数据库' WHEN q.subject_code='" + SubjectCodes.ENGLISH + "' THEN '英语（二）' WHEN q.book_name IS NULL OR q.book_name='' THEN '未分类' ELSE q.book_name END AS book, COUNT(*) AS total, SUM(r.is_ok) AS ok, SUM(r.got_score) AS got, SUM(r.max_score) AS maxS " +
-                        "FROM studio_question q LEFT JOIN studio_answer_record r ON r.question_id=q.id AND r.uid=? " +
-                        "WHERE 1=1 " + cond + " GROUP BY book ORDER BY total DESC", uid);
-        Map<String, String> bookNames = Map.of("ds", "数据结构", "co", "计算机组成原理", "os", "操作系统", "net", "计算机网络", "数学（二）", "考研数学（二）", "数据库", "数据库系统概论", "英语（二）", "考研英语（二）", "未分类", "未分类题目");
-        for (Map<String, Object> sr : subjRates) {
-            sr.put("label", bookNames.getOrDefault(str(sr.get("book")), str(sr.get("book"))));
-            BigDecimal g = dec(sr.get("got")), m = dec(sr.get("maxS"));
-            sr.put("scoreRate", m.signum() > 0 ? g.multiply(BigDecimal.valueOf(100)).divide(m, 1, RoundingMode.HALF_UP) : BigDecimal.ZERO);
-            BigDecimal ok = dec(sr.get("ok")), t = dec(sr.get("total"));
-            sr.put("okRate", t.signum() > 0 ? ok.multiply(BigDecimal.valueOf(100)).divide(t, 1, RoundingMode.HALF_UP) : BigDecimal.ZERO);
-        }
-        out.put("bookRates", subjRates);
-
-        // 题型得分结构
-        List<Map<String, Object>> typeRows = jdbc.queryForList(
-                "SELECT q.q_type AS qType, COUNT(*) AS total, SUM(r.got_score) AS got, SUM(r.max_score) AS maxS, SUM(r.is_ok) AS ok " +
-                        "FROM studio_question q LEFT JOIN studio_answer_record r ON r.question_id=q.id AND r.uid=? WHERE 1=1 " + cond + " GROUP BY q.q_type", uid);
-        for (Map<String, Object> tr : typeRows) {
-            BigDecimal g = dec(tr.get("got")), m = dec(tr.get("maxS"));
-            tr.put("scoreRate", m.signum() > 0 ? g.multiply(BigDecimal.valueOf(100)).divide(m, 1, RoundingMode.HALF_UP) : BigDecimal.ZERO);
-        }
-        out.put("typeRates", typeRows);
-
-        // 错题闭环漏斗
-        Map<String, Object> funnel = jdbc.queryForMap(
-                "SELECT SUM(CASE WHEN r.is_ok=0 THEN 1 ELSE 0 END) AS firstWrong, " +
-                        "SUM(CASE WHEN EXISTS (SELECT 1 FROM studio_wrong_pool_item pi WHERE pi.uid=r.uid AND pi.question_id=q.id AND pi.status='IN') THEN 1 ELSE 0 END) AS inPool, " +
-                        "SUM(CASE WHEN d.state IN ('OK','WRONG') THEN 1 ELSE 0 END) AS reviewed, " +
-                        "SUM(CASE WHEN d.state='OK' THEN 1 ELSE 0 END) AS drillOk, " +
-                        "SUM(CASE WHEN r.is_ok=0 AND d.state='OK' THEN 1 ELSE 0 END) AS closedLoop " +
-                        "FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id " +
-                        "LEFT JOIN studio_question_user_meta m ON m.question_id=q.id AND m.uid=r.uid " +
-                        "LEFT JOIN studio_drill_state d ON d.question_id=q.id AND d.uid=r.uid WHERE r.uid=? " + cond, uid);
-        out.put("funnel", funnel);
-
-        // 近 30 天判卷节奏（含 0 日期补全）
-        List<Map<String, Object>> rawDaily = jdbc.queryForList(
-                "SELECT DATE(r.judged_at) AS d, COUNT(*) AS cnt, SUM(r.is_ok) AS ok FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id " +
-                        "WHERE r.uid=? AND r.judged_at >= DATE_SUB(CURDATE(), INTERVAL 29 DAY) " + cond + " GROUP BY DATE(r.judged_at)", uid);
-        Map<String, Map<String, Object>> dmap = new HashMap<>();
-        for (Map<String, Object> r : rawDaily) dmap.put(str(r.get("d")).substring(0, 10), r);
-        List<Map<String, Object>> rhythm = new ArrayList<>();
-        for (int i = 29; i >= 0; i--) {
-            String ds = LocalDate.now().minusDays(i).toString();
-            Map<String, Object> row = dmap.get(ds);
-            Map<String, Object> o = new LinkedHashMap<>();
-            o.put("date", ds.substring(5));
-            o.put("count", row == null ? 0 : num(row.get("cnt")));
-            o.put("ok", row == null ? 0 : num(row.get("ok")));
-            rhythm.add(o);
-        }
-        out.put("dailyRhythm", rhythm);
-
-        // 失分归因：扫描未判对题的 note_md「② 思路断点 / ④ 易错提醒」文本关键词归类
-        List<String> badNotes = jdbc.queryForList(
-                "SELECT r.note_md FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id " +
-                        "WHERE r.uid=? AND r.is_ok=0 AND r.note_md IS NOT NULL " + cond, String.class, uid);
-        String[][] cats = {
-                {"概念/原理不清", "概念|原理|定义|定理|性质|不理解|混淆|辨析"},
-                {"计算/推导失误", "计算|系数|漏乘|符号|化简|积分|求导|代数|推导|粗心"},
-                {"审题/条件遗漏", "审题|漏看|忽略|条件|边界|限定|未注意|题干"},
-                {"完全不会/空白", "空白|未作答|完全不会|无从下手|放弃|未动笔|整题未"},
-                {"步骤/书写不规范", "格式|步骤|书写|规范|过程|跳步|单位|符号说明"},
-                {"时间/熟练度不足", "超时|时间不够|太慢|不熟练|耗时"}
-        };
-        List<Map<String, Object>> lossReasons = new ArrayList<>();
-        for (String[] c : cats) {
-            int cnt = 0;
-            Pattern p = Pattern.compile(c[1]);
-            for (String n : badNotes) if (p.matcher(n).find()) cnt++;
-            lossReasons.add(Map.of("name", c[0], "value", cnt));
-        }
-        lossReasons.sort((a, b) -> Integer.compare((Integer) b.get("value"), (Integer) a.get("value")));
-        out.put("lossReasons", lossReasons);
-
-        // 薄弱章节 Top 12
-        List<Map<String, Object>> weakChapters = jdbc.queryForList(
-                "SELECT COALESCE(NULLIF(q.chapter_name,''), NULLIF(q.book_name,''), '未标注章节') AS chapter, COUNT(*) AS wrongCnt " +
-                        "FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id WHERE r.uid=? AND r.is_ok=0 " + cond +
-                        " GROUP BY chapter ORDER BY wrongCnt DESC LIMIT 12", uid);
-        out.put("weakChapters", weakChapters);
-
-        // 停留时长 Top 10
-        List<Map<String, Object>> timeTop = jdbc.queryForList(
-                "SELECT q.id, q.qid, LEFT(q.stem_md, 80) AS preview, SUM(t.seconds) AS seconds FROM studio_study_time_log t " +
-                        "JOIN studio_question q ON q.id=t.question_id WHERE t.uid=? AND 1=1 " + cond + " GROUP BY q.id ORDER BY seconds DESC LIMIT 10", uid);
-        out.put("timeTop", timeTop);
-
-        // 最近判卷动态
-        List<Map<String, Object>> recent = jdbc.queryForList(
-                "SELECT r.question_id AS questionId, q.qid, q.book_name AS bookName, r.got_score AS score, r.max_score AS maxScore, r.is_ok AS isOk, r.judged_at AS judgedAt " +
-                        "FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id WHERE r.uid=? " + cond + " ORDER BY r.judged_at DESC LIMIT 15", uid);
-        out.put("recentJudge", recent);
-
-        return ApiResult.ok(out);
+        return ApiResult.ok(studyStatsDashboardService.dashboard(scope));
     }
 
     // ==================== 判分记录页 ====================

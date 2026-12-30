@@ -680,6 +680,51 @@ class SharingClosedLoopMySqlTest {
         assertEquals(1, count("SELECT COUNT(*) FROM studio_question_tag qt JOIN studio_tag t ON t.id=qt.tag_id WHERE qt.uid=? AND qt.question_id=? AND t.name=?", uidB, sysId, "公共题包标签"), "按接收者 uid 补挂标签到公共题是安全的个人级关系");
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void metaExamProvenanceSharesOnlyWhitelistedSubobjectOnExplicitOptIn() {
+        subjectDictService.seedDefaultsForUser(uidA);
+        subjectDictService.seedDefaultsForUser(uidB);
+
+        as(uidA, false);
+        long qExam = createLocalQuestion(uidA, "带真题标记的选择题", "A", "408", "408来源");
+        jdbc.update("UPDATE studio_question SET meta_json=CAST(? AS JSON) WHERE id=?",
+                "{\"exam\":{\"year\":2013,\"kind\":\"PAST\",\"hack\":\"INNER\"},\"secret\":\"TOP_SECRET\",\"legacyPaperId\":99}", qExam);
+        long qUnapproved = createLocalQuestion(uidA, "未勾选出处时的真题标记题", "A", "408", null);
+        jdbc.update("UPDATE studio_question SET meta_json=CAST(? AS JSON) WHERE id=?",
+                "{\"exam\":{\"year\":2014,\"kind\":\"PAST\"}}", qUnapproved);
+
+        Map<String, Object> noOpt = packs.publish(Map.of(
+                "title", "不带真题标记包", "questionIds", List.of(qUnapproved), "optionalFields", List.of(), "confirmPublic", true));
+        Map<String, Object> noOptBody = (Map<String, Object>) ((List<Map<String, Object>>) noOpt.get("items")).get(0).get("body");
+        assertFalse(noOptBody.containsKey("meta"), "未勾选附带出处时 meta.exam 也不得发布");
+
+        Map<String, Object> pub = packs.publish(Map.of(
+                "title", "带真题标记白名单包", "questionIds", List.of(qExam, qUnapproved),
+                "optionalFields", List.of("meta.exam"), "confirmPublic", true));
+        String packUid = String.valueOf(pub.get("packUid"));
+        List<Map<String, Object>> items = (List<Map<String, Object>>) pub.get("items");
+        Map<String, Object> body0 = (Map<String, Object>) items.get(0).get("body");
+        assertEquals(Map.of("exam", Map.of("year", 2013, "kind", "PAST")), body0.get("meta"),
+                "仅带出清洗后的 exam.year/kind，不泄漏 secret、legacyPaperId 或 exam.hack");
+        assertFalse(((Map<String, Object>) body0.get("meta")).containsKey("secret"));
+
+        Map<String, Object> fs = (Map<String, Object>) pub.get("fieldSummary");
+        assertTrue(((List<Map<String, Object>>) fs.get("sources")).stream()
+                .anyMatch(s -> "meta.exam".equals(s.get("field"))), "包摘要 sources 应展示 meta.exam 标记");
+
+        as(uidB, false);
+        Map<String, Object> imp = packs.importPack(packUid, Map.of("targetMode", "NEW_BANK"));
+        List<Long> localIds = (List<Long>) imp.get("localQuestionIds");
+        Map<String, Object> localQ0 = questionService.detail(localIds.get(0));
+        assertEquals(Map.of("exam", Map.of("year", 2013, "kind", "PAST")), localQ0.get("meta"),
+                "接收方本地题目只获得 exam 白名单子键");
+        String rawMeta = jdbc.queryForObject("SELECT CAST(meta_json AS CHAR) FROM studio_question WHERE id=?",
+                String.class, localIds.get(0));
+        assertFalse(rawMeta.contains("TOP_SECRET"));
+        assertFalse(rawMeta.contains("legacyPaperId"));
+    }
+
     private long createLocalQuestion(String uid, String stem, String answer, String subjectCode, String book) {
         return createLocalQuestion(uid, stem, answer, subjectCode, book, "choice");
     }
