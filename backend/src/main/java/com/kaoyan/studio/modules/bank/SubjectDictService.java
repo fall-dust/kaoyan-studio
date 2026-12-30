@@ -102,7 +102,7 @@ public class SubjectDictService {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT id, code, name, tag_type, sort_order FROM studio_user_subject WHERE uid=? ORDER BY sort_order, id", uid);
         List<Map<String, Object>> spaceRefs = jdbc.queryForList(
-                "SELECT name, uid, JSON_UNQUOTE(JSON_EXTRACT(settings_json, '$.env.scope')) AS sc FROM studio_subsystem WHERE status='ACTIVE' AND (visibility='PUBLIC' OR uid=?)", uid);
+                "SELECT name, uid, visibility, JSON_UNQUOTE(JSON_EXTRACT(settings_json, '$.env.scope')) AS sc FROM studio_subsystem WHERE status='ACTIVE' AND (visibility='PUBLIC' OR uid=?)", uid);
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> r : rows) {
             Map<String, Object> m = viewRow(uid, r);
@@ -118,7 +118,9 @@ public class SubjectDictService {
                 if (code.equals(sc)) {
                     String sName = String.valueOf(s.get("name"));
                     spaces.add(sName);
-                    if (uid.equals(s.get("uid"))) mySpaces.add(sName);
+                    // 只有本人的私有空间才构成删除阻断；公共空间（即使历史数据里记了创建者 uid）归入其它/公共引用
+                    boolean myPrivateSpace = !"PUBLIC".equals(String.valueOf(s.get("visibility"))) && uid.equals(s.get("uid"));
+                    if (myPrivateSpace) mySpaces.add(sName);
                     else otherSpaces.add(sName);
                 }
             }

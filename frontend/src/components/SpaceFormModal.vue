@@ -27,7 +27,8 @@ const auth = useAuthStore()
 const isEdit = computed(() => !!props.space?.id)
 const canWriteCurrent = computed(() => {
   if (!isEdit.value) return true
-  if (auth.hasPerm('system:admin')) return true
+  // 与后端 canWriteSpace 同口径：公共空间仅管理员可写；私人空间只归 uid 本人（管理员也不例外）
+  if (String(props.space?.visibility) === 'PUBLIC') return auth.hasPerm('system:admin')
   const uid = auth.user?.uid
   return !!uid && !!props.space?.uid && String(props.space.uid) === String(uid)
 })

@@ -116,6 +116,26 @@ public class SubsystemService {
         return n != null && n > 0;
     }
 
+    /**
+     * 空间名称防重（按可见命名空间，不做全局一刀切）：
+     * - 公共空间对所有用户可见，因此 PUBLIC 名称需全局唯一（含他人私人空间，避免他人同时看到同名公共/私人空间）；
+     * - 私人空间只对本人可见，不得与公共空间或本人其他私人空间同名，但允许不同用户的私人空间同名。
+     */
+    private void assertSpaceNameAvailable(String name, String visibility, String ownerUid, Long excludeId) {
+        String nm = name == null ? "" : name.trim();
+        long exclude = excludeId == null ? -1L : excludeId;
+        Long cnt;
+        if ("PUBLIC".equals(visibility)) {
+            cnt = jdbc.queryForObject("SELECT COUNT(*) FROM studio_subsystem WHERE name=? AND id<>?", Long.class, nm, exclude);
+        } else {
+            cnt = jdbc.queryForObject("SELECT COUNT(*) FROM studio_subsystem WHERE name=? AND id<>? AND (visibility='PUBLIC' OR uid=?)",
+                    Long.class, nm, exclude, ownerUid);
+        }
+        if (cnt != null && cnt > 0) {
+            throw new BizException(409, "已存在同名空间「" + nm + "」，请换一个名称");
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private Map<String, Object> sanitizeSettings(Object raw) {
         Map<String, Object> out = new LinkedHashMap<>();
@@ -162,6 +182,7 @@ public class SubsystemService {
         String name = body.getName() != null ? body.getName().trim() : "";
         if (name.isEmpty()) throw new BizException("空间名称不能为空");
         if (name.length() > 50) name = name.substring(0, 50);
+        assertSpaceNameAvailable(name, vis, "PUBLIC".equals(vis) ? null : uid, null);
         String code = (body.getCode() != null && !body.getCode().isBlank()) ? normalizeCode(body.getCode()) : generateUniqueCode();
         if (codeExists(code)) throw new BizException("空间编码已存在：" + code + "，请换一个");
         String shortName = body.getShortName() != null ? body.getShortName().trim() : "";
@@ -190,6 +211,9 @@ public class SubsystemService {
         String newUid = "PUBLIC".equals(vis) ? null : (cur.getUid() != null ? cur.getUid() : CurrentUser.uid());
         String name = (body.getName() != null && !body.getName().isBlank()) ? body.getName().trim() : cur.getName();
         if (name.length() > 50) name = name.substring(0, 50);
+        boolean namespaceChanged = !Objects.equals(name, cur.getName()) || !Objects.equals(vis, cur.getVisibility())
+                || !Objects.equals(newUid, cur.getUid());
+        if (namespaceChanged) assertSpaceNameAvailable(name, vis, "PUBLIC".equals(vis) ? null : newUid, id);
         String code = cur.getCode();
         if (body.getCode() != null && !body.getCode().isBlank() && !cur.getCode().equalsIgnoreCase(body.getCode().trim())) {
             code = normalizeCode(body.getCode());

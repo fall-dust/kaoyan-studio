@@ -487,7 +487,8 @@ const railSubsystems = computed<any[]>(() => {
 })
 function canWriteSpaceObj(s: any): boolean {
   if (!s) return false
-  if (auth.hasPerm('system:admin')) return true
+  // 与后端 canWriteSpace 同口径：公共空间仅管理员可写；私人空间只归 uid 本人（管理员也不例外）
+  if (String(s.visibility) === 'PUBLIC') return auth.hasPerm('system:admin')
   const uid = auth.user?.uid
   return !!uid && !!s.uid && String(s.uid) === String(uid)
 }

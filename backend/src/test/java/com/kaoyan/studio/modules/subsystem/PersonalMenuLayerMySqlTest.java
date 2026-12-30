@@ -1,6 +1,7 @@
 package com.kaoyan.studio.modules.subsystem;
 
 import com.kaoyan.studio.common.BizException;
+import com.kaoyan.studio.modules.bank.SubjectDictService;
 import com.kaoyan.studio.modules.paper.ViewService;
 import com.kaoyan.studio.modules.paper.entity.ViewDef;
 import com.kaoyan.studio.modules.subsystem.entity.MenuNode;
@@ -41,6 +42,7 @@ class PersonalMenuLayerMySqlTest {
     private static final String U2 = "t_menu_layer_u2";    // 测试第二普通账号
 
     @Autowired SubsystemService subsystemService;
+    @Autowired SubjectDictService subjectDictService;
     @Autowired ViewService viewService;
     @Autowired UndoService undoService;
     @Autowired JdbcTemplate jdbc;
@@ -67,6 +69,7 @@ class PersonalMenuLayerMySqlTest {
         jdbc.update("DELETE FROM studio_menu_node WHERE title LIKE '菜单边界测试%'");
         jdbc.update("DELETE FROM studio_view_def WHERE name LIKE '菜单边界测试%' AND uid IN (?, ?)", U1, U2);
         jdbc.update("DELETE FROM studio_subsystem WHERE name LIKE '菜单边界测试空间%'");
+        jdbc.update("DELETE FROM studio_user_subject WHERE name LIKE '菜单边界测试科目%'");
         for (String bc : batchCodes) {
             jdbc.update("DELETE FROM studio_undo_batch WHERE batch_code=?", bc);
         }
@@ -359,6 +362,89 @@ class PersonalMenuLayerMySqlTest {
         assertEquals(grp.getId(), ((Number) r2.get("parent_id")).longValue());
 
         assertTrue(treeContains(rootMount.getId(), null));
+    }
+
+    @Test
+    void spaceNameUniquenessIsScopedToVisibleNamespace() {
+        // 管理员建公共空间
+        asAdmin();
+        Subsystem pub = new Subsystem();
+        pub.setName("菜单边界测试空间公共A");
+        pub.setVisibility("PUBLIC");
+        Subsystem pubSaved = subsystemService.createSpace(pub);
+        assertNotNull(pubSaved.getId());
+        assertEquals("PUBLIC", pubSaved.getVisibility());
+
+        // 普通用户不能建与公共空间同名的私人空间
+        asUser(U1);
+        Subsystem dupPub = new Subsystem();
+        dupPub.setName("菜单边界测试空间公共A");
+        dupPub.setVisibility("PRIVATE");
+        assertEquals(409, assertThrows(BizException.class, () -> subsystemService.createSpace(dupPub)).getCode());
+
+        // 本人不能建第二个同名私人空间
+        Subsystem privB = new Subsystem();
+        privB.setName("菜单边界测试空间私人B");
+        privB.setVisibility("PRIVATE");
+        Subsystem savedB = subsystemService.createSpace(privB);
+        assertNotNull(savedB.getId());
+        Subsystem dupB = new Subsystem();
+        dupB.setName("菜单边界测试空间私人B");
+        dupB.setVisibility("PRIVATE");
+        assertEquals(409, assertThrows(BizException.class, () -> subsystemService.createSpace(dupB)).getCode());
+
+        // 改名为已有空间名称同样拒绝，且零副作用
+        Subsystem renameBody = new Subsystem();
+        renameBody.setName("菜单边界测试空间公共A");
+        assertEquals(409, assertThrows(BizException.class, () -> subsystemService.updateSpace(savedB.getId(), renameBody)).getCode());
+        assertEquals("菜单边界测试空间私人B", jdbc.queryForObject("SELECT name FROM studio_subsystem WHERE id=?", String.class, savedB.getId()));
+
+        // 不同用户的私人空间允许同名
+        asUser(U2);
+        Subsystem otherUserSameName = new Subsystem();
+        otherUserSameName.setName("菜单边界测试空间私人B");
+        otherUserSameName.setVisibility("PRIVATE");
+        Subsystem savedOther = subsystemService.createSpace(otherUserSameName);
+        assertEquals(U2, savedOther.getUid());
+
+        // 公共空间名称全局唯一：管理员也不能建与别人私人空间同名的公共空间
+        asAdmin();
+        Subsystem pubDupOtherPrivate = new Subsystem();
+        pubDupOtherPrivate.setName("菜单边界测试空间私人B");
+        pubDupOtherPrivate.setVisibility("PUBLIC");
+        assertEquals(409, assertThrows(BizException.class, () -> subsystemService.createSpace(pubDupOtherPrivate)).getCode());
+    }
+
+    @Test
+    void publicSpaceNeverBlocksSubjectDeletionEvenWithLegacyCreatorUid() {
+        asAdmin();
+        String adminUid = jdbc.queryForObject("SELECT uid FROM studio_subsystem WHERE id=?", String.class, spaceId);
+        assertNotNull(adminUid);
+        String code = "s_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String pubName = "菜单边界测试空间公共引用";
+        String privName = "菜单边界测试空间我的引用";
+        jdbc.update("INSERT INTO studio_subsystem(code,name,icon,visibility,uid,status,sort_order,settings_json,deletable) VALUES(?,?,?,?,?,?,?,?,?)",
+                "sp_t_" + code.substring(2, 8), pubName, "Folder", "PUBLIC", adminUid, "ACTIVE", 999, "{\"env\":{\"scope\":\"" + code + "\"}}", 1);
+        jdbc.update("INSERT INTO studio_user_subject(uid,code,name,tag_type,sort_order) VALUES(?,?,?,?,?)",
+                adminUid, code, "菜单边界测试科目公共引用", "info", 999);
+        try {
+            Map<String, Object> row = subjectDictService.manageList().stream()
+                    .filter(x -> code.equals(String.valueOf(x.get("code")))).findFirst().orElseThrow();
+            assertEquals(Boolean.TRUE, row.get("canDelete"), "公共空间即使历史数据记了创建者 uid 也不应阻断科目删除");
+            assertEquals(0, ((Number) row.get("mySpaceCount")).intValue());
+            assertTrue(((List<?>) row.get("otherSpaceRefs")).contains(pubName));
+
+            // 本人私有空间引用才构成阻断
+            jdbc.update("INSERT INTO studio_subsystem(code,name,icon,visibility,uid,status,sort_order,settings_json,deletable) VALUES(?,?,?,?,?,?,?,?,?)",
+                    "sp_p_" + code.substring(2, 8), privName, "Folder", "PRIVATE", adminUid, "ACTIVE", 1000, "{\"env\":{\"scope\":\"" + code + "\"}}", 1);
+            Map<String, Object> row2 = subjectDictService.manageList().stream()
+                    .filter(x -> code.equals(String.valueOf(x.get("code")))).findFirst().orElseThrow();
+            assertEquals(Boolean.FALSE, row2.get("canDelete"));
+            assertEquals(1, ((Number) row2.get("mySpaceCount")).intValue());
+            assertTrue(String.valueOf(row2.get("deleteBlockReasons")).contains(privName));
+        } finally {
+            jdbc.update("DELETE FROM studio_subsystem WHERE code IN (?, ?)", "sp_t_" + code.substring(2, 8), "sp_p_" + code.substring(2, 8));
+        }
     }
 
     private static Map<String, Object> mapOf(Object... kv) {

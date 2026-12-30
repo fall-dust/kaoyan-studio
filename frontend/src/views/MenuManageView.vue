@@ -35,11 +35,13 @@ const systemPageOptions = SYSTEM_PAGE_OPTIONS
 
 const subsystemOptions = computed(() => app.subsystems.map(s => ({ label: s.name, value: Number(s.id) })))
 function canWriteSpace(sid?: number | null): boolean {
-  if (auth.hasPerm('system:admin')) return true
   if (!sid) return false
   const s = (app.subsystems || []).find((x: any) => Number(x.id) === Number(sid))
+  if (!s) return false
+  // 与后端 canWriteSpace 同口径：公共空间仅管理员可写；私人空间只归 uid 本人（管理员也不例外）
+  if (String(s.visibility) === 'PUBLIC') return auth.hasPerm('system:admin')
   const uid = auth.user?.uid
-  return !!uid && !!s && !!s.uid && String(s.uid) === String(uid)
+  return !!uid && !!s.uid && String(s.uid) === String(uid)
 }
 const canEditSpace = computed(() => canWriteSpace(activeSubId.value))
 const canUseLibrary = computed(() => auth.hasPerm('library:own') || auth.hasPerm('content:write') || auth.hasPerm('system:admin'))
