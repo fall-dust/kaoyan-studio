@@ -555,6 +555,7 @@ async function checkInboxBatch() {
 }
 
 const genCandidates = ref<any[]>([])
+const genNote = ref('')
 const adoptingGen = ref(false)
 
 const genSelectedCount = computed(() => genCandidates.value.filter(c => c.checked && !c.exists && !c.adopted).length)
@@ -567,6 +568,7 @@ function similarBrief(s: any) {
 
 watch(genTargetScope, () => {
   genCandidates.value = []
+  genNote.value = ''
   parseCandidates.value = []
 })
 
@@ -574,11 +576,15 @@ async function runGenPreview() {
   if (!genForm.categoryCode) { message.warning('请选择目标分类'); return }
   if (genLoading.value) return
   genLoading.value = true
+  genNote.value = ''
   try {
     const r: any = await dailyApi.genPreview({
       categoryCode: genForm.categoryCode, count: genForm.count, theme: genForm.theme.trim() || undefined, targetScope: genTargetScope.value,
     })
     genCandidates.value = (r.items || []).map((it: any) => ({ ...it, checked: !it.exists, adopted: false }))
+    if (r.count < genForm.count) {
+      genNote.value = `本次只找到 ${r.count} 条确信符合要求且准确的候选（请求 ${genForm.count} 条）；宁缺毋滥，不会用其他角色/作品或仿写句子凑数。`
+    }
     message.success(`生成 ${r.count} 条候选（尚未入库），确认并编辑后点「采纳所选」`)
   } catch {} finally { genLoading.value = false }
 }
@@ -889,11 +895,12 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
                   <NFormItem label="本次生成条数（1–3，与提示词约定一致）">
                     <NInputNumber v-model:value="genForm.count" :min="1" :max="3" style="width: 100%" />
                   </NFormItem>
-                  <NFormItem label="我的主题与偏好要求（可选，原样作为「本次补充要求」传给模型）">
-                    <NInput v-model:value="genForm.theme" placeholder="例如：考研坚持自律 / 喜欢的人物角色 / 励志英文台词" />
+                  <NFormItem label="本次补充主题与要求（最高优先级；填角色/作品时所有候选都只出该角色/作品，可少写不多凑）">
+                    <NInput v-model:value="genForm.theme" placeholder="例如：玛薇卡（角色）/ 原神（作品）/ 考研坚持自律 / 励志英文台词" />
                   </NFormItem>
                 </NForm>
                 <NButton type="primary" block :loading="genLoading" :disabled="genLoading || !genCatOptions.length" @click="runGenPreview">生成候选预览（不落库）</NButton>
+                <div v-if="genNote" class="muted-sm" style="margin-top: 6px">{{ genNote }}</div>
                 <div v-if="genTargetScope === 'public' && canAi" style="margin-top:10px; display:flex; align-items:center; gap:8px">
                   <NSwitch v-model:value="genAutoCheck" size="small" />
                   <span class="muted-sm">采纳进公共库后立即 AI 核对，通过者自动转为「已核」</span>

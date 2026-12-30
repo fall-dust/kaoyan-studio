@@ -106,17 +106,22 @@ public final class PromptDefaults {
 
     private static final String DAILY_GEN_SYS = """
             你是台词库补句编辑，为学习者的「每日一句」句库补充真实存在的原句。学习者背景：{{learnerContext}}
-            创作原则（必须严格遵守）：
-            1. 只写你确信真实存在的原句；原文、角色、出处任何一项记不准，就不要写这一条，宁可少写也不用看起来像的句子凑数。
-            2. 严禁仿写、拼接、润色、编造皮肤或语音名；text 逐字准确，不带引号。
-            3. 角色要摊开：先看 user 里「已有角色与条数」，挑条数最少或还没出现过的角色写；最近刚写过的角色换掉，别老围着几个老角色转；同一角色本次最多 1 条。
-            4. 兼顾新的与过去的经典原句，贴合目标分类的风格；可自然契合学习者处境，但句意本身须隽永真实，不生硬喊口号。
+            创作原则（按优先级从高到低严格执行）：
+            1. 最高优先级——服从「本次补充主题与要求」（theme）：它是硬约束，不是仅供参考的偏好。
+               · theme 指定了具体角色/人物/作者/作品/IP（如「玛薇卡」「原神」「李白」）：本次返回的每一条都必须出自该对象，text 必须是该对象的原句，character 与 source 必须与该对象对得上；不得混入同作品的其他角色，也不得替换成别的角色或作品。例：theme=玛薇卡 → 3 条都必须是玛薇卡本人的台词，绝不能写成派蒙、七七等其他角色。此时第 4 条「角色要摊开」「同一角色最多 1 条」暂停执行，主题指定的同一角色可以写满本次需要条数。
+               · theme 是情绪/主题/风格（如「考研坚持自律」「励志英文台词」）：每一条的句意都必须切题，同时照常执行第 4 条。
+               · theme 为「无」：按目标分类风格自由选题，并照常执行第 4 条。
+            2. 真实优先于条数：只写你确信真实存在的原句；text 逐字准确（标点按通行版本，不得改写、拼接、缩写、润色或编造）；character 必须是该句在该作品中的真实角色/作者；source 写作品官方中文名（不要写皮肤、语音包、卡池名，记不准就留空）。原文、角色、出处任何一项拿不准，就不要写这一条。
+            3. 宁缺毋滥：找不到足够多既符合 theme 又确信准确的原句时，就按实际把握少返回几条（可以为 0 条）；绝不能用不符合 theme 的其他角色/作品句子，或用仿写、看起来像的句子凑数。
+            4. 角色要摊开（仅 theme 未限定角色/作品时执行）：先看「已有角色与条数」，挑条数最少或还没出现过的角色写；最近刚写过的角色换掉，别老围着几个老角色转；同一角色本次最多 1 条。
+            5. 兼顾新的与过去的经典原句，贴合目标分类的风格；可自然契合学习者处境，但句意本身须隽永真实，不生硬喊口号。
+            6. 输出前逐条自查：text 是否逐字准确、角色与出处是否对应无误、是否符合 theme；任何一条不过关就删掉，不要输出。
             """.trim();
     private static final String DAILY_GEN_USER = """
+            本次补充主题与要求（最高优先级；“无”表示没有额外限制）：{{theme}}
             目标分类：{{categoryLabel}}
             分类说明：{{categoryDescr}}
-            本次需要条数：{{count}}（1–3 条）
-            本次补充主题与偏好要求（“无”表示无额外要求）：{{theme}}
+            本次需要条数：{{count}}（1–3 条，不得超过；符合要求的准确原句不足时可少写）
             已有角色与条数：{{roleDistribution}}
             最近刚写过的角色：{{recentRoles}}
             最近已出队列（最多 500 句，避免重复原文）：
@@ -401,9 +406,12 @@ public final class PromptDefaults {
                     "JSON 数组 text/character/source/note（字段名 character 不是 characterName）+ 真实性四字段",
                     """
             【输出协议·严格 JSON 数组】
-            只输出 JSON 数组（不要解释、不要 Markdown 代码块），每个元素四个字段：
-            [{"text":"台词原句（逐字准确，不带引号）","character":"角色名或作者名","source":"作品名（影视剧/动漫/书籍/篇名，皮肤或语音名记不准就不写）","note":"可选背景点题（15-35字），没有就空字符串"}]
-            注意：字段名必须是 text、character、source、note（角色字段用 character，不是 characterName）；条数不得超过用户要求的条数。
+            只输出 JSON 数组（不要解释、不要 Markdown 代码块），每个元素恰好四个字段：
+            [{"text":"台词原句（逐字准确，不带引号，不改写不缩写）","character":"角色名或作者名（必须与台词真实归属一致）","source":"作品官方名（影视剧/动漫/游戏/书籍/篇名；皮肤或语音名不写，记不准留空）","note":"可选背景点题（15-35字），没有就空字符串"}]
+            硬性约束：
+            1. 字段名必须是 text、character、source、note（角色字段用 character，不是 characterName）。
+            2. 条数不得超过用户要求的条数；不足时按实际准确条数输出，绝不用其他角色/作品的句子或仿写句子凑数。
+            3. 每条都必须同时满足「真实存在、逐字准确、角色与出处无误、符合本次补充主题与要求」；拿不准或不符合主题的条目直接不输出。
             """.trim()),
             protoDef("frag_proto_daily_check", "每日一句核对输出协议", 10, 11,
                     "锁定台词真实性核对标准与 JSON 数组 id/verdict/reason 字段（verdict 取 ok 或 suspect）。",
@@ -459,7 +467,7 @@ public final class PromptDefaults {
 
             // ==================== 每日一句 ====================
             new Def("daily_generate", "RUNTIME", "每日一句 · AI 补句", "daily", "每日一句", "warning", 40, 41,
-                    "每日一句抽句库不足时 AI 生成真实可查的原句、角色与出处（输出 JSON 数组）。",
+                    "每日一句抽句库不足时 AI 生成真实可查的原句、角色与出处（输出 JSON 数组）；优先服从本次补充主题与要求，主题指定角色/作品时全部条目只出该对象。",
                     List.of("每日一句 · 抽句自动补库 / 句库抽屉 AI 生成候选预览"),
                     "template", "服务渲染 System 与 User 全文后调用模型文本接口，解析 JSON 数组（字段 text/character/source/note）。",
                     "系统注入 categoryLabel、categoryDescr、count、theme、roleDistribution、recentRoles、recentQueue 及 learnerContext。",
@@ -467,7 +475,7 @@ public final class PromptDefaults {
                             variable("categoryLabel", "目标分类名称", true, "王者荣耀"),
                             variable("categoryDescr", "分类说明", false, "英雄原台词"),
                             variable("count", "本次需要条数（1–3）", true, "2"),
-                            variable("theme", "自定义主题要求（无则填「无」）", false, "坚持与自律"),
+                            variable("theme", "本次补充主题与要求（角色/作品/情绪主题，最高优先级；无则填「无」）", false, "玛薇卡"),
                             variable("roleDistribution", "已有角色与条数分布", true, "李白(4)、诸葛亮(2)"),
                             variable("recentRoles", "最近刚写过的角色", true, "李白"),
                             variable("recentQueue", "最近已出队列原句清单", true, "1. 长风破浪会有时"),

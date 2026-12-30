@@ -11,7 +11,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -39,17 +41,20 @@ public class DailyService {
     private final PromptService promptService;
     private final AiEngine aiEngine;
     private final AiServiceProviderHolder providerHolder;
+    private final TransactionTemplate txTemplate;
 
     private final Map<String, Object> userLocks = new ConcurrentHashMap<>();
     private final Set<Long> checkingLineIds = ConcurrentHashMap.newKeySet();
 
     public DailyService(JdbcTemplate jdbc, ObjectMapper objectMapper, PromptService promptService,
-                        AiEngine aiEngine, AiServiceProviderHolder providerHolder) {
+                        AiEngine aiEngine, AiServiceProviderHolder providerHolder,
+                        PlatformTransactionManager txManager) {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.promptService = promptService;
         this.aiEngine = aiEngine;
         this.providerHolder = providerHolder;
+        this.txTemplate = new TransactionTemplate(txManager);
     }
 
     /* ==================== 首页出句 ==================== */
@@ -907,7 +912,10 @@ public class DailyService {
             annotateCandidateDup(item, text, normHash, ownerUid, pubIdx);
             out.add(item);
         }
-        if (out.isEmpty()) throw new BizException("AI 未返回可解析的原句条目（请检查提示词是否要求输出 JSON 数组）");
+        if (out.isEmpty()) {
+            if (!theme.isBlank()) throw new BizException("AI 未返回既符合主题「" + cut(theme, 40) + "」又确信准确的原句；请放宽主题要求或稍后重试");
+            throw new BizException("AI 未返回可解析的原句条目（请检查提示词是否要求输出 JSON 数组）");
+        }
         return out;
     }
 
@@ -1486,6 +1494,125 @@ public class DailyService {
         out.put("message", checkedPass
                 ? "已直接入公共句库并通过 AI 核对转为「已核」（你的私有原句保持不变，已关联公共句 #" + publicId + "）"
                 : ("已直接入公共句库（当前为「待核」" + (autoCheckError.isEmpty() ? "，可在公共句库点「AI 核对」或「标为已核」" : "，自动 AI 核对未成功：" + autoCheckError) + "）"));
+        return out;
+    }
+
+    /**
+     * 批量入公共库（管理员在「我的专属句库」勾选多句一次提交）：
+     * 每句独立事务处理，结果分为 created（新建）、merged（归并到已有公共句）、needConfirm（疑似近似待确认，未入库）、failed（失败）；
+     * forceNew=true 时对确认过的近似句强制作为新句入库；
+     * autoCheck=true 且本轮新建/归并后公共句仍为待核时，按每批最多 10 句补做 AI 核对。
+     */
+    public Map<String, Object> batchPublishToPublic(Map<String, Object> body) {
+        if (!hasAuthority("content:write") && !hasAuthority("system:admin")) {
+            throw new BizException(403, "直接写入全站公共句库需要内容写入权限（content:write）");
+        }
+        List<Long> ids = new ArrayList<>();
+        if (body != null && body.get("ids") instanceof List<?> raw) {
+            for (Object o : raw) {
+                long id = lnum(o);
+                if (id > 0 && !ids.contains(id)) ids.add(id);
+            }
+        }
+        if (ids.isEmpty()) throw new BizException("请先勾选要加入公共库的私有句");
+        if (ids.size() > 100) throw new BizException("单次最多批量处理 100 句，请分批提交");
+        String catCode = body != null && body.get("categoryCode") != null ? String.valueOf(body.get("categoryCode")).trim() : "";
+        if (catCode.isEmpty()) catCode = null;
+        boolean autoCheck = body == null || body.get("autoCheck") == null || !"false".equals(String.valueOf(body.get("autoCheck")));
+        boolean forceNew = body != null && "true".equals(String.valueOf(body.get("forceNew")));
+
+        List<Map<String, Object>> results = new ArrayList<>();
+        List<Map<String, Object>> needConfirm = new ArrayList<>();
+        List<Map<String, Object>> failed = new ArrayList<>();
+        List<Long> touchedPublicIds = new ArrayList<>();
+        int created = 0, merged = 0, enrichedCount = 0;
+        for (Long id : ids) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", id);
+            try {
+                Map<String, Object> r = txTemplate.execute(st -> publishToPublic(id, catCode, false, forceNew));
+                if (r == null) throw new BizException("处理失败");
+                if (Boolean.TRUE.equals(r.get("needConfirm"))) {
+                    List<Map<String, Object>> srcRows = jdbc.queryForList(
+                            "SELECT text, category_label, character_name, source FROM studio_daily_line WHERE id=?", id);
+                    Map<String, Object> src = srcRows.isEmpty() ? Map.of() : srcRows.get(0);
+                    item.put("outcome", "needConfirm");
+                    item.put("text", str(src.get("text")));
+                    item.put("categoryLabel", str(src.get("category_label")));
+                    item.put("characterName", str(src.get("character_name")));
+                    item.put("source", str(src.get("source")));
+                    item.put("similars", r.get("similars"));
+                    item.put("message", str(r.get("message")));
+                    needConfirm.add(item);
+                    results.add(item);
+                    continue;
+                }
+                long publicId = lnum(r.get("publicId"));
+                boolean existed = Boolean.TRUE.equals(r.get("existed"));
+                if (existed) {
+                    merged++;
+                    if (Boolean.TRUE.equals(r.get("merged"))) enrichedCount++;
+                    item.put("outcome", "merged");
+                    item.put("enrichedFields", r.get("enrichedFields"));
+                } else {
+                    created++;
+                    item.put("outcome", "created");
+                }
+                item.put("publicId", publicId);
+                item.put("message", str(r.get("message")));
+                if (publicId > 0 && !touchedPublicIds.contains(publicId)) touchedPublicIds.add(publicId);
+                results.add(item);
+            } catch (Exception e) {
+                item.put("outcome", "failed");
+                item.put("message", e instanceof BizException ? e.getMessage() : briefError(e));
+                failed.add(item);
+                results.add(item);
+            }
+        }
+
+        Map<String, Object> autoCheckOut = new LinkedHashMap<>();
+        boolean checkRequested = autoCheck && hasAuthority("ai:use");
+        autoCheckOut.put("requested", checkRequested);
+        int checkChecked = 0, checkOk = 0, checkSuspect = 0, checkSkipped = 0;
+        String checkError = "";
+        if (checkRequested && !touchedPublicIds.isEmpty()) {
+            try {
+                String ph = String.join(",", Collections.nCopies(touchedPublicIds.size(), "?"));
+                List<Long> pendingIds = jdbc.queryForList(
+                        "SELECT id FROM studio_daily_line WHERE uid='' AND verified=0 AND id IN (" + ph + ") ORDER BY id ASC",
+                        Long.class, touchedPublicIds.toArray());
+                for (int i = 0; i < pendingIds.size(); i += 10) {
+                    List<Long> chunk = new ArrayList<>(pendingIds.subList(i, Math.min(i + 10, pendingIds.size())));
+                    Map<String, Object> q = new LinkedHashMap<>();
+                    q.put("ids", chunk);
+                    q.put("scope", "public");
+                    Map<String, Object> cr = checkLines(q, null);
+                    checkChecked += inum(cr.get("checked"));
+                    checkOk += inum(cr.get("ok"));
+                    checkSuspect += inum(cr.get("suspect"));
+                    checkSkipped += inum(cr.get("skipped"));
+                }
+            } catch (Exception e) {
+                checkError = briefError(e);
+            }
+        }
+        autoCheckOut.put("checked", checkChecked);
+        autoCheckOut.put("ok", checkOk);
+        autoCheckOut.put("suspect", checkSuspect);
+        autoCheckOut.put("skipped", checkSkipped);
+        autoCheckOut.put("error", checkError);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("total", ids.size());
+        out.put("created", created);
+        out.put("merged", merged);
+        out.put("enriched", enrichedCount);
+        out.put("needConfirmCount", needConfirm.size());
+        out.put("failedCount", failed.size());
+        out.put("needConfirm", needConfirm);
+        out.put("failed", failed);
+        out.put("results", results);
+        out.put("autoCheck", autoCheckOut);
         return out;
     }
 
