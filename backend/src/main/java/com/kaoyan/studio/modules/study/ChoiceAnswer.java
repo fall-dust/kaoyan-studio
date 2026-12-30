@@ -81,10 +81,16 @@ public final class ChoiceAnswer {
         return "";
     }
 
-    /** 提取用户作答中的选项字母（只取作答本身，不扫解析长文）。 */
+    private static final Pattern MD_IMAGE_LINK = Pattern.compile("!\\[[^\\]]*\\]\\s*\\([^)]*\\)");
+    private static final Pattern UPLOAD_URL_TOKEN = Pattern.compile("/uploads/[^\\s)]+");
+
+    /** 提取用户作答中的选项字母（只取作答本身，不扫解析长文，不扫图片链接 URL）。 */
     public static String userLetters(String userAnswer) {
         if (userAnswer == null) return "";
-        String s = clean(userAnswer).trim()
+        String s = clean(userAnswer)
+                .replaceAll("(?i)" + MD_IMAGE_LINK.pattern(), " ")
+                .replaceAll("(?i)" + UPLOAD_URL_TOKEN.pattern(), " ")
+                .trim()
                 .replaceFirst("^(?:答案|正确选项)\\s*[:：]?\\s*", "")
                 .replaceFirst("^选\\s*", "")
                 .trim();

@@ -629,55 +629,18 @@ public class DrillRoundService {
             boolean isFill = isFillType(q.getQType());
             review = new LinkedHashMap<>();
 
-            if (isChoice && !hasImages) {
-                // 选择题只判选项字母，不拆过程给分点
-                String std = ChoiceAnswer.standardLetters(q.getAnswerMd(), q.getAnalysisMd());
-                if (std.isEmpty() && !textOnly.isBlank()) {
-                    throw new BizException("本题未登记明确的标准选项字母，请上传图片用 AI 判本题或手动核定分数");
-                }
-                boolean ok = ChoiceAnswer.matches(textOnly, q.getAnswerMd(), q.getAnalysisMd());
-                gotScore = ok ? maxBd : BigDecimal.ZERO;
-                state = ok ? "OK" : "WRONG";
-                noteMd = ok ? "选项字母判定：对（与标准答案 " + std + " 一致）"
-                        : "选项字母判定：错（你的答案：" + (textOnly.isBlank() ? "（空）" : ChoiceAnswer.userLetters(textOnly))
-                        + "，标准答案：" + (std.isEmpty() ? q.getAnswerMd() : std) + "）";
-                review.put("recognizedAnswer", ChoiceAnswer.userLetters(textOnly));
-            } else if (isFill && !hasImages) {
-                // 填空按空判分：ratio * 满分，只有满分才是四态「对」
-                double ratio = studyService.gradeFill(body.get("userBlanks"), textOnly, q.getAnswerMd());
-                gotScore = BigDecimal.valueOf(Math.round(Math.min(max, Math.max(0, ratio * max)) * 100.0) / 100.0);
-                state = gotScore.compareTo(maxBd) >= 0 ? "OK" : "WRONG";
-                noteMd = "填空按空判分（对=满分，未满分即错）：正确比例 " + Math.round(ratio * 100) + "%，得分 "
-                        + gotScore.stripTrailingZeros().toPlainString() + " / " + maxBd.stripTrailingZeros().toPlainString() + " 分\n\n你的作答："
-                        + (textOnly.isBlank() ? "（空）" : textOnly) + "\n\n参考答案：" + (q.getAnswerMd() == null ? "" : q.getAnswerMd());
-                review.put("fillRatio", ratio);
-            } else if (!isChoice && !isFill && !useAi && !hasImages) {
+            if (isChoice || isFill) {
+                // 客观题统一走 StudyService.gradeObjective：纯文字程序判；纯图片 AI 只识别字母/blanks + 程序判；有图有文字优先文字
+                @SuppressWarnings("unchecked")
+                Map<String, Object> obj = studyService.gradeObjective(q, ua, body.get("userBlanks"), images, q.getAnswerMd(), q.getAnalysisMd(), max);
+                gotScore = BigDecimal.valueOf(((Number) obj.get("got")).doubleValue());
+                state = Boolean.TRUE.equals(obj.get("ok")) ? "OK" : "WRONG";
+                noteMd = String.valueOf(obj.get("note"));
+                @SuppressWarnings("unchecked")
+                Map<String, Object> objReview = (Map<String, Object>) obj.get("review");
+                review.putAll(objReview);
+            } else if (!useAi && !hasImages) {
                 throw new BizException("主观题离线模式不估分，请点击「AI 判本题」或在题卡内手动核定分数");
-            } else if (hasImages && (isChoice || isFill) && textOnly.isBlank()) {
-                Map<String, Object> ai = aiService.gradeDrillImages(q, images, ua);
-                review.putAll(ai);
-                if (isChoice) {
-                    // AI 只负责识别选项字母，程序用 ChoiceAnswer 判分；识别不出字母时抛 BizException 不记分
-                    gotScore = BigDecimal.valueOf(gradeImageChoiceScore(ai.get("recognizedAnswer"), q.getAnswerMd(), q.getAnalysisMd(), max));
-                    state = gotScore.compareTo(maxBd) >= 0 ? "OK" : "WRONG";
-                    String letters = ChoiceAnswer.userLetters(String.valueOf(ai.get("recognizedAnswer")));
-                    String std = ChoiceAnswer.standardLetters(q.getAnswerMd(), q.getAnalysisMd());
-                    review.put("recognizedAnswer", letters);
-                    String note = "图片选项字母判定：识别为 " + letters + "，标准答案 " + std
-                            + ("OK".equals(state) ? "，对（满分）" : "，错（0 分）") + "（AI 仅识别字母，程序判分）";
-                    review.put("noteMd", note);
-                    review.put("comment", note);
-                } else {
-                    double s = ai.get("score") instanceof Number n ? n.doubleValue() : Double.parseDouble(String.valueOf(ai.get("score")));
-                    gotScore = BigDecimal.valueOf(Math.round(Math.max(0, Math.min(max, s)) * 100.0) / 100.0);
-                    state = gotScore.compareTo(maxBd) >= 0 ? "OK" : "WRONG";
-                }
-            } else if (hasImages && isChoice && !textOnly.isBlank()) {
-                boolean ok = ChoiceAnswer.matches(textOnly, q.getAnswerMd(), q.getAnalysisMd());
-                gotScore = ok ? maxBd : BigDecimal.ZERO;
-                state = ok ? "OK" : "WRONG";
-                noteMd = ok ? "选项字母判定：对" : "选项字母判定：错（只判选项字母）";
-                review.put("recognizedAnswer", ChoiceAnswer.userLetters(textOnly));
             } else {
                 Map<String, Object> ai = aiService.gradeSubjective(q, textOnly, studyService.isEnglish(q), images);
                 review.putAll(ai);
@@ -1299,15 +1262,7 @@ public class DrillRoundService {
 
     /** 纯图片选择题判分：只按识别出的选项字母用 ChoiceAnswer 判分，绝不采信模型 verdict；无有效字母或标准字母时抛错。 */
     static double gradeImageChoiceScore(Object recognizedAnswer, String answerMd, String analysisMd, double maxScore) {
-        String letters = ChoiceAnswer.userLetters(recognizedAnswer == null ? null : String.valueOf(recognizedAnswer));
-        if (letters.isEmpty()) {
-            throw new BizException("未能从作答图片中识别出有效选项字母，本题未记分，请重新拍摄清晰图片或手动核定分数");
-        }
-        String std = ChoiceAnswer.standardLetters(answerMd, analysisMd);
-        if (std.isEmpty()) {
-            throw new BizException("本题未登记明确的标准选项字母，请手动核定分数");
-        }
-        return ChoiceAnswer.matches(letters, answerMd, analysisMd) ? maxScore : 0.0;
+        return StudyService.gradeImageChoiceScore(recognizedAnswer, answerMd, analysisMd, maxScore);
     }
 
     private static boolean notBlank(Object v) {

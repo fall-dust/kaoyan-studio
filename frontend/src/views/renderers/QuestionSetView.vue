@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  NAlert, NButton, NButtonGroup, NDrawer, NDrawerContent, NDropdown, NInput, NPagination, NProgress, NRadioButton, NRadioGroup, NSelect, NSpin, NTag, useDialog, useMessage,
+  NAlert, NButton, NButtonGroup, NDrawer, NDrawerContent, NDropdown, NInput, NPopover, NPagination, NProgress, NRadioButton, NRadioGroup, NSelect, NSpin, NTag, useDialog, useMessage,
 } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
 import { bankApi, sessionApi, studyApi, tutorApi } from '@/api'
@@ -619,7 +619,7 @@ const QS_SCROLL_ANCHOR_OFFSET = 84
 /** 顶部标题/页签/统计与筛选栏吸顶区：测高后供题卡锚点、答题卡吸顶与滚动监听共用，避免被吸顶区遮挡或判定线错位。 */
 const qsStickyRef = ref<HTMLElement | null>(null)
 const qsStickyH = ref(0)
-const qsCardAnchor = computed(() => (mainTab.value === 'paper' && qsStickyH.value > 0 ? qsStickyH.value + 12 : QS_SCROLL_ANCHOR_OFFSET))
+const qsCardAnchor = computed(() => (qsStickyH.value > 0 ? qsStickyH.value + 12 : QS_SCROLL_ANCHOR_OFFSET))
 let qsStickyRO: ResizeObserver | null = null
 function measureQsSticky() {
   const next = qsStickyRef.value ? Math.round(qsStickyRef.value.getBoundingClientRect().height) : 0
@@ -889,6 +889,17 @@ async function selectSession(id: number | null) {
 }
 function onSelectBatch(v: number | null) { if (v != null) selectSession(Number(v)) }
 
+// 吸顶轻量工具条上的「批次与操作」悬浮面板：复用卷头同一批 handler，浮层展示不占文档流高度
+const headOpsPopShow = ref(false)
+function onPopSelectBatch(v: number | null) { headOpsPopShow.value = false; onSelectBatch(v) }
+function onPopMainTab(v: string | number) { onMainTabChange(v); if (mainTab.value === v) headOpsPopShow.value = false }
+function scrollToFullHead() {
+  headOpsPopShow.value = false
+  const box = qsStickyRef.value ? findScrollContainer(qsStickyRef.value) : null
+  if (box) box.scrollTo({ top: 0, behavior: 'smooth' })
+  else window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
 async function ensureWritableSession(): Promise<number> {
   if (activeSessionId.value && activeSession.value && !activeSession.value.sealed) return Number(activeSessionId.value)
   if (ensureSessionInflight) return ensureSessionInflight
@@ -971,32 +982,67 @@ async function afterGradeSideEffects() {
  * 后端对单题判分异常通过返回体 errors 返回（HTTP 仍为 200），这里统一识别并视为失败。
  * silent=true（批量逐题调用）时不逐题弹消息、不重复拉取全量侧栏数据，由调用方统一汇总与收尾。
  */
-async function gradeSingle(qid: number, useAi: boolean, opts?: { silent?: boolean }): Promise<{ ok: boolean; skipped?: boolean; error?: string }> {
+function isManualScoredSessionItem(it: any): boolean {
+  const note = String(it?.noteMd ?? it?.note_md ?? '')
+  return note.startsWith('手动核定') || it?.review?.manual === true
+}
+
+function confirmOverwriteManual(it: any): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false
+    const done = (v: boolean) => { if (!settled) { settled = true; resolve(v) } }
+    dialog.warning({
+      title: '本题已手动核定分数',
+      content: `本题已手动核定为 ${it?.gotScore ?? '-'} / ${it?.maxScore ?? '-'} 分。自动判分会覆盖该手动分数，确定覆盖重判吗？`,
+      positiveText: '覆盖重判',
+      negativeText: '保留手动分',
+      onPositiveClick: () => { done(true) },
+      onNegativeClick: () => { done(false) },
+      onClose: () => { done(false) }
+    })
+  })
+}
+
+async function gradeSingle(qid: number, useAi: boolean, opts?: { silent?: boolean; overwriteManual?: boolean }): Promise<{ ok: boolean; skipped?: boolean; manualSkipped?: boolean; error?: string }> {
   const silent = !!opts?.silent
   if (gradingIds.has(qid) || isSealedCurrent.value) return { ok: false, skipped: true }
   gradingIds.add(qid)
   try {
-    const sid = await ensureWritableSession()
-    pendingAns.set(qid, { sessionId: sid, questionId: qid, userAnswer: draftOf(qid) })
-    await flushAnswers()
-    const d: any = await sessionApi.grade(sid, { questionIds: [qid], useAi })
-    if (d && Array.isArray(d.items) && activeSession.value && Number(d.id) === Number(activeSession.value.id)) {
-      const map = new Map(d.items.map((it: any) => [Number(it.questionId), it]))
-      for (const it of activeSession.value.items || []) {
-        const iqid = Number(it.questionId)
-        const src: any = map.get(iqid)
-        if (!src) continue
-        for (const k of Object.keys(src)) {
-          if (k === 'userAnswer' && (modifiedIds.has(iqid) || pendingAns.has(iqid))) continue
-          it[k] = src[k]
+    let overwriteManual = !!opts?.overwriteManual
+    let d: any = null
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const sid = await ensureWritableSession()
+      pendingAns.set(qid, { sessionId: sid, questionId: qid, userAnswer: draftOf(qid) })
+      await flushAnswers()
+      d = await sessionApi.grade(sid, { questionIds: [qid], useAi, overwriteManual })
+      if (d && Array.isArray(d.items) && activeSession.value && Number(d.id) === Number(activeSession.value.id)) {
+        const map = new Map(d.items.map((it: any) => [Number(it.questionId), it]))
+        for (const it of activeSession.value.items || []) {
+          const iqid = Number(it.questionId)
+          const src: any = map.get(iqid)
+          if (!src) continue
+          for (const k of Object.keys(src)) {
+            if (k === 'userAnswer' && (modifiedIds.has(iqid) || pendingAns.has(iqid))) continue
+            it[k] = src[k]
+          }
         }
+        for (const k of ['totalScore', 'maxScore', 'gradedCount', 'status', 'submittedAt', 'updatedAt']) {
+          if (k in d) activeSession.value[k] = d[k]
+        }
+        modifiedIds.delete(qid)
+      } else if (d && Array.isArray(d.items)) {
+        applySessionDetail(d, true)
       }
-      for (const k of ['totalScore', 'maxScore', 'gradedCount', 'status', 'submittedAt', 'updatedAt']) {
-        if (k in d) activeSession.value[k] = d[k]
+      const wasManualSkipped = Array.isArray(d?.skippedManual)
+        && d.skippedManual.some((x: any) => Number(x?.questionId) === Number(qid))
+      if (!wasManualSkipped) break
+      if (silent || overwriteManual) return { ok: false, manualSkipped: true }
+      const okOverwrite = await confirmOverwriteManual(sessionItemByQid.value.get(qid))
+      if (!okOverwrite) {
+        message.info('已保留手动核定分数')
+        return { ok: false, manualSkipped: true }
       }
-      modifiedIds.delete(qid)
-    } else if (d && Array.isArray(d.items)) {
-      applySessionDetail(d, true)
+      overwriteManual = true
     }
     const derr = Array.isArray(d?.errors) ? d.errors.find((e: any) => Number(e?.questionId) === Number(qid)) : null
     if (derr) throw new Error(derr.message || '判分失败')
@@ -1025,33 +1071,43 @@ async function runBatchGrading(scope: 'ungraded' | 'all' | 'essays') {
     await ensureWritableSession()
     await flushAnswers()
     const answered = (activeSession.value?.items || []).filter((it: any) => String(draftOf(Number(it.questionId))).trim() !== '')
-    const targets = scope === 'essays'
+    const rawTargets = scope === 'essays'
       ? answered.filter((it: any) => !isObjType(it.qType))
       : (scope === 'ungraded' ? answered.filter((it: any) => it.gotScore == null) : answered)
+    const targets = rawTargets.filter((it: any) => !isManualScoredSessionItem(it))
+    const preSkipped = rawTargets.length - targets.length
     if (!targets.length) {
-      message.info(scope === 'essays'
-        ? '暂无已作答的解答题可供 AI 判分——请先输入文字或上传作答图片'
-        : (answered.length
-          ? '已作答的题目都已判过分了——如需重新判分，可点「判卷」右侧下拉选择「为全部已作答的题判卷」'
-          : '当前批次还没有已作答的题目——选择/填空作答，或解答题输入文字、上传图片后即可判卷'))
+      if (preSkipped > 0) {
+        message.info(`已跳过 ${preSkipped} 道手动核定题；如需覆盖某题手动分，请单题点「判本题」并确认`)
+      } else {
+        message.info(scope === 'essays'
+          ? '暂无已作答的解答题可供 AI 判分——请先输入文字或上传作答图片'
+          : (answered.length
+            ? '已作答的题目都已判过分了——如需重新判分，可点「判卷」右侧下拉选择「为全部已作答的题判卷」'
+            : '当前批次还没有已作答的题目——选择/填空作答，或解答题输入文字、上传图片后即可判卷'))
+      }
       return
     }
     aiGradeState.value = { done: 0, total: targets.length }
     let okCount = 0
+    let manualSkipped = 0
     const failed: string[] = []
     for (const item of targets) {
       if (aiGradeCancelled) break
       const qid = Number(item.questionId)
       const r = await gradeSingle(qid, !isObjType(item.qType), { silent: true })
-      if (r.ok) okCount++
+      if (r.manualSkipped) manualSkipped++
+      else if (r.ok) okCount++
       else if (!r.skipped) failed.push(`第 ${qLabel(qid)} 题：${r.error || '判分失败'}`)
       if (aiGradeState.value) aiGradeState.value.done++
     }
     await afterGradeSideEffects()
     const title = scope === 'essays' ? 'AI 解答题判分' : `判卷（${scope === 'ungraded' ? '已作答未判题' : '全部已作答'}）`
+    const totalSkipped = manualSkipped + preSkipped
+    const skipTail = totalSkipped ? `；跳过 ${totalSkipped} 道手动核定题` : ''
     const failTail = failed.length ? `；失败 ${failed.length} 题：${failed.slice(0, 3).join('；')}${failed.length > 3 ? ' 等' : ''}` : ''
-    const summary = `${title}完成 ${okCount}/${targets.length} 题${aiGradeCancelled ? '（已手动停止后续）' : ''}${failTail || '，错题已自动入错题库'}`
-    if (failed.length) message.warning(summary)
+    const summary = `${title}完成 ${okCount}/${rawTargets.length} 题${aiGradeCancelled ? '（已手动停止后续）' : ''}${skipTail}${failTail || (!totalSkipped && !aiGradeCancelled ? '，错题已自动入错题库' : '')}`
+    if (failed.length || manualSkipped > 0) message.warning(summary)
     else message.success(summary)
   } catch (e: any) {
     message.error(e?.message || '判卷失败')
@@ -1409,7 +1465,6 @@ onBeforeUnmount(() => {
         </AppEmpty>
       </div>
       <template v-else-if="viewObj">
-        <div ref="qsStickyRef" class="qs-sticky">
         <div class="paper-card qs-head">
           <div class="qs-head-top">
             <div style="min-width:0">

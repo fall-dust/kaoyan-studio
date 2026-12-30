@@ -104,6 +104,15 @@ public class AiEngine {
                 ? resp.getResult().getOutput().getText() : "";
     }
 
+    /** 判卷专用：固定走 OpenAI 兼容 JSON mode，strictVision=true 时严禁丢图降级、严禁漏读本地图片。 */
+    public RichChatResult callGradingJson(String systemPrompt, String userPrompt, List<String> imageUrls, RichCallOptions options) {
+        return callRichInternal(holder.activeProvider(), systemPrompt, userPrompt, imageUrls, true, options, true);
+    }
+
+    public RichChatResult callGradingJson(ProviderConfig cfg, String systemPrompt, String userPrompt, List<String> imageUrls, RichCallOptions options) {
+        return callRichInternal(cfg, systemPrompt, userPrompt, imageUrls, true, options, true);
+    }
+
     public record RichChatResult(String content, String reasoning, String finishReason, boolean visionUsed, String model) {}
 
     /**
@@ -129,10 +138,15 @@ public class AiEngine {
     /**
      * 原生非流式富文本调用：默认不设 max_tokens 上限，保留 reasoning_content 思考过程；
      * Markdown 长文若触发 finish_reason=length 自动无缝续写（次数由 options.maxContinueRounds 控制）；
-     * 遇到提供商不识别 thinking/reasoning_effort/max_tokens 参数时自动剥离该参数重试，保证跨厂商兼容。
+     * 遇到提供商不识别 thinking/reasoning_effort/max_tokens/temperature 参数时自动剥离该参数重试，保证跨厂商兼容。
      */
     public RichChatResult callRich(ProviderConfig cfg, String systemPrompt, String userPrompt, List<String> imageUrls,
                                    boolean jsonMode, RichCallOptions options) {
+        return callRichInternal(cfg, systemPrompt, userPrompt, imageUrls, jsonMode, options, false);
+    }
+
+    private RichChatResult callRichInternal(ProviderConfig cfg, String systemPrompt, String userPrompt, List<String> imageUrls,
+                                            boolean jsonMode, RichCallOptions options, boolean strictVision) {
         RichCallOptions opts = options == null ? RichCallOptions.defaults() : options;
         if (cfg == null || cfg.apiKey() == null || cfg.apiKey().isBlank()) {
             throw new BizException(NO_PRIVATE_KEY_MSG);
@@ -147,51 +161,85 @@ public class AiEngine {
                 .connectTimeout(Duration.ofSeconds(25))
                 .build();
 
-        // 构建可重复发送的基础消息列表
         List<com.fasterxml.jackson.databind.node.ObjectNode> baseMsgs = new ArrayList<>();
         if (systemPrompt != null && !systemPrompt.isBlank()) {
             baseMsgs.add(mapper.createObjectNode().put("role", "system").put("content", systemPrompt));
         }
 
-        StringBuilder dataUriListNote = new StringBuilder();
         com.fasterxml.jackson.databind.node.ArrayNode userContentArr = mapper.createArrayNode();
         userContentArr.addObject().put("type", "text").put("text", userPrompt == null ? "" : userPrompt);
         int attachedImages = 0;
         if (imageUrls != null) {
             for (String u : imageUrls) {
                 try {
-                    if (u == null || !u.startsWith("/uploads/")) continue;
+                    if (u == null || u.isBlank()) {
+                        if (strictVision) throw new BizException("作答图片地址为空（本题未记分）");
+                        continue;
+                    }
+                    if (u.startsWith("http://") || u.startsWith("https://")) {
+                        if (strictVision) {
+                            com.fasterxml.jackson.databind.node.ObjectNode iu = userContentArr.addObject().put("type", "image_url");
+                            iu.putObject("image_url").put("url", u);
+                            attachedImages++;
+                        }
+                        continue;
+                    }
+                    if (!u.startsWith("/uploads/")) {
+                        if (strictVision) throw new BizException("作答图片格式不支持（本题未记分）：" + u.substring(0, Math.min(60, u.length())));
+                        continue;
+                    }
                     String rel = u.substring("/uploads/".length()).split("[?#]")[0];
                     File f = new File(uploadDir, rel);
-                    if (!f.getCanonicalPath().startsWith(new File(uploadDir).getCanonicalPath())) continue;
-                    if (!f.exists()) continue;
+                    String rootCanonical = new File(uploadDir).getCanonicalPath() + File.separator;
+                    if (!f.getCanonicalPath().startsWith(rootCanonical) || !f.isFile()) {
+                        if (strictVision) throw new BizException("作答图片不存在或路径越界（本题未记分）：" + rel);
+                        continue;
+                    }
                     String lower = f.getName().toLowerCase(Locale.ROOT);
-                    String mime = lower.endsWith(".jpg") || lower.endsWith(".jpeg") ? "image/jpeg" : lower.endsWith(".webp") ? "image/webp" : "image/png";
-                    if (lower.endsWith(".svg")) continue;
+                    if (lower.endsWith(".svg")) {
+                        if (strictVision) throw new BizException("作答图片格式不支持 SVG（本题未记分）");
+                        continue;
+                    }
+                    String mime = lower.endsWith(".jpg") || lower.endsWith(".jpeg") ? "image/jpeg"
+                            : lower.endsWith(".webp") ? "image/webp"
+                            : lower.endsWith(".gif") ? "image/gif" : "image/png";
                     String b64 = Base64.getEncoder().encodeToString(java.nio.file.Files.readAllBytes(f.toPath()));
                     com.fasterxml.jackson.databind.node.ObjectNode iu = userContentArr.addObject().put("type", "image_url");
                     iu.putObject("image_url").put("url", "data:" + mime + ";base64," + b64);
                     attachedImages++;
-                } catch (Exception ignored) {}
+                } catch (BizException be) {
+                    throw be;
+                } catch (Exception e) {
+                    if (strictVision) throw new BizException("作答图片读取失败（本题未记分）：" + e.getMessage());
+                }
             }
         }
 
+        if (strictVision && imageUrls != null && !imageUrls.isEmpty() && attachedImages != imageUrls.size()) {
+            throw new BizException("部分作答图片未能加载（本题未记分），请检查图片文件");
+        }
+
         boolean useImages = attachedImages > 0;
+        List<com.fasterxml.jackson.databind.node.ObjectNode> initialMsgs = new ArrayList<>(baseMsgs);
+        com.fasterxml.jackson.databind.node.ObjectNode um = mapper.createObjectNode().put("role", "user");
+        if (useImages) um.set("content", userContentArr); else um.put("content", userPrompt == null ? "" : userPrompt);
+        initialMsgs.add(um);
+
         for (int attempt = 0; attempt < 3; attempt++) {
             try {
-                List<com.fasterxml.jackson.databind.node.ObjectNode> msgs = new ArrayList<>(baseMsgs);
-                com.fasterxml.jackson.databind.node.ObjectNode um = mapper.createObjectNode().put("role", "user");
-                if (useImages) um.set("content", userContentArr); else um.put("content", userPrompt == null ? "" : userPrompt);
-                msgs.add(um);
-                return executeRichLoop(http, url, cfg, mapper, msgs, jsonMode, useImages, opts);
+                return executeRichLoop(http, url, cfg, mapper, initialMsgs, jsonMode, useImages, opts, strictVision);
             } catch (BizException be) {
                 String msg = String.valueOf(be.getMessage());
-                if (useImages && attempt == 0 && (msg.contains("image") || msg.contains("vision") || msg.contains("400") || msg.contains("content"))) {
-                    useImages = false;
-                    continue;
+                // strictVision 判卷绝不丢图降级：模型不支持图片输入就直接报错不记分
+                if (!strictVision && useImages && attempt == 0
+                        && (msg.contains("image") || msg.contains("vision") || msg.contains("400") || msg.contains("content"))) {
+                    List<com.fasterxml.jackson.databind.node.ObjectNode> noImgMsgs = new ArrayList<>(baseMsgs);
+                    noImgMsgs.add(mapper.createObjectNode().put("role", "user").put("content", userPrompt == null ? "" : userPrompt));
+                    return executeRichLoop(http, url, cfg, mapper, noImgMsgs, jsonMode, false, opts, false);
                 }
                 if (jsonMode && attempt <= 1 && msg.contains("response_format")) {
-                    return executeRichLoop(http, url, cfg, mapper, buildPlainMsgs(mapper, systemPrompt, userPrompt), false, false, opts);
+                    // 剥离 response_format 时保留 initialMsgs（含图片），禁止退回纯文本瞎判
+                    return executeRichLoop(http, url, cfg, mapper, initialMsgs, false, useImages, opts, strictVision);
                 }
                 throw be;
             }
@@ -209,7 +257,8 @@ public class AiEngine {
     private RichChatResult executeRichLoop(java.net.http.HttpClient http, String url, ProviderConfig cfg,
                                            com.fasterxml.jackson.databind.ObjectMapper mapper,
                                            List<com.fasterxml.jackson.databind.node.ObjectNode> initialMsgs,
-                                           boolean jsonMode, boolean visionUsed, RichCallOptions opts) {
+                                           boolean jsonMode, boolean visionUsed, RichCallOptions opts,
+                                           boolean strictVision) {
         List<com.fasterxml.jackson.databind.node.ObjectNode> msgs = new ArrayList<>(initialMsgs);
         StringBuilder allContent = new StringBuilder();
         StringBuilder allReason = new StringBuilder();
@@ -219,11 +268,12 @@ public class AiEngine {
         int timeoutSec = opts.timeoutSeconds() != null && opts.timeoutSeconds() > 0 ? opts.timeoutSeconds() : 600;
         boolean useMaxTokens = opts.maxTokens() != null && opts.maxTokens() > 0;
         boolean useReasoningParams = opts.reasoningEffort() != null || opts.thinkingEnabled() != null;
+        boolean useTemperature = opts.temperature() != null;
         boolean maxTokensAsCompletion = false;
         for (int round = 0; round <= maxContinue; round++) {
             try {
                 java.net.http.HttpResponse<String> resp = null;
-                for (int paramTry = 0; paramTry < 3; paramTry++) {
+                for (int paramTry = 0; paramTry < 5; paramTry++) {
                     com.fasterxml.jackson.databind.node.ObjectNode req = mapper.createObjectNode();
                     req.put("model", cfg.model());
                     req.put("stream", false);
@@ -231,7 +281,7 @@ public class AiEngine {
                     if (useMaxTokens) {
                         req.put(maxTokensAsCompletion ? "max_completion_tokens" : "max_tokens", opts.maxTokens());
                     }
-                    if (opts.temperature() != null) req.put("temperature", opts.temperature());
+                    if (useTemperature) req.put("temperature", opts.temperature());
                     if (useReasoningParams) {
                         if (opts.reasoningEffort() != null) req.put("reasoning_effort", opts.reasoningEffort());
                         if (opts.thinkingEnabled() != null) {
@@ -265,6 +315,12 @@ public class AiEngine {
                         }
                         continue;
                     }
+                    if (resp.statusCode() == 400 && useTemperature && errBody.contains("temperature")) {
+                        useTemperature = false;
+                        org.slf4j.LoggerFactory.getLogger(AiEngine.class)
+                                .warn("模型提供商不支持自定义 temperature 参数，已自动剥离后重试（model={}）", cfg.model());
+                        continue;
+                    }
                     break;
                 }
                 if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
@@ -289,7 +345,8 @@ public class AiEngine {
                 if (String.valueOf(be.getMessage()).startsWith("__NO_JSON_FORMAT__")) {
                     return executeRichLoop(http, url, cfg, mapper, initialMsgs, false, visionUsed,
                             new RichCallOptions(opts.maxTokens(), opts.reasoningEffort(), opts.thinkingEnabled(),
-                                    opts.timeoutSeconds(), opts.temperature(), opts.maxContinueRounds()));
+                                    opts.timeoutSeconds(), opts.temperature(), opts.maxContinueRounds()),
+                            strictVision);
                 }
                 throw be;
             } catch (Exception e) {

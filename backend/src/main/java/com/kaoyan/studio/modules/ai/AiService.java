@@ -331,9 +331,11 @@ public class AiService {
         PromptService.RenderedPrompt rp = promptService.render(slot, vars);
         String sys = rp.system();
         String prompt = rp.user();
+        AiEngine.RichCallOptions opts = new AiEngine.RichCallOptions(8192, "medium", null, 180, 0.1, 0);
         String out;
         try {
-            out = hasImg ? engine.callVision(sys, prompt, images, 8192) : engine.callText(sys, prompt, 8192);
+            AiEngine.RichChatResult rr = engine.callGradingJson(sys, prompt, hasImg ? images : List.of(), opts);
+            out = requireGradingContent(rr, "AI 判卷");
         } catch (BizException e) {
             throw e;
         } catch (Exception e) {
@@ -360,9 +362,11 @@ public class AiService {
         vars.put("subjectCode", q.getSubjectCode());
         PromptService.RenderedPrompt rp = promptService.render("drill_vision", vars);
         double max = q.getMaxScore() == null ? 10 : q.getMaxScore().doubleValue();
+        AiEngine.RichCallOptions opts = new AiEngine.RichCallOptions(4096, "low", null, 90, 0.1, 0);
         String out;
         try {
-            out = engine.callVision(rp.system(), rp.user(), images, 8192);
+            AiEngine.RichChatResult rr = engine.callGradingJson(rp.system(), rp.user(), images, opts);
+            out = requireGradingContent(rr, "AI 看图识别作答");
         } catch (BizException e) {
             throw e;
         } catch (Exception e) {
@@ -380,12 +384,34 @@ public class AiService {
         } else {
             verdict = score >= max - 0.0001 ? "OK" : "WRONG";
         }
-        String recognized = m.get("recognizedAnswer") == null ? "" : String.valueOf(m.get("recognizedAnswer")).trim().toUpperCase(Locale.ROOT);
+        boolean isChoiceQ = q.getQType() != null && q.getQType().toLowerCase(Locale.ROOT).contains("choice");
+        String rawRec = m.get("recognizedAnswer") == null ? "" : String.valueOf(m.get("recognizedAnswer")).trim();
+        String recognized = isChoiceQ ? rawRec.toUpperCase(Locale.ROOT) : rawRec;
         m.put("verdict", verdict);
         m.put("score", score);
         m.put("maxScore", max);
         m.put("recognizedAnswer", recognized);
+        Object rawBlanks = m.get("blanks");
+        if (rawBlanks instanceof List<?> list) {
+            List<String> cleanBlanks = new ArrayList<>();
+            for (Object o : list) cleanBlanks.add(o == null ? "" : String.valueOf(o).trim());
+            m.put("blanks", cleanBlanks);
+        } else {
+            m.remove("blanks");
+        }
+        m.put("rawText", out);
         return m;
+    }
+
+    private static String requireGradingContent(AiEngine.RichChatResult rr, String label) {
+        String content = rr != null ? rr.content() : null;
+        if (content == null || content.isBlank()) {
+            if (rr != null && "length".equals(rr.finishReason())) {
+                throw new BizException(label + "思考超出 token 上限，未产出判分正文（本题未记分），请手动核定分数");
+            }
+            throw new BizException(label + "模型返回正文为空（本题未记分），请确认当前模型支持视觉/JSON 输出");
+        }
+        return content;
     }
 
     private Map<String, Object> parseGradeJson(String out) {

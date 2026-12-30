@@ -263,6 +263,151 @@ public class StudyService {
         return Math.round((double) right / total * 1000.0) / 1000.0;
     }
 
+    // ---------------- 客观题统一分流（研习卷与复现端唯一入口） ----------------
+
+    private static final java.util.regex.Pattern MD_IMG_PATTERN =
+            java.util.regex.Pattern.compile("!\\[[^\\]]*\\]\\s*\\(([^)\\s]+)\\)");
+
+    public static boolean isFillType(String qType) {
+        return qType != null && qType.toLowerCase(Locale.ROOT).contains("fill");
+    }
+
+    public static String stripImageMarkdown(String md) {
+        if (md == null) return "";
+        return MD_IMG_PATTERN.matcher(md).replaceAll(" ").replaceAll("\\n{3,}", "\n\n").trim();
+    }
+
+    public static List<String> extractImageUrls(String md) {
+        if (md == null || md.isBlank()) return List.of();
+        Set<String> out = new LinkedHashSet<>();
+        java.util.regex.Matcher m = MD_IMG_PATTERN.matcher(md);
+        while (m.find()) {
+            String u = m.group(1);
+            if (u != null && (u.startsWith("/uploads/") || u.startsWith("http://") || u.startsWith("https://"))) out.add(u);
+        }
+        return new ArrayList<>(out);
+    }
+
+    /**
+     * 客观题统一判分（选择/填空）：
+     * - 有图有文字：优先按剥离图片链接后的文字判分（不调用 AI）；
+     * - 无图纯文字：程序直接判分；
+     * - 纯图片：AI 只负责识别字母/blanks，程序用 ChoiceAnswer / gradeFill(FillAnswerMatcher) 判分，模型 score/verdict 不左右分数；
+     * - 纯图片识别不出有效作答或图片不可用：抛 BizException（由调用方决定进 errors 或中止事务），绝不静默判 0。
+     * 返回字段：got(double)、ok(boolean)、note(String)、review(Map<String,Object>)。
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> gradeObjective(Question q, String rawUa, Object userBlanks, List<String> images,
+                                              String answerMd, String analysisMd, double maxScore) {
+        String ansMd = answerMd != null ? answerMd : (q.getAnswerMd() != null ? q.getAnswerMd() : "");
+        String anaMd = analysisMd != null ? analysisMd : q.getAnalysisMd();
+        boolean isChoice = ChoiceAnswer.isChoiceType(q.getQType());
+        String textOnly = stripImageMarkdown(rawUa);
+        boolean hasImg = images != null && !images.isEmpty();
+        double got;
+        boolean ok;
+        String note;
+        Map<String, Object> review = new LinkedHashMap<>();
+
+        if (isChoice) {
+            String std = ChoiceAnswer.standardLetters(ansMd, anaMd);
+            if (std.isEmpty()) {
+                throw new BizException("本题未登记明确的标准选项字母，无法判分（本题未记分）");
+            }
+            if (hasImg && textOnly.isEmpty()) {
+                q.setAnswerMd(ansMd);
+                q.setMaxScore(BigDecimal.valueOf(maxScore));
+                Map<String, Object> ai = aiService.gradeDrillImages(q, images, rawUa == null ? "" : rawUa);
+                String letters = ChoiceAnswer.userLetters(ai.get("recognizedAnswer") == null ? "" : String.valueOf(ai.get("recognizedAnswer")));
+                if (letters.isEmpty()) {
+                    throw new BizException("未能从作答图片中识别出有效选项字母（本题未记分），请重拍清晰图片或手动核定分数");
+                }
+                got = gradeImageChoiceScore(letters, ansMd, anaMd, maxScore);
+                ok = got >= maxScore - 0.0001;
+                note = "图片选择按字母判分：识别选项 " + letters + "，标准答案 " + std + (ok ? "，正确。" : "，错误。")
+                        + "（AI 仅识别字母，程序判分）";
+                review.putAll(ai);
+                review.put("recognizedAnswer", letters);
+            } else {
+                ok = gradeChoice(textOnly, ansMd, anaMd);
+                got = ok ? maxScore : 0.0;
+                note = ok ? "选择题判对" : "选择题判错（只判选项字母）";
+                review.put("recognizedAnswer", ChoiceAnswer.userLetters(textOnly));
+                if (hasImg) note = "有图有文字，优先按文字选项判分：" + note;
+            }
+        } else {
+            if (hasImg && textOnly.isEmpty()) {
+                q.setAnswerMd(ansMd);
+                q.setMaxScore(BigDecimal.valueOf(maxScore));
+                Map<String, Object> ai = aiService.gradeDrillImages(q, images, rawUa == null ? "" : rawUa);
+                List<String> blanksList = null;
+                if (ai.get("blanks") instanceof List<?> bl && !bl.isEmpty()) {
+                    blanksList = new ArrayList<>();
+                    for (Object o : bl) blanksList.add(o == null ? "" : String.valueOf(o).trim());
+                }
+                String recStr = ai.get("recognizedAnswer") == null ? "" : String.valueOf(ai.get("recognizedAnswer")).trim();
+                double ratio;
+                String shown;
+                if (blanksList != null) {
+                    ratio = gradeFill(blanksList, null, ansMd);
+                    StringBuilder sb = new StringBuilder();
+                    for (int i = 0; i < blanksList.size(); i++) {
+                        if (i > 0) sb.append("；");
+                        sb.append(blanksList.get(i).isEmpty() ? "（空）" : blanksList.get(i));
+                    }
+                    shown = sb.toString();
+                } else {
+                    if (recStr.isEmpty()) {
+                        throw new BizException("未能从作答图片中识别出有效填空作答（本题未记分），请重拍清晰图片或手动核定分数");
+                    }
+                    ratio = gradeFill(null, recStr, ansMd);
+                    shown = recStr;
+                }
+                got = Math.round(Math.min(maxScore, Math.max(0, ratio * maxScore)) * 100.0) / 100.0;
+                ok = got >= maxScore - 0.0001;
+                note = "图片填空按空判分：识别为 " + shown + "，正确比例 " + Math.round(ratio * 100) + "%（AI 仅识别作答内容，程序判分）\n\n参考答案：" + ansMd;
+                review.putAll(ai);
+                review.put("fillRatio", ratio);
+                review.put("recognizedFill", blanksList != null ? blanksList : shown);
+            } else {
+                double ratio = gradeFill(userBlanks, textOnly, ansMd);
+                got = Math.round(Math.min(maxScore, Math.max(0, ratio * maxScore)) * 100.0) / 100.0;
+                ok = got >= maxScore - 0.0001;
+                note = (ratio == 1.0 ? "填空全部正确" : ratio > 0 ? "填空部分正确" : "填空判错")
+                        + "（按空判分，正确比例 " + Math.round(ratio * 100) + "%）";
+                if (hasImg) note = "有图有文字，优先按文字作答判分：" + note;
+            }
+        }
+
+        review.put("score", got);
+        review.put("maxScore", maxScore);
+        review.put("isOk", ok);
+        review.put("verdict", ok ? "OK" : "WRONG");
+        review.put("noteMd", note);
+        review.put("comment", note);
+        if (hasImg) review.put("answerImages", images);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("got", got);
+        out.put("ok", ok);
+        out.put("note", note);
+        out.put("review", review);
+        return out;
+    }
+
+    /** 纯图片选择题判分：只按识别出的选项字母用 ChoiceAnswer 判分，绝不采信模型 verdict；无有效字母或标准字母时抛错。 */
+    public static double gradeImageChoiceScore(Object recognizedAnswer, String answerMd, String analysisMd, double maxScore) {
+        String letters = ChoiceAnswer.userLetters(recognizedAnswer == null ? null : String.valueOf(recognizedAnswer));
+        if (letters.isEmpty()) {
+            throw new BizException("未能从作答图片中识别出有效选项字母（本题未记分），请重新拍摄清晰图片或手动核定分数");
+        }
+        String std = ChoiceAnswer.standardLetters(answerMd, analysisMd);
+        if (std.isEmpty()) {
+            throw new BizException("本题未登记明确的标准选项字母（本题未记分），请手动核定分数");
+        }
+        return ChoiceAnswer.matches(letters, answerMd, analysisMd) ? maxScore : 0.0;
+    }
+
     private boolean blankMatch(String ua, String sa) {
         return FillAnswerMatcher.matches(ua, sa);
     }

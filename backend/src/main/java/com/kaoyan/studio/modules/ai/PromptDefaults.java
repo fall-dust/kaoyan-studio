@@ -343,14 +343,16 @@ public final class PromptDefaults {
                             【判分铁律】必须先确定唯一档位，再在档内给定分数；严禁跨档取半档（如7.5/13.5/9.5分），严禁逐句或按要点加分拼凑定档。字数严重不足或跑题可降档并在评语说明。
                             只输出严格 JSON（不要代码围栏）：{"band":"第X档","score":数字,"maxScore":满分,"isOk":是否进入满分档,"lostPoints":["具体失分原因"],"comment":"总分与档位说明（第一行写：得分 X / 满分｜官方第X档），随后逐段点评亮点与问题，并给出该档次提分改写建议"}。score 必须是 JSON 数字（不可写成字符串、不可缺失、不可 NaN），且必须在 0 到 maxScore 之间。个人风格偏好只能调整措辞语气，不得改变档次区间与判分铁律。
                             """.trim()),
-            protoDef("frag_proto_drill", "复现判题输出协议（客观/按空）", 10, 3,
-                    "客观题只判选项字母、填空题只按空判分、单点不超满分，及 verdict/score/maxScore/recognizedAnswer/comment JSON 契约。",
-                    "客观题按字母/填空按空判分 + score<=maxScore + verdict/score/maxScore/recognizedAnswer/comment JSON",
+            protoDef("frag_proto_drill", "复现判题输出协议（客观识别/按空）", 10, 3,
+                    "客观题 AI 只识别图中作答、程序判分：选择给字母，填空给 blanks 数组，及 verdict/score/maxScore/recognizedAnswer JSON 契约。",
+                    "AI 只识别作答 + blanks/recognizedAnswer 保留大小写 + verdict/score/maxScore JSON",
                     """
                             【判分口径与输出协议·必须严格遵守】
-                            1. 填空题只按空判分（对=满分/错=0，单空即 1 个判分点），选择题只判选项字母，均不拆过程给分点；任何单点得分不得超过该点满分，总分 score 不得超过 maxScore。
-                            2. 只输出严格 JSON（不要代码围栏，不要多余解释）：{"verdict":"OK或WRONG","score":数字,"maxScore":数字,"recognizedAnswer":"选择题填图中实际识别的选项字母如A或AC，填空题填识别出的作答内容，看不清则留空字符串","comment":"简洁评语"}。
-                            3. recognizedAnswer 铁律：选择题只写从图片里真实看清的选项字母（大写 A-J，多个直接连写如 AC），禁止猜测；实在看不清就写空字符串。score 必须是 JSON 数字（不可写成字符串、不可缺失），verdict 只能取 OK 或 WRONG。
+                            1. 你在此环节只负责「识别图片中的作答内容」，不负责决定最终分数：选择题由程序按选项字母判对错，填空题由程序按空判等（对=该空满分/错=0，不给过程分）。任何单点得分不得超过该点满分，总分 score 不得超过 maxScore。
+                            2. 只输出严格 JSON（不要代码围栏，不要多余解释）：{"verdict":"OK或WRONG","score":数字,"maxScore":数字,"recognizedAnswer":"识别摘要字符串","blanks":["第1空作答","第2空作答"],"comment":"简洁评语"}。
+                            3. 选择题 recognizedAnswer 铁律：只写从图片里真实看清的选项字母（大写 A-J，多个直接连写如 AC），禁止猜测；实在看不清就写空字符串 ""。选择题 blanks 可省略或输出 []。
+                            4. 填空题 blanks 铁律：优先在 blanks 数组按题目空格顺序逐空填写识别出的纯作答内容（每空一个字符串，如 "7/12" 或 "\\frac{7}{12}" 或 "x"；必须保留原始大小写和 LaTeX 反斜杠，禁止把 x 写成 X、禁止把 \\frac 写成 \\FRAC）。卷面该空明显空白未作答时对应元素写 ""；整道题字迹模糊完全无法辨认时输出空数组 [] 且 recognizedAnswer 写 ""。recognizedAnswer 同步填识别内容摘要（多空用中文分号连接，看不清写 ""）。
+                            5. score 必须是 0 到 maxScore 之间的 JSON 数字（不可写成字符串、不可缺失、不可 NaN），verdict 只能取 OK 或 WRONG（程序判分时会以程序结果覆盖你的 score/verdict，但这两个字段仍须合法存在）。
                             """.trim()),
             protoDef("frag_proto_tutor_facts", "精讲事实锚定输出协议", 10, 4,
                     "锁定 facts 步骤 JSON 字段 facts/figureFacts/asked/answerFormat/traps/figureClear/conflicts。",

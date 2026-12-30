@@ -335,6 +335,7 @@ public class StudySessionService {
         boolean seal = body.get("seal") != null && Boolean.parseBoolean(String.valueOf(body.get("seal")));
         BigDecimal manualScore = body.get("score") != null && !String.valueOf(body.get("score")).isBlank()
                 ? new BigDecimal(String.valueOf(body.get("score"))) : null;
+        boolean overwriteManual = body.get("overwriteManual") != null && Boolean.parseBoolean(String.valueOf(body.get("overwriteManual")));
 
         // 防御历史直写/并发窗口留下的已删题条目：未封存批次只清理快照明细，绝不写回不存在题目的判分投影或错题池。
         jdbc.update("DELETE si FROM studio_study_session_item si LEFT JOIN studio_question q ON q.id=si.question_id " +
@@ -353,8 +354,18 @@ public class StudySessionService {
 
         List<Map<String, Object>> computed = new ArrayList<>();
         List<Map<String, Object>> errors = new ArrayList<>();
+        List<Map<String, Object>> skippedManual = new ArrayList<>();
         for (Map<String, Object> it : targets) {
             long qid = ((Number) it.get("question_id")).longValue();
+            if (manualScore == null && !overwriteManual && isManualScoredItem(it)) {
+                Map<String, Object> sk = new LinkedHashMap<>();
+                sk.put("questionId", qid);
+                sk.put("seqNo", it.get("seq_no"));
+                sk.put("gotScore", it.get("got_score"));
+                sk.put("message", "本题已手动核定得分，已跳过自动判分（如需覆盖请确认后重判）");
+                skippedManual.add(sk);
+                continue;
+            }
             double maxScore = it.get("max_score") != null ? dec(it.get("max_score")).doubleValue() : 10.0;
             String ua = it.get("user_answer") != null ? String.valueOf(it.get("user_answer")) : "";
             if (body.get("userAnswer") != null && qidsFilter.size() == 1) ua = String.valueOf(body.get("userAnswer"));
@@ -367,16 +378,29 @@ public class StudySessionService {
                 if (manualScore != null) {
                     got = Math.min(maxScore, Math.max(0, manualScore.doubleValue()));
                     note = "手动核定得分：" + trimNum(got) + "/" + trimNum(maxScore);
-                } else if (ChoiceAnswer.isChoiceType(qt)) {
-                    // 选择题只判选项字母（对=满分/错=0）
-                    boolean ok = studyService.gradeChoice(ua, answerMd, null);
-                    got = ok ? maxScore : 0.0;
-                    note = ok ? "选择题判对" : "选择题判错";
-                } else if ("fill".equals(qt)) {
-                    // 填空按空判分
-                    double ratio = studyService.gradeFill(null, ua, answerMd);
-                    got = Math.round(ratio * maxScore * 100.0) / 100.0;
-                    note = ratio >= 1.0 - 1e-6 ? "填空全部正确" : (ratio > 0 ? "填空部分正确" : "填空判错");
+                    reviewMap.put("manual", true);
+                    reviewMap.put("noteMd", note);
+                    reviewMap.put("comment", note);
+                    reviewMap.put("score", got);
+                    reviewMap.put("maxScore", maxScore);
+                } else if (ChoiceAnswer.isChoiceType(qt) || StudyService.isFillType(qt)) {
+                    // 客观题统一分流：纯文字程序判；纯图片 AI 只识别字母/blanks 程序判分；有图有文字优先按文字判
+                    List<String> ansImages = StudyService.extractImageUrls(ua);
+                    Question qObj = questionMapper.selectById(qid);
+                    if (qObj == null) {
+                        qObj = new Question();
+                        qObj.setId(qid);
+                        qObj.setQType(qt);
+                        qObj.setAnswerMd(answerMd);
+                        qObj.setMaxScore(BigDecimal.valueOf(maxScore));
+                    }
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> obj = studyService.gradeObjective(qObj, ua, null, ansImages, answerMd, qObj.getAnalysisMd(), maxScore);
+                    got = ((Number) obj.get("got")).doubleValue();
+                    note = String.valueOf(obj.get("note"));
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> objReview = (Map<String, Object>) obj.get("review");
+                    reviewMap.putAll(objReview);
                 } else if (useAi) {
                     Question q = questionMapper.selectById(qid);
                     if (q == null) throw new BizException("题目本体已不存在，请使用手动改分");
@@ -446,6 +470,7 @@ public class StudySessionService {
         d.put("errors", errors);
         d.put("poolResults", poolResults);
         d.put("gradedCountNow", computed.size());
+        d.put("skippedManual", skippedManual);
         return d;
     }
 
@@ -860,24 +885,26 @@ public class StudySessionService {
         return sb.length() > 0 ? sb.toString().trim() : str(ai.get("rawText")).trim();
     }
 
-    private static final java.util.regex.Pattern MD_IMG_PATTERN = java.util.regex.Pattern.compile("!\\[[^\\]]*\\]\\(([^)\\s]+)\\)");
-
-    /** 从作答 Markdown 中提取图片 URL（支持 /uploads/ 本地上传与 http(s) 图片地址），按出现顺序去重。 */
+    /** 从作答 Markdown 中提取图片 URL（统一委托 StudyService 同源规则），按出现顺序去重。 */
     static List<String> extractAnswerImages(String ua) {
-        if (ua == null || ua.isBlank()) return List.of();
-        Set<String> out = new LinkedHashSet<>();
-        java.util.regex.Matcher m = MD_IMG_PATTERN.matcher(ua);
-        while (m.find()) {
-            String u = m.group(1);
-            if (u != null && (u.startsWith("/uploads/") || u.startsWith("http://") || u.startsWith("https://"))) out.add(u);
-        }
-        return new ArrayList<>(out);
+        return StudyService.extractImageUrls(ua);
     }
 
-    /** 去掉作答中的 Markdown 图片标签，避免模型把图片链接语法当作文字作答；图片本体通过视觉输入传入。 */
+    /** 去掉作答中的 Markdown 图片标签（统一委托 StudyService 同源规则），避免模型把图片链接语法当作文字作答。 */
     static String stripAnswerImages(String ua) {
-        if (ua == null) return "";
-        return MD_IMG_PATTERN.matcher(ua).replaceAll("").replaceAll("\\n{3,}", "\n\n").trim();
+        return StudyService.stripImageMarkdown(ua);
+    }
+
+    /** 已手动核定判定：兼容历史 note_md「手动核定」前缀，同时识别结构化 review_json.manual=true（自定义备注也不会漏判）。 */
+    private boolean isManualScoredItem(Map<String, Object> it) {
+        String note = str(it.get("note_md"));
+        if (note.startsWith("手动核定")) return true;
+        Object parsed = parseJson(it.get("review_json"));
+        if (parsed instanceof Map<?, ?> m) {
+            Object flag = m.get("manual");
+            return Boolean.TRUE.equals(flag) || "true".equalsIgnoreCase(String.valueOf(flag)) || Integer.valueOf(1).equals(flag);
+        }
+        return false;
     }
 
     private static String str(Object o) { return o == null ? "" : String.valueOf(o); }
