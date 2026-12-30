@@ -1,17 +1,21 @@
 -- ============================================================================
 -- 考研书斋（kaoyan-studio）数据库基线结构快照  [01-schema.sql]
 -- ----------------------------------------------------------------------------
--- 对应 Flyway 版本：V61（由生产库 61 张 studio_* 业务表 + 2 张历史归档表导出）
+-- 对应 Flyway 版本：V69（由生产库 61 张 studio_* 业务表 + studio_flyway_schema_history 导出）
 -- 用途：全新空库首次建表（一键导入），替代从 V1 起逐版执行历史迁移脚本。
 -- 说明：
---   1. 本文件末尾写入 Flyway baseline 记录（version = 61），
---      后端启动时 Flyway 会跳过 V1..V61，后续新增的 V62+ 迁移仍会正常执行。
+--   1. 本文件末尾写入 Flyway baseline 记录（version = 69），
+--      后端启动时 Flyway 会跳过 V1..V69，后续新增的 V70+ 迁移仍会正常执行。
 --   2. 仅包含表结构，不包含任何业务数据、账号、密钥或上传文件；
+--      自增计数器（AUTO_INCREMENT=n）已剔除，避免空库带上生产库的行数痕迹；
 --      系统角色/权限种子见同目录 02-seed.sql；owner 账号由后端首次启动按
 --      环境变量 KAOYAN_OWNER_PASSWORD 自动创建。
 --   3. 导入方式（在仓库根目录启动 mysql 客户端，相对路径 SOURCE，避免 Windows 中文路径问题）：
 --      mysql -h 127.0.0.1 -P 3306 -u kaoyan -p --default-character-set=utf8mb4 kaoyan
 --      mysql> SOURCE backend/src/main/resources/db/init/01-schema.sql;
+--   4. 维护约定（2026-12-30 起强制）：任何表结构迁移（V70+）落地后，必须重新从
+--      生产库导出本快照，并把文件末尾 baseline 记录的 version 改成最新迁移版本号，
+--      保证「空库一键初始化」与「逐版迁移后的库」结构完全一致。
 -- ============================================================================
 /*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;
 /*!40101 SET @OLD_CHARACTER_SET_RESULTS=@@CHARACTER_SET_RESULTS */;
@@ -218,6 +222,38 @@ CREATE TABLE `studio_bank_item` (
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `studio_bg_task_state` (
+  `uid` varchar(32) NOT NULL COMMENT '任务归属用户 uid',
+  `task_key` varchar(64) NOT NULL COMMENT '全局唯一任务键：daily-gen-*/daily-check-*/tutor-run-*/tutor-batch-*',
+  `seen` tinyint(1) NOT NULL DEFAULT '0' COMMENT '是否已读',
+  `hidden` tinyint(1) NOT NULL DEFAULT '0' COMMENT '是否从任务中心「最近完成」逻辑隐藏（不删除业务数据）',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`uid`,`task_key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='后台任务中心已读与隐藏投影';
+/*!40101 SET character_set_client = @saved_cs_client */;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `studio_daily_auto_check_job` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `uid` varchar(32) NOT NULL COMMENT '发起与核对归属用户 uid',
+  `status` varchar(16) NOT NULL DEFAULT 'RUNNING' COMMENT 'RUNNING/SUCCESS/FAILED/CANCELLED',
+  `total` int NOT NULL DEFAULT '0',
+  `done` int NOT NULL DEFAULT '0',
+  `percent` int NOT NULL DEFAULT '0',
+  `detail` varchar(255) NOT NULL DEFAULT '',
+  `error_message` varchar(500) NOT NULL DEFAULT '',
+  `running_uid` varchar(32) GENERATED ALWAYS AS ((case when (`status` = _utf8mb4'RUNNING') then `uid` else NULL end)) STORED,
+  `started_at` datetime(3) DEFAULT NULL,
+  `finished_at` datetime(3) DEFAULT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_dacj_running_uid` (`running_uid`),
+  KEY `idx_dacj_uid_status_id` (`uid`,`status`,`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='每日一句后台自动核对任务';
+/*!40101 SET character_set_client = @saved_cs_client */;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_daily_category` (
   `id` bigint NOT NULL AUTO_INCREMENT,
   `uid` varchar(40) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
@@ -254,6 +290,39 @@ CREATE TABLE `studio_daily_draw` (
   CONSTRAINT `fk_dd_line` FOREIGN KEY (`line_id`) REFERENCES `studio_daily_line` (`id`) ON DELETE SET NULL,
   CONSTRAINT `chk_dd_flag_bounds` CHECK (((`comment_tried` in (0,1)) and (`seq` >= 0)))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `studio_daily_gen_job` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `job_key` varchar(32) NOT NULL COMMENT '对外任务ID（UUID 去连字符）',
+  `uid` varchar(40) NOT NULL COMMENT '发起人生成任务的用户 uid',
+  `owner_uid` varchar(40) NOT NULL DEFAULT '' COMMENT '目标句库归属 uid（空串表示全站公共句库）',
+  `target_scope` varchar(16) NOT NULL DEFAULT 'mine' COMMENT 'mine / public',
+  `category_code` varchar(64) NOT NULL DEFAULT '' COMMENT '用户最初选择的目标分类 code',
+  `category_label` varchar(80) NOT NULL DEFAULT '' COMMENT '用户最初选择的目标分类名称',
+  `effective_category_code` varchar(64) NOT NULL DEFAULT '' COMMENT '实际生效分类 code（按角色所属作品自动对齐后）',
+  `effective_category_label` varchar(80) NOT NULL DEFAULT '',
+  `want_count` int NOT NULL DEFAULT '1' COMMENT '期望生成条数（1-3）',
+  `theme_input` varchar(255) NOT NULL DEFAULT '' COMMENT '用户原始输入主题',
+  `theme_clean` varchar(120) NOT NULL DEFAULT '' COMMENT '去掉 Markdown 符号/外层引号后的纯净主题',
+  `status` varchar(16) NOT NULL DEFAULT 'RUNNING' COMMENT 'RUNNING / SUCCESS / FAILED',
+  `percent` int NOT NULL DEFAULT '0',
+  `detail` varchar(255) NOT NULL DEFAULT '',
+  `reference_source` varchar(255) NOT NULL DEFAULT '' COMMENT '联网参考台词来源说明',
+  `notice` varchar(500) NOT NULL DEFAULT '' COMMENT '分类自动对齐、别名纠错、补足候选等提示',
+  `result_json` mediumtext COMMENT '生成结果 JSON（含 items 与元信息）',
+  `error_message` varchar(500) NOT NULL DEFAULT '',
+  `seen` tinyint(1) NOT NULL DEFAULT '0' COMMENT '结果是否已被用户查看（驱动完成通知与未读角标）',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `started_at` datetime(3) DEFAULT NULL,
+  `finished_at` datetime(3) DEFAULT NULL,
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_daily_gen_job_key` (`job_key`),
+  KEY `idx_daily_gen_job_uid_status` (`uid`,`status`,`id`),
+  KEY `idx_daily_gen_job_uid_seen` (`uid`,`seen`,`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
@@ -324,15 +393,6 @@ CREATE TABLE `studio_daily_user_pref` (
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
-/*!40101 SET character_set_client = @saved_cs_client */;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-/*!40101 SET character_set_client = @saved_cs_client */;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-/*!40101 SET character_set_client = @saved_cs_client */;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_drill_state` (
   `uid` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `question_id` bigint NOT NULL,
@@ -394,6 +454,9 @@ CREATE TABLE `studio_fav_item` (
   CONSTRAINT `fk_fi_folder` FOREIGN KEY (`folder_id`) REFERENCES `studio_fav_folder` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_fi_question` FOREIGN KEY (`question_id`) REFERENCES `studio_question` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
@@ -802,10 +865,10 @@ CREATE TABLE `studio_sys_file` (
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_sys_permission` (
   `code` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `label` varchar(40) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
   `grp` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
-  `label` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
   `descr` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT '',
-  `detail` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  `detail` text COLLATE utf8mb4_unicode_ci,
   PRIMARY KEY (`code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
@@ -829,8 +892,9 @@ CREATE TABLE `studio_sys_role_permission` (
   `role_id` bigint NOT NULL,
   `permission_code` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   PRIMARY KEY (`role_id`,`permission_code`),
-  CONSTRAINT `fk_rp_role` FOREIGN KEY (`role_id`) REFERENCES `studio_sys_role` (`id`) ON DELETE CASCADE,
-  CONSTRAINT `fk_rp_permission` FOREIGN KEY (`permission_code`) REFERENCES `studio_sys_permission` (`code`) ON DELETE CASCADE
+  KEY `fk_rp_permission` (`permission_code`),
+  CONSTRAINT `fk_rp_permission` FOREIGN KEY (`permission_code`) REFERENCES `studio_sys_permission` (`code`) ON DELETE CASCADE,
+  CONSTRAINT `fk_rp_role` FOREIGN KEY (`role_id`) REFERENCES `studio_sys_role` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
@@ -1134,12 +1198,6 @@ CREATE TABLE `studio_wrong_pool_item` (
   CONSTRAINT `chk_wrong_pool_status` CHECK ((`status` in (_utf8mb4'IN',_utf8mb4'OUT')))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='错题池成员表（唯一事实来源）';
 /*!40101 SET character_set_client = @saved_cs_client */;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-/*!40101 SET character_set_client = @saved_cs_client */;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-/*!40101 SET character_set_client = @saved_cs_client */;
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 
 /*!40101 SET SQL_MODE=@OLD_SQL_MODE */;
@@ -1151,10 +1209,6 @@ CREATE TABLE `studio_wrong_pool_item` (
 /*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
 
 
-
--- ----------------------------
--- Flyway 历史表与基线记录（对应 V61 快照，后续 V62+ 迁移会在此之后继续执行）
--- ----------------------------
 CREATE TABLE `studio_flyway_schema_history` (
   `installed_rank` int NOT NULL,
   `version` varchar(50) DEFAULT NULL,
@@ -1170,7 +1224,10 @@ CREATE TABLE `studio_flyway_schema_history` (
   KEY `studio_flyway_schema_history_s_idx` (`success`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
+-- ----------------------------
+-- Flyway 基线记录（对应 V69 快照；后续 V70+ 迁移会在此之后继续执行）
+-- ----------------------------
 INSERT INTO `studio_flyway_schema_history`
   (`installed_rank`, `version`, `description`, `type`, `script`, `checksum`, `installed_by`, `installed_on`, `execution_time`, `success`)
 VALUES
-  (1, '61', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);
+  (1, '69', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);

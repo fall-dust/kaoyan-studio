@@ -21,7 +21,7 @@ INSERT IGNORE INTO studio_sys_role (id, code, name, descr, builtin, sort_order) 
 -- 2. 权限字典（与 PermissionCatalog.ALL_CODES 一致的 11 个有效权限码；
 --    label 为界面短名，descr 为一句话说明，detail 为 Markdown 能力清单；
 --    口径与 V66__permission_semantic_catalog.sql 保持一致，由契约测试锁定）
-INSERT INTO studio_sys_permission (code, grp, label, descr, detail) VALUES
+INSERT IGNORE INTO studio_sys_permission (code, grp, label, descr, detail) VALUES
   ('system:admin', '平台治理', '平台系统管理',
    '隐式拥有全部权限；管理公共子系统与菜单骨架、系统提示词、遗留数据修复与平台级设置；仅系统管理员可授予',
    '**可以做**\n- 隐式拥有系统内全部权限（含下列所有权限码），无需逐角色勾选\n- 管理公共子系统与菜单骨架、系统级提示词模板、遗留数据修复等平台治理功能\n- 授予或回收 `system:admin`、`role:manage`、`user:manage` 等高管权限（仅系统管理员可授予）\n\n**边界**\n- OWNER 为受保护内置角色，不可编辑、删除或通过接口分配；所有治理操作仍受防提权规则约束'),

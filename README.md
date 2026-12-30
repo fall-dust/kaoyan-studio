@@ -44,7 +44,7 @@
 | 后端 | Spring Boot 4.2.0 · Java 21（虚拟线程）· MyBatis-Plus 3.5.19 · Spring Security 7 · Spring AI 2.1.0 · Flyway |
 | 前端 | Vue 3.5 · TypeScript 5.6 · Vite 6 · Pinia · Vue Router 4 · Naive UI 2.41 · ECharts 5 · md-editor-v3 |
 | 数据库 | MySQL 8 · `kaoyan` 库内 `studio_` 前缀表，共 61 张业务表 |
-| 代码规模 | 321 个跟踪文件：Java 147 个文件约 2.46 万行、Vue 69 个文件约 2.41 万行、TS 26 个文件约 2800 行、SQL 迁移 50 个 |
+| 代码规模 | 390 个跟踪文件：Java 178 个文件约 3.25 万行、Vue 74 个文件约 2.64 万行、TS 29 个文件约 3300 行、SQL 迁移 58 个 |
 | 运行拓扑 | 前端静态服务 `:5180`（代理 `/api` `/uploads` `/reports`）→ 后端 API `:8788` → MySQL `:3306` |
 
 ---
@@ -195,7 +195,7 @@
 
 - **首刷档案 `answer_record`**：`uid + question_id` 唯一，保存首刷得分、对错、作答、判卷依据（`review_json`）、错因（`loss_json`）、订正（`fix_json`）与讲评快照。
 - **练习 / 复现尝试 `practice_attempt`**：记录二刷、复现、重做的多图作答（`images_json`）与 AI 复核结果，**永不回写首刷档案**。
-- **复现四态 `drill_state`**：`UNSEEN / OK / WRONG / SKIP` 独立存储，支持草稿、重新作答盲答态；每轮 `drill_round` 汇总逐题状态、得分与 PDF 报告。
+- **复现四态 `drill_state`**：`UNSEEN / OK / WRONG / SKIP` 独立存储（一题一份，带草稿与盲答态），操作留痕在 `drill_state_log`；每轮的逐题状态与得分由 `drill_state` + `answer_record`/`practice_attempt` 实时取，PDF 报告登记在 `report_file`（旧版按轮次的 `drill_round`/`drill_round_item`/`drill_progress` 已由 V69 删除）。
 - **错题池**：`question_user_meta.in_pool` 与错题库成员共同决定，判错自动入池、手动移出留标记与原因，所有题库中的错题库都不可删除。
 
 ### 5.4 危险操作：预演 → 确认 → 回撤
@@ -248,9 +248,9 @@ kaoyan-studio/
 │   │                          governance note ops paper profile rbac study subsystem undo）
 │   ├── src/main/resources/
 │   │   ├── application.yml    端口、数据源、MyBatis-Plus、Flyway、上传与 AI 配置
-│   │   ├── db/init/           全新空库初始化：01-schema.sql（V61 基线快照）+ 02-seed.sql（角色权限种子）
-│   │   └── db/migration/      Flyway 历史迁移 50 个版本文件（V1..V61，供存量库演进）
-│   └── src/test/java/         25 个测试类（MVC、菜单层、共享闭环、引用完整性、回退等）
+│   │   ├── db/init/           全新空库初始化：01-schema.sql（V69 基线快照）+ 02-seed.sql（角色权限种子）
+│   │   └── db/migration/      Flyway 历史迁移 58 个版本文件（V1..V69，供存量库演进）
+│   └── src/test/java/         48 个测试类（MVC、菜单层、共享闭环、引用完整性、回退等）
 ├── frontend/                Vue 3 + TS + Vite 前端
 │   └── src/{api,components,composables,layout,router,stores,utils,views}
 ├── docs/                    文档与插图
@@ -270,15 +270,16 @@ kaoyan-studio/
 
 | 域 | 表 | 说明 |
 | --- | --- | --- |
-| 账号与权限 | `sys_user` `sys_role` `sys_permission` `sys_user_role` `sys_role_permission` + `SPRING_SESSION` `SPRING_SESSION_ATTRIBUTES` | 账号、角色、权限点与会话 |
+| 账号与权限 | `sys_user` `sys_role` `sys_permission` `sys_user_role` `sys_role_permission` `profile` | 账号、角色、权限字典、个人资料 |
 | 空间与菜单 | `subsystem` `menu_node` `user_space_pref` `user_subject` | 公共/私有空间、多级菜单树、用户空间偏好与科目范围 |
 | 题库与题目 | `question` `bank` `bank_item` `bank_group` `question_user_meta` `wrong_pool_item` `tag_category` `tag` `question_tag` | 题目、题库、成员关系、错题池标记与标签体系 |
 | 视图研习 | `view_def` `view_group` `view_source` `view_item` `study_session` `study_session_item` `study_time_log` | 研习卷定义、挂载来源、作答会话与计时明细 |
-| 作答复现 | `answer_record` `practice_attempt` `drill_state` `drill_state_log` `drill_round` `drill_round_item` `drill_progress` | 首刷档案、复现尝试、四态与轮次 |
+| 作答复现 | `answer_record` `practice_attempt` `drill_state` `drill_state_log` | 首刷档案、复现尝试、一题一份四态与操作留痕 |
 | 共享题库 | `share_pack` `share_pack_item` `share_pack_import` `share_pack_import_item` | 不可变题包快照、发布生命周期与引入记录 |
 | 笔记与收藏 | `note` `note_question` `fav_folder` `fav_item` | 题目笔记、收藏夹 |
 | AI 与精讲 | `ai_provider` `ai_prompt` `ai_prompt_version` `prompt_personal` `prompt_personal_version` `ai_chat_session` `ai_chat_message` `tutor_batch` `tutor_run` `tutor_step` `tutor_doc` | 模型配置、提示词版本、对话与精讲流水 |
 | 每日一句与报告 | `daily_category` `daily_line` `daily_draw` `daily_line_feedback` `daily_user_pref` `report_file` `sys_file` | 句库、抽句反馈、PDF 报告与文件登记 |
+| 后台任务 | `daily_gen_job` `daily_auto_check_job` `bg_task_state` | 每日一句生成/核对任务、任务中心已读与隐藏投影 |
 | 回撤与审计 | `undo_batch` `audit_log` | 可撤回操作快照、审计日志 |
 
 > 表中列出的均为 `studio_` 前缀物理表的逻辑名；统计口径以数据库为准。
@@ -301,8 +302,8 @@ kaoyan-studio/
 
 | 文件 | 内容 | 说明 |
 | --- | --- | --- |
-| `01-schema.sql` | V61 基线结构快照：61 张 `studio_*` 业务表 + 2 张撤回归档表 + Flyway 历史表（含 `BASELINE 61` 记录） | 仅用于空库导入；后端启动时 Flyway 会跳过 V1..V61，后续 V62+ 迁移正常执行 |
-| `02-seed.sql` | 4 个内置角色（ADMIN / GATE / LEARNER / OWNER）、12 项权限、33 条角色-权限关系 | 可重复执行（`INSERT IGNORE`），不含任何账号密码 |
+| `01-schema.sql` | V69 基线结构快照：61 张 `studio_*` 业务表 + Flyway 历史表（含 `BASELINE 69` 记录） | 仅用于空库导入；后端启动时 Flyway 会跳过 V1..V69，后续 V70+ 迁移正常执行 |
+| `02-seed.sql` | 4 个内置角色（ADMIN / GATE / LEARNER / OWNER）、11 项权限（含能力说明 detail）、25 条角色-权限关系 | 可重复执行（`INSERT IGNORE`），不含任何账号密码 |
 
 ```powershell
 # 1) 在 MySQL 8 中建库与账号（utf8mb4 / utf8mb4_unicode_ci），并授予 kaoyan.* 全部权限
@@ -331,7 +332,8 @@ cd tools; ./spring.ps1 start
 
 - **owner 账号初始化**：若库内无 `owner` 则按 `KAOYAN_OWNER_PASSWORD` 创建并绑定 `OWNER` 角色（已存在则只做角色兜底，不覆盖既有密码）；普通考生走登录页自助注册（固定 `LEARNER` 角色）。
 - **运行期基础数据播种**：默认子系统与菜单、AI 提示词模板（29 套）、每日一句真实语录库（404 条）等由启动器幂等写入。
-- **迁移链衔接**：`01-schema.sql` 已写入 `studio_flyway_schema_history` 的 V61 基线记录，Flyway 不会重跑历史迁移。`db/migration/` 的 50 个脚本是从旧系统演进到 V61 的历史记录（其中少量语句依赖旧库遗留表），**全新空库请导入初始化脚本，不要直接让 Flyway 从 V1 开始跑**。
+- **迁移链衔接**：`01-schema.sql` 已写入 `studio_flyway_schema_history` 的 V69 基线记录，Flyway 不会重跑历史迁移。`db/migration/` 的 58 个脚本是从旧系统演进到 V69 的历史记录（其中少量语句依赖旧库遗留表），**全新空库请导入初始化脚本，不要直接让 Flyway 从 V1 开始跑**。
+- **快照同步约定**：任何新迁移（V70+）合入后，必须从生产库重新导出 `01-schema.sql` 并把 baseline 记录的 version 改成最新迁移版本号，保持「空库一键初始化」与「逐版迁移后的库」结构一致。
 
 > 已在全新空 MySQL 8 实例上实测：导入两份脚本 → 后端启动 → `owner` 登录与 `/api/rbac` 鉴权 → 新考生自助注册并取得 `LEARNER` 权限，全流程通过。
 
@@ -386,9 +388,9 @@ cd ../frontend; npm run build
 
 ## 10. 质量保障与工程约定
 
-- **后端测试**：25 个测试类覆盖认证注册策略与限流、菜单层与树顺序、共享发布就绪边界、共享闭环、引用完整性、视图删除与菜单匹配、回退回滚、提示词模板与默认值契约等；其中多个为真实 MySQL 集成测试。
+- **后端测试**：48 个测试类覆盖认证注册策略与限流、菜单层与树顺序、共享发布就绪边界、共享闭环、引用完整性、视图删除与菜单匹配、回退回滚、提示词模板与默认值契约、遗留表清理终态等；其中多个为真实 MySQL 集成测试。
 - **前端校验**：`vue-tsc --noEmit` 类型检查 + `vite build` 生产构建；主题切换、对比度与关键页面均在 5180 实际运行环境复测。
-- **迁移可追溯**：50 个 Flyway 迁移文件记录从初始化到当前第 61 版 schema 的演进；另提供全新空库初始化基线 `db/init/01-schema.sql`（V61 快照，含 61 张业务表 + 2 张归档表）与 `db/init/02-seed.sql`（角色权限种子），已在全新空 MySQL 8 上实测“导入 → 后端启动 → owner 登录/考生注册”全流程通过。
+- **迁移可追溯**：58 个 Flyway 迁移文件记录从初始化到当前第 69 版 schema 的演进；另提供全新空库初始化基线 `db/init/01-schema.sql`（V69 快照，含 61 张业务表）与 `db/init/02-seed.sql`（角色权限种子），已在全新空 MySQL 8 上实测「导入 → 后端启动 → owner 登录」全流程通过，且导入后的库结构与生产库逐表逐列逐索引完全一致。
 - **题图闸门**：`tools/fig-gate.cjs` 登录后有权限地扫描并验证题目中引用的 `/uploads` 图片全部 HTTP 200 且非空。
 - **约定**：提交信息用 `feat(scope): / fix(scope): / refactor:` 前缀；改动了架构、表结构或使用方式时同步更新 `docs/` 文档与 README。
 - **凭据约定**：数据库密码、账号密码、AI 密钥均从系统用户级环境变量或本机运行目录注入，不写入仓库明文文件。
@@ -425,7 +427,7 @@ kaoyan-studio/
 | [`docs/diagrams/`](docs/diagrams/) | 架构图、核心数据模型图、学习闭环图的 HTML 源文件（可重新渲染为 PNG） |
 | [`docs/images/`](docs/images/) | 文中使用的 11 张运行界面截图与 3 张示意图 |
 | [`docs/audit-input/`](docs/audit-input/) | 重写基线的旧表结构 DDL、列对照、端点数与表行数快照 |
-| [`backend/src/main/resources/db/init/`](backend/src/main/resources/db/init/) | 全新空库初始化脚本：V61 表结构基线（`01-schema.sql`）+ 角色权限种子（`02-seed.sql`） |
+| [`backend/src/main/resources/db/init/`](backend/src/main/resources/db/init/) | 全新空库初始化脚本：V69 表结构基线（`01-schema.sql`）+ 角色权限种子（`02-seed.sql`） |
 
 ---
 

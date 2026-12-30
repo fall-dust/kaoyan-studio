@@ -65,24 +65,50 @@ class V64FlywayMigrationTest {
     }
 
     @Test
-    void freshInitBaseline61PlusFlywayAndBackfillIdempotent() throws Exception {
+    void freshInitBaseline69PlusFlywayAndV64BackfillIdempotent() throws Exception {
         String db = "bg_sandbox_v64";
         createDb(db);
         try {
-            // 路径 1：全新空库导入 V61 基线 01-schema.sql，随后由 Flyway 执行 V62/V63/V64
+            // 路径 1：全新空库导入 V69 基线 01-schema.sql（已含 V62/V63/V64 的终态结构），
+            // Flyway 必须只认这条 BASELINE 记录、不再重跑任何历史迁移
             importBaseline(db);
             flyway(db).migrate();
 
             try (Connection c = conn(db); Statement st = c.createStatement()) {
-                ResultSet rs = st.executeQuery("SELECT version, success FROM studio_flyway_schema_history WHERE version IN ('62','63','64')");
-                int found = 0;
-                while (rs.next()) { assertEquals(1, rs.getInt("success")); found++; }
-                assertEquals(3, found, "V62/V63/V64 必须在基线 61 上按序成功迁移");
+                ResultSet rs = st.executeQuery(
+                        "SELECT version, type, success FROM studio_flyway_schema_history ORDER BY installed_rank");
+                int rows = 0;
+                String baselineVersion = null;
+                while (rs.next()) {
+                    rows++;
+                    assertEquals(1, rs.getInt("success"), "基线记录必须 success=1");
+                    if ("BASELINE".equals(rs.getString("type"))) {
+                        baselineVersion = rs.getString("version");
+                    }
+                }
+                assertEquals(1, rows, "V69 基线之上不应再追加任何迁移记录（否则说明基线版本号与最新迁移不一致）");
+                assertEquals("69", baselineVersion, "基线记录版本必须等于最新迁移版本 69");
 
-                // 空表迁移后结构存在且外键规则未变
+                // V64 的结构已随基线落库：后台任务状态表、生成列唯一索引、精讲 run 外键规则
+                ResultSet gen = st.executeQuery("SELECT EXTRA FROM information_schema.COLUMNS "
+                        + "WHERE TABLE_SCHEMA='" + db + "' AND TABLE_NAME='studio_daily_auto_check_job' "
+                        + "AND COLUMN_NAME='running_uid'");
+                assertTrue(gen.next() && gen.getString(1).contains("GENERATED"),
+                        "基线内必须已有 running_uid 生成列（同用户最多一条 RUNNING 的数据库层保障）");
+
+                ResultSet uk = st.executeQuery("SELECT COUNT(*) FROM information_schema.STATISTICS "
+                        + "WHERE TABLE_SCHEMA='" + db + "' AND TABLE_NAME='studio_daily_auto_check_job' "
+                        + "AND INDEX_NAME='uk_dacj_running_uid' AND NON_UNIQUE=0");
+                assertTrue(uk.next() && uk.getInt(1) > 0, "基线内必须已有 uk_dacj_running_uid 唯一索引");
+
+                ResultSet bg = st.executeQuery("SELECT COUNT(*) FROM information_schema.TABLES "
+                        + "WHERE TABLE_SCHEMA='" + db + "' AND TABLE_NAME='studio_bg_task_state'");
+                assertTrue(bg.next() && bg.getInt(1) == 1, "基线内必须已有 studio_bg_task_state");
+
                 ResultSet fk = st.executeQuery("SELECT DELETE_RULE FROM information_schema.REFERENTIAL_CONSTRAINTS "
-                        + "WHERE CONSTRAINT_SCHEMA='bg_sandbox_v64' AND CONSTRAINT_NAME='fk_tdoc_run'");
-                assertTrue(fk.next() && "CASCADE".equals(fk.getString(1)), "studio_tutor_doc.run_id 外键保持原样（因此任务中心绝不物理删 run）");
+                        + "WHERE CONSTRAINT_SCHEMA='" + db + "' AND CONSTRAINT_NAME='fk_tdoc_run'");
+                assertTrue(fk.next() && "CASCADE".equals(fk.getString(1)),
+                        "studio_tutor_doc.run_id 外键保持原样（因此任务中心绝不物理删 run）");
             }
 
             // 路径 2：在已升级库中构造存量终态/CANCELLED 数据，重复执行 V64 验证幂等与回填过滤规则

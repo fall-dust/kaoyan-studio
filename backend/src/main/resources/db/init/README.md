@@ -1,11 +1,17 @@
 # 数据库初始化脚本（db/init）
 
-面向**全新空库**的一键初始化文件；`../migration/` 下的 50 个 `V*.sql` 是项目演进历史（含依赖旧系统遗留数据的语句），空库请勿直接让 Flyway 从 V1 开始跑。
+面向**全新空库**的一键初始化文件。`../migration/` 下的 58 个 `V*.sql` 是项目演进历史（含依赖旧系统遗留数据的语句），空库请勿直接让 Flyway 从 V1 开始跑。
 
 | 文件 | 内容 | 是否可重复执行 |
 | --- | --- | --- |
-| `01-schema.sql` | V61 基线结构快照：61 张 `studio_*` 业务表 + 2 张撤回归档表（`z_archive_studio_view_bank/question`）+ Flyway 历史表与 `BASELINE 61` 记录 | 否（仅用于空库） |
-| `02-seed.sql` | 4 个角色（3 个业务内置角色 ADMIN / LEARNER / OWNER + 1 个内置受保护系统角色 GATE）、11 项有效权限及对应角色-权限关系（GATE 已置 builtin=1） | 是（`INSERT IGNORE`） |
+| `01-schema.sql` | **V69 基线结构快照**：61 张 `studio_*` 业务表 + `studio_flyway_schema_history`（含 `BASELINE 69` 记录）。不含任何业务数据、账号、密钥；`AUTO_INCREMENT` 计数器已剔除 | 否（仅用于空库） |
+| `02-seed.sql` | 4 个角色（ADMIN / LEARNER / OWNER 三个业务内置角色 + 受保护的系统角色 GATE）、11 项权限（`code/grp/label/descr/detail` 五列，含 Markdown 能力说明）、25 条角色-权限关系 | 是（`INSERT IGNORE`） |
+
+## 与迁移链的关系
+
+- `01-schema.sql` 末尾写入 `studio_flyway_schema_history` 的 `BASELINE 69` 记录，后端启动时 Flyway 只继续执行 **V70 及以后**的迁移，不会重跑 V1..V69。
+- 迁移文件共 58 个（V1..V69），其中 V10–V20 是历史上合并后删除的空号，不影响基线跳过逻辑。
+- 基线版本号必须与「已应用的最新迁移版本」一致；两者不一致时，空库会重复执行已有迁移或漏掉结构。
 
 ## 初始化步骤
 
@@ -23,13 +29,20 @@ SOURCE backend/src/main/resources/db/init/02-seed.sql;
 
 3. 设置环境变量 `KAOYAN_OWNER_PASSWORD`（8–64 位且同时包含字母与数字）后启动后端。首次启动会自动：
 
-- 识别 Flyway 基线 61，跳过 V1..V61，仅在未来出现 V62+ 时继续迁移；
+- 识别基线 69，跳过 V1..V69，仅执行未来新增的 V70+；
 - 用 `KAOYAN_OWNER_PASSWORD` 创建 `owner` 账号并绑定 `OWNER` 角色（已存在 `owner` 时不覆盖既有密码）；
 - 播种默认子系统/菜单、AI 提示词模板、每日一句真实语录库等运行期基础数据。
 
 普通考生随后可在登录页自助注册（固定 `LEARNER` 角色）。
 
-## 维护约定
+## 维护约定（强制）
 
-- 新增数据库变更时继续写 `db/migration/V62__xxx.sql` 等 Flyway 迁移；已发布的 `V1..V61` 不要修改。
-- 如希望后续全新安装直接包含新版本结构，可重新导出基线快照并将其中 `studio_flyway_schema_history` 记录的 baseline 版本同步改为最新版本号。
+1. **任何表结构迁移落地后同步快照**：新增 `V70__xxx.sql` 之类的迁移并应用后，必须重新从生产库导出 `01-schema.sql`，并把末尾 `INSERT INTO studio_flyway_schema_history` 里的 `version` 改成该迁移版本号；`README`、`docs/architecture.md`、根 `README.md` 中涉及表数/迁移数/baseline 的描述一并更新。
+2. **快照只含结构**：导出用 `mysqldump --no-data`，并剔除 `AUTO_INCREMENT=n`；不要带数据、账号、密钥或上传文件。
+3. **种子保持幂等**：`02-seed.sql` 全部用 `INSERT IGNORE`，重复执行不报错；权限字典文案的唯一权威是迁移（V66 起）+ 本种子双写，由 `PermissionSemanticCatalogTest` 锁定一致。
+4. **改了初始化文件要实测**：空库导入 → 结构与生产库逐表逐列逐索引对比 → 启动后端 → `/api/health` 与 owner 登录通过。
+
+## 最近一次同步（2026-12-30）
+
+- 快照从 V61 基线更新为 **V69**：删除已退役的 `studio_drill_round` / `studio_drill_round_item` / `studio_drill_progress` / `z_archive_studio_view_bank` / `z_archive_studio_view_question`，补入 V62/V64 新建的 `studio_bg_task_state` / `studio_daily_gen_job` / `studio_daily_auto_check_job`，并同步 V63/V65/V66/V67/V68 对既有表的列与注释改动。
+- 实测：临时 MySQL 8.0.46 空库导入快照 + 种子后，与生产库对比 **62 张表 / 648 列 / 270 条索引 / 40 个外键 / 权限字典 11 行 / 角色 4 行 / 角色-权限 25 行，零差异**；随后用同一份后端 jar 指向该临时库启动，Flyway 只保留 `BASELINE 69` 一行未新增记录，owner 自动创建、404 条语录播种、`/api/health` 200、owner 登录 200（11 个权限码与角色正确下发），全程无 ERROR。验证实例与临时库已清理。
