@@ -692,17 +692,17 @@ const bankOptions = computed(() => groupBankOptions(banks.value, bankGroups.valu
     </NSpin>
 
     <!-- 新建/编辑研习卷 -->
-    <NModal v-model:show="showModal" preset="card" :title="form.id ? '编辑研习卷' : '新建研习卷'" style="width: min(600px, 92vw)" :bordered="false">
+    <NModal v-model:show="showModal" preset="card" :title="form.id ? '编辑研习卷' : '新建研习卷'" style="width: min(680px, 94vw)" :bordered="false">
       <NForm label-placement="top">
         <NFormItem label="视图名称（可自由命名，名称不影响研习卷机制）">
           <NInput v-model:value="form.name" placeholder="如 数据结构冲刺专题 / 考前综合练习" />
         </NFormItem>
 
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px">
-          <NFormItem label="分组（仅作视图管理里的分组收纳，不影响挂到哪些菜单）">
-            <div style="display:flex; gap:6px; width:100%">
-              <NSelect v-model:value="form.groupId" :options="formGroupOptions" clearable placeholder="未分组（清空即移回未分组）" style="flex:1" />
-              <NButton secondary @click="openGroupModal()">新建分组</NButton>
+        <div class="view-form-grid view-form-group-grid">
+          <NFormItem label="分组（仅作收纳，不影响菜单挂载）">
+            <div class="view-group-field-row">
+              <NSelect v-model:value="form.groupId" :options="formGroupOptions" clearable placeholder="选择分组（默认未分组）" style="flex:1; min-width:0" />
+              <NButton secondary style="flex-shrink:0" @click="openGroupModal()">新建分组</NButton>
             </div>
           </NFormItem>
           <NFormItem label="图标">
@@ -729,7 +729,7 @@ const bankOptions = computed(() => groupBankOptions(banks.value, bankGroups.valu
 
         <div style="border:1px solid var(--border-soft); border-radius:10px; padding:12px 14px 2px; margin-bottom:6px; background:var(--paper-bg-soft)">
           <div style="font-weight:600; font-size:13px; margin-bottom:8px">研习卷展示自适应（存入视图 config.render，由同一研习卷自动适配）</div>
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px">
+          <div class="view-form-grid">
             <NFormItem label="题卡列数（窄屏自动回落单列）">
               <NSelect v-model:value="form.questionColumns" :options="[{ label: '单列（原卷阅读流）', value: 1 }, { label: '双列并排（大屏宽屏自适应）', value: 2 }]" />
             </NFormItem>
@@ -740,10 +740,10 @@ const bankOptions = computed(() => groupBankOptions(banks.value, bankGroups.valu
               <NSelect v-model:value="form.defaultBasis" :options="[{ label: '首刷批次', value: 'first' }, { label: '最近研习批次', value: 'latest' }]" />
             </NFormItem>
             <NFormItem label="显示顶部得分统计栏">
-              <NSwitch v-model:value="form.showStats" />
+              <div class="view-switch-slot"><NSwitch v-model:value="form.showStats" /></div>
             </NFormItem>
             <NFormItem label="显示状态筛选与搜索栏">
-              <NSwitch v-model:value="form.showFilters" />
+              <div class="view-switch-slot"><NSwitch v-model:value="form.showFilters" /></div>
             </NFormItem>
           </div>
         </div>
@@ -781,6 +781,17 @@ const bankOptions = computed(() => groupBankOptions(banks.value, bankGroups.valu
 </template>
 
 <style scoped>
+/* 弹窗双列网格统一对齐：标签尽量单行，底部对齐兜底；列内 minmax(0,..) 防止长占位撑破列宽 */
+.view-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 14px; align-items: end; }
+.view-form-group-grid { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
+.view-form-grid :deep(.n-form-item) { min-width: 0; }
+.view-form-grid :deep(.icon-picker-trigger) { width: 100%; }
+.view-group-field-row { display: flex; gap: 8px; width: 100%; align-items: center; }
+.view-switch-slot { height: 34px; display: flex; align-items: center; }
+@media (max-width: 560px) {
+  .view-form-grid, .view-form-group-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
 .view-group-sec { margin-bottom: 20px; border-radius: 12px; transition: box-shadow .15s, background .15s; }
 .view-group-sec-dropover { box-shadow: 0 0 0 2px var(--brand, #1f5c5a); background: color-mix(in srgb, var(--brand, #1f5c5a) 5%, transparent); }
 .view-group-grip { display: inline-flex; align-items: center; color: var(--ink-muted, #7c8b88); cursor: grab; padding: 2px 1px; border-radius: 4px; }
