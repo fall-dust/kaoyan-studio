@@ -12,7 +12,9 @@ import { useRouter } from 'vue-router'
 import { useDanger, refreshTick } from '@/composables/useDanger'
 import DailyFeedbackModal from '@/components/DailyFeedbackModal.vue'
 
-const props = defineProps<{ show: boolean }>()
+const props = withDefaults(defineProps<{ show: boolean; initialTab?: string; jobId?: string; openTick?: number }>(), {
+  initialTab: 'mine', jobId: '', openTick: 0,
+})
 const emit = defineEmits<{ (e: 'update:show', v: boolean): void; (e: 'saved'): void }>()
 const visible = computed({ get: () => props.show, set: v => emit('update:show', v) })
 
@@ -23,7 +25,7 @@ const { dangerConfirm, plainConfirm } = useDanger()
 
 const canWrite = computed(() => auth.hasPerm('content:write'))
 const canAi = computed(() => auth.hasPerm('ai:use'))
-const activeTab = ref('mine')
+const activeTab = ref(props.initialTab || 'mine')
 
 const ORIGIN_LABELS: Record<string, string> = {
   seed: '内置精选', ai: 'AI 生成', manual: '手动录入', import: '原文导入', library: '句库原有',
@@ -686,6 +688,10 @@ let applyingGenJobSnapshot = false
 let genPollTimer: any = null
 let genNotifiedJobId = ''
 const genJobId = ref('')
+const genPercent = ref(0)
+const genError = ref('')
+const genNotice = ref('')
+const genRefSource = ref('')
 
 function stopGenPolling() {
   if (genPollTimer) { clearTimeout(genPollTimer); genPollTimer = null }
@@ -695,26 +701,52 @@ function genJobDetailText(job: any) {
   return String(job?.detail || 'AI 正在后台生成候选句…')
 }
 
-function applyGenJobSnapshot(job: any) {
+function markJobSeenAndRefresh(jid: string) {
+  if (!jid) return
+  dailyApi.markGenJobSeen(jid).then(() => {
+    try { window.dispatchEvent(new CustomEvent('studio-bg-tasks-refresh')) } catch { /* 忽略 */ }
+  }).catch(() => {})
+}
+
+function syncGenFormFromJob(job: any) {
+  const p = job.params || {}
+  applyingGenJobSnapshot = true
+  if (p.targetScope === 'public' && canWrite.value) genTargetScope.value = 'public'
+  else genTargetScope.value = 'mine'
+  const r = job.result || {}
+  const effCode = r.categoryCode || p.effectiveCategoryCode || p.categoryCode
+  if (effCode) genForm.categoryCode = String(effCode)
+  if (p.count) genForm.count = Number(p.count)
+  // theme 恢复用后端清洗后的纯净主题，避免 **加粗** 残留
+  genForm.theme = String(r.themeClean || p.theme || '')
+  nextTick(() => { applyingGenJobSnapshot = false })
+}
+
+function applyGenJobSnapshot(job: any, opts?: { silent?: boolean }) {
   if (!job) return
   const status = String(job.status || '')
+  const jid = String(job.jobId || '')
   if (status === 'RUNNING') {
+    const changed = genJobId.value !== jid
+    if (changed) { genCandidates.value = []; genNotice.value = '' }
+    genJobId.value = jid
+    syncGenFormFromJob(job)
+    activeTab.value = 'studio'
     genLoading.value = true
-    genJobId.value = String(job.jobId || '')
+    genPercent.value = Math.max(5, Number(job.percent || 20))
+    genError.value = ''
+    genRefSource.value = String(job.referenceSource || '')
     genNote.value = genJobDetailText(job)
     return
   }
   if (status === 'SUCCESS') {
     stopGenPolling()
     genLoading.value = false
-    genJobId.value = String(job.jobId || '')
-    const p = job.params || {}
-    applyingGenJobSnapshot = true
-    if (p.targetScope === 'public' && canWrite.value) genTargetScope.value = 'public'
-    else if (p.targetScope === 'mine') genTargetScope.value = 'mine'
-    if (p.categoryCode) genForm.categoryCode = String(p.categoryCode)
-    if (p.count) genForm.count = Number(p.count)
-    genForm.theme = String(p.theme || '')
+    genPercent.value = 100
+    genJobId.value = jid
+    syncGenFormFromJob(job)
+    activeTab.value = 'studio'
+    genError.value = ''
     const r = job.result || {}
     const items = Array.isArray(r.items) ? r.items : []
     genCandidates.value = items.map((it: any) => ({
@@ -722,62 +754,75 @@ function applyGenJobSnapshot(job: any) {
       _origText: it._origText || String(it.text || ''),
       checked: it.adopted || it.exists ? false : (it.checked !== undefined ? !!it.checked : true),
       adopted: !!it.adopted,
+      exists: !!it.exists,
     }))
-    const want = Number(p.count || genForm.count || 0)
+    genNotice.value = String(job.notice || r.notice || '')
+    genRefSource.value = String(job.referenceSource || r.referenceSource || '')
     const cnt = Number(r.count ?? items.length)
-    if (want > 0 && cnt < want) {
-      genNote.value = `本次只找到 ${cnt} 条确信符合要求且准确的候选（请求 ${want} 条）；宁缺毋滥，不会用其他角色/作品或仿写句子凑数。`
-    } else {
-      genNote.value = ''
-    }
-    const jid = String(job.jobId || '')
-    if (jid !== genNotifiedJobId) {
+    genNote.value = cnt > 0 ? `已生成 ${cnt} 条候选（均未入库），勾选并确认文本后点「采纳到句库」；重复内容已自动跳过。` : ''
+    if (jid) markJobSeenAndRefresh(jid)
+    if (!opts?.silent && jid && jid !== genNotifiedJobId && visible.value) {
       genNotifiedJobId = jid
-      if (visible.value) message.success(`生成 ${cnt} 条候选（尚未入库），确认并编辑后点「采纳所选」`)
+      message.success(`生成 ${cnt} 条候选（尚未入库），确认后点「采纳到句库」`)
     }
-    nextTick(() => { applyingGenJobSnapshot = false })
     return
   }
   if (status === 'FAILED') {
     stopGenPolling()
     genLoading.value = false
-    genJobId.value = ''
-    genNote.value = String(job.error || 'AI 生成失败，请稍后重试')
-    if (visible.value) message.error(genNote.value)
-    dailyApi.clearGenJob().catch(() => {})
+    genPercent.value = 0
+    genJobId.value = jid
+    syncGenFormFromJob(job)
+    activeTab.value = 'studio'
+    genNote.value = ''
+    genError.value = String(job.error || job.detail || 'AI 生成失败，请点击下方「重试」重新生成')
+    // 失败记录持久保留在后端与面板 NAlert 中，绝不自动删除导致回来一片空白
+    if (jid) markJobSeenAndRefresh(jid)
   }
 }
 
-function startGenPolling() {
-  if (genPollTimer) return
+function startGenPolling(jobId?: string) {
+  stopGenPolling()
+  const targetId = String(jobId || genJobId.value || '')
   const tick = async () => {
     genPollTimer = null
+    if (!props.show) return
     try {
-      const job: any = await dailyApi.latestGenJob()
+      const job: any = targetId ? await dailyApi.genJob(targetId) : await dailyApi.latestGenJob()
       if (!job) {
-        if (genLoading.value) {
-          genLoading.value = false
-          genNote.value = '后台任务状态已丢失，请重新生成'
-        }
+        genLoading.value = false
+        genError.value = '未找到对应的生成任务记录，请重新点击「生成候选预览」'
         return
       }
       applyGenJobSnapshot(job)
-      if (genLoading.value && job.status === 'RUNNING') genPollTimer = setTimeout(tick, 1000)
+      if (job.status === 'RUNNING') genPollTimer = setTimeout(tick, 1000)
     } catch {
-      if (genLoading.value) genPollTimer = setTimeout(tick, 2500)
+      if (props.show && genLoading.value) genPollTimer = setTimeout(tick, 2500)
     }
   }
-  genPollTimer = setTimeout(tick, 600)
+  genPollTimer = setTimeout(tick, 400)
 }
 
-async function restoreLatestGenJob() {
-  if (genLoading.value || genCandidates.value.length) return
+async function restoreJobOnOpen() {
   try {
+    if (props.jobId) {
+      const job: any = await dailyApi.genJob(props.jobId)
+      applyGenJobSnapshot(job, { silent: true })
+      if (job.status === 'RUNNING') startGenPolling(String(job.jobId))
+      return
+    }
     const job: any = await dailyApi.latestGenJob()
     if (!job) return
+    // 若面板已经在展示同一次任务结果，不重复覆盖用户勾选状态；否则恢复后端最新一次（含失败记录）
+    if (!genLoading.value && genJobId.value && genJobId.value === String(job.jobId)) {
+      if (job.status === 'RUNNING') startGenPolling(String(job.jobId))
+      return
+    }
     applyGenJobSnapshot(job)
-    if (job.status === 'RUNNING') startGenPolling()
-  } catch { /* 拦截器静默；恢复失败不阻塞页面 */ }
+    if (job.status === 'RUNNING') startGenPolling(String(job.jobId))
+  } catch (e: any) {
+    if (props.jobId) genError.value = '加载指定生成任务失败：' + String(e?.message || '任务可能已被删除')
+  }
 }
 
 watch(genTargetScope, () => {
@@ -791,17 +836,23 @@ async function runGenPreview() {
   if (!genForm.categoryCode) { message.warning('请选择目标分类'); return }
   if (genLoading.value) return
   genLoading.value = true
-  genNote.value = '已提交后台生成任务，正在准备生成…'
+  genPercent.value = 5
+  genError.value = ''
+  genNotice.value = ''
+  genNote.value = '已提交后台生成任务，正在准备提示词与参考依据…'
   genCandidates.value = []
   try {
     const job: any = await dailyApi.startGenJob({
-      categoryCode: genForm.categoryCode, count: genForm.count, theme: genForm.theme.trim() || undefined, targetScope: genTargetScope.value,
+      categoryCode: genForm.categoryCode, count: genForm.count, theme: genForm.theme.trim(), targetScope: genTargetScope.value,
     })
-    if (job) applyGenJobSnapshot(job)
-    if (genLoading.value) startGenPolling()
-  } catch {
+    if (job?.reused) message.info('已有一个正在运行的生成任务，已为你接上实时进度')
+    if (job) applyGenJobSnapshot(job, { silent: true })
+    if (genLoading.value) startGenPolling(job?.jobId)
+  } catch (e: any) {
     genLoading.value = false
+    genPercent.value = 0
     genNote.value = ''
+    genError.value = String(e?.message || '提交生成失败，请检查网络或稍后重试')
   }
 }
 
@@ -835,6 +886,7 @@ async function adoptGen() {
       else { c.exists = true }
     })
     dailyApi.patchGenJob({
+      jobId: genJobId.value || undefined,
       updates: chosen.map(c => ({
         origText: c._origText || c.text, text: c.text, adopted: !!c.adopted, exists: !!c.exists,
       })),
@@ -851,7 +903,7 @@ async function adoptGen() {
       }
     } else {
       const where = toPublic ? '全站公共句库待核区' : '我的私有句库'
-      message.success(`已入库 ${r.saved} 句到${where}${r.duplicates ? `，跳过重复 ${r.duplicates} 句` : ''}`)
+      message.success(`已入库 ${r.saved} 句到${where}${r.duplicates ? `，跳过重复 ${r.duplicates} 句` : ''}${r.skipped ? `，${r.skipped} 句校验未过跳过` : ''}`)
     }
   } catch {} finally { adoptingGen.value = false }
 }
@@ -934,16 +986,18 @@ async function refreshLists(emitSaved = true) {
   if (emitSaved) emit('saved')
 }
 
-watch(() => props.show, (v) => {
-  if (!v) return
+watch([() => props.show, () => props.openTick], ([v], [oldV]) => {
+  if (!v) { stopGenPolling(); return }
   mySelectedIds.value = []
   if (!canWrite.value && genTargetScope.value === 'public') genTargetScope.value = 'mine'
+  // 显式指定 tab（例如从全局通知点「查看结果」进入 studio）时立即切过去；普通重开保留上次停留的 tab
+  if (props.jobId || v !== oldV) activeTab.value = props.initialTab || activeTab.value || 'mine'
   loadCategories().then(() => {
     if (!genForm.categoryCode || !genCatOptions.value.some(o => o.value === genForm.categoryCode)) {
       genForm.categoryCode = genCatOptions.value[0]?.value
     }
     if (!parseCatCode.value) parseCatCode.value = categories.value[0]?.code
-    restoreLatestGenJob()
+    restoreJobOnOpen()
   })
   loadPublicCatTags()
   loadPrefsAndPrompts()
@@ -1137,20 +1191,31 @@ onBeforeUnmount(stopGenPolling)
             <NGridItem>
               <NCard size="small" title="AI 生成候选（先预览，采纳才入库）">
                 <NForm label-placement="top" size="small">
-                  <NFormItem label="目标分类（从我的分类中选「允许 AI 补句」的分类）">
-                    <NSelect v-model:value="genForm.categoryCode" :options="genCatOptions" placeholder="选择目标分类（没有可先在「我的分类」新建并开启 AI 补句）" />
+                  <NFormItem label="目标分类（填角色名时若选错会自动切到角色所属分类）">
+                    <NSelect v-model:value="genForm.categoryCode" :options="genCatOptions" filterable placeholder="选择目标分类（没有可先在「我的分类」新建并开启 AI 补句）" />
                   </NFormItem>
-                  <NFormItem label="本次生成条数（1–3，与提示词约定一致）">
+                  <NFormItem label="本次生成条数（1–3）">
                     <NInputNumber v-model:value="genForm.count" :min="1" :max="3" style="width: 100%" />
                   </NFormItem>
-                  <NFormItem label="本次补充主题与要求（最高优先级；填角色/作品时所有候选都只出该角色/作品，可少写不多凑）">
-                    <NInput v-model:value="genForm.theme" placeholder="例如：玛薇卡（角色）/ 原神（作品）/ 考研坚持自律 / 励志英文台词" />
+                  <NFormItem label="本次补充主题与要求（填角色名时只出该角色原台词）">
+                    <NInput v-model:value="genForm.theme" clearable placeholder="例如：玛薇卡（角色）/ 哥伦比娅 / 考研坚持自律 / 励志英文台词" @keyup.enter="runGenPreview" />
                   </NFormItem>
                 </NForm>
                 <NButton type="primary" block :loading="genLoading" :disabled="genLoading || !genCatOptions.length" @click="runGenPreview">生成候选预览（不落库）</NButton>
                 <div class="muted-sm" style="margin-top: 6px; line-height: 1.6">
-                  点击后在后台生成，顶栏会显示进度；关闭或刷新标签页不会中断，重新打开本面板会自动恢复最近一次生成结果。
+                  支持直接填角色名（如「玛薇卡」「**哥伦比娅**」都能自动识别清洗）：自动对齐所属作品分类、从角色语音页抓真实台词逐字核对并跳过句库已有句；后台运行，完成或失败都会弹全局通知并可在顶栏任务中心随时查看。
                 </div>
+                <NProgress v-if="genLoading" :percentage="genPercent" :height="6" :show-indicator="false" status="info" :processing="true" style="margin-top: 8px" />
+                <NAlert v-if="genError" type="error" closable :show-icon="true" style="margin-top: 10px" title="生成失败（记录已保留）" @close="genError = ''">
+                  <div style="display:flex; flex-direction:column; gap:8px">
+                    <span>{{ genError }}</span>
+                    <div><NButton size="tiny" type="primary" secondary :loading="genLoading" @click="runGenPreview">重试本次生成</NButton></div>
+                  </div>
+                </NAlert>
+                <NAlert v-else-if="genNotice" type="info" closable :show-icon="false" style="margin-top: 10px" @close="genNotice = ''">
+                  {{ genNotice }}
+                </NAlert>
+                <div v-if="genRefSource && !genError" class="muted-sm" style="margin-top: 6px">参考来源：{{ genRefSource }}</div>
                 <div v-if="genNote" class="muted-sm" style="margin-top: 6px">{{ genNote }}</div>
                 <div v-if="genTargetScope === 'public' && canAi" style="margin-top:10px; display:flex; align-items:center; gap:8px">
                   <NSwitch v-model:value="genAutoCheck" size="small" />
@@ -1167,17 +1232,17 @@ onBeforeUnmount(stopGenPolling)
                   <div v-for="(c, i) in genCandidates" :key="i" class="dl-cand-card" :class="{ 'dl-cand-done': c.adopted || c.exists }">
                     <div style="display:flex; justify-content:space-between; gap:8px; align-items:center">
                       <NCheckbox v-model:checked="c.checked" :disabled="c.exists || c.adopted">
-                        <span class="muted-sm">{{ c.adopted ? '已采纳入库' : (c.exists ? existPoolLabel + '，已跳过' : '待采纳（可编辑下方文本）') }}</span>
+                        <span class="muted-sm">{{ c.adopted ? '已采纳入库' : (c.exists ? existPoolLabel + '已有，已跳过' : '待采纳（可编辑下方文本）') }}</span>
                       </NCheckbox>
                     </div>
-                    <div style="margin-top: 6px">
-                  <span class="muted-sm">{{ c.adopted ? '已采纳入库' : (c.exists ? existPoolLabel + '，已跳过' : '待采纳（可编辑下方文本）') }}</span>
-                  <NTag v-if="!c.exists && c.inPublic" size="tiny" type="info" :bordered="false" style="margin-left: 6px">公共库已有，采纳即收为私有副本</NTag>
-                  <NTooltip v-if="!c.exists && c.similars && c.similars.length">
-                    <template #trigger><NTag size="tiny" type="warning" :bordered="false" style="margin-left: 6px">疑似近似公共句（{{ c.similars[0].similarity }}%）</NTag></template>
-                    <div v-for="s in c.similars" :key="s.id" style="max-width: 360px; margin-bottom: 4px">{{ similarBrief(s) }}</div>
-                  </NTooltip>
-                </div>
+                    <div v-if="(!c.exists && c.inPublic) || (c.grounded && !c.adopted && !c.exists) || (!c.exists && c.similars && c.similars.length)" style="margin-top: 6px; display:flex; flex-wrap:wrap; gap:4px; align-items:center">
+                      <NTag v-if="c.grounded && !c.adopted && !c.exists" size="tiny" type="success" :bordered="false">逐字核对原台词</NTag>
+                      <NTag v-if="!c.exists && c.inPublic" size="tiny" type="info" :bordered="false">公共库已有，采纳即收为私有副本</NTag>
+                      <NTooltip v-if="!c.exists && c.similars && c.similars.length">
+                        <template #trigger><NTag size="tiny" type="warning" :bordered="false">疑似近似公共句（{{ c.similars[0].similarity }}%）</NTag></template>
+                        <div v-for="s in c.similars" :key="s.id" style="max-width: 360px; margin-bottom: 4px">{{ similarBrief(s) }}</div>
+                      </NTooltip>
+                    </div>
                 <NInput v-model:value="c.text" type="textarea" size="small" :autosize="{ minRows: 2, maxRows: 4 }" style="margin-top: 6px" :disabled="c.adopted" />
                     <NSpace style="margin-top: 6px" :size="6">
                       <NInput v-model:value="c.characterName" size="tiny" placeholder="角色/作者" style="width: 110px" :disabled="c.adopted" />

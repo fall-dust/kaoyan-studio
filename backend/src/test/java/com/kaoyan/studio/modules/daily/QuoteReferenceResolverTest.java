@@ -45,6 +45,18 @@ class QuoteReferenceResolverTest {
     }
 
     @Test
+    void cleanThemeStripsMarkdownAndOuterWrappers() {
+        assertEquals("哥伦比娅", QuoteReferenceResolver.cleanTheme("**哥伦比娅**"));
+        assertEquals("哥伦比娅", QuoteReferenceResolver.cleanTheme("  「哥伦比娅」 "));
+        assertEquals("玛薇卡", QuoteReferenceResolver.cleanTheme("《玛薇卡》"));
+        assertEquals("钟离", QuoteReferenceResolver.cleanTheme("# 钟离语音"));
+        assertEquals("玛薇卡", QuoteReferenceResolver.cleanTheme("`玛薇卡`"));
+        assertEquals("", QuoteReferenceResolver.cleanTheme(null));
+        assertEquals("", QuoteReferenceResolver.cleanTheme("  无  "));
+        assertEquals("", QuoteReferenceResolver.cleanTheme("***"));
+    }
+
+    @Test
     void referenceBlockFallsBackToNoneForUnknownCategoryOrBlankTheme() {
         QuoteReferenceResolver resolver = new QuoteReferenceResolver();
         assertEquals("无", resolver.referenceBlock("real", "玛薇卡"));

@@ -194,19 +194,56 @@ public class DailyController {
         return ApiResult.ok(dailyService.latestGenJob());
     }
 
-    /** 采纳候选后回写任务结果状态，重开页面仍能正确显示已采纳/已存在。 */
-    @PostMapping("/gen/jobs/latest/adopted")
+    /** 最近多条生成任务历史（含成功与失败记录，持久化于数据库）。 */
+    @GetMapping("/gen/jobs")
     @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
-    public ApiResult<Void> patchGenJob(@RequestBody(required = false) Map<String, Object> body) {
-        dailyService.patchLatestGenJob(body == null ? Map.of() : body);
+    public ApiResult<List<Map<String, Object>>> listGenJobs(@RequestParam(defaultValue = "10") int limit) {
+        return ApiResult.ok(dailyService.listGenJobs(limit));
+    }
+
+    /** 按 jobKey 精确获取某次生成任务（含候选结果、通知说明、错误原因），供通知点击与重开恢复。 */
+    @GetMapping("/gen/jobs/{jobKey}")
+    @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
+    public ApiResult<Map<String, Object>> getGenJob(@PathVariable String jobKey) {
+        return ApiResult.ok(dailyService.getGenJob(jobKey));
+    }
+
+    /** 标记某次已完成任务已读（查看结果后消除未读提示）。 */
+    @PostMapping("/gen/jobs/{jobKey}/seen")
+    @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
+    public ApiResult<Void> markGenJobSeen(@PathVariable String jobKey) {
+        dailyService.markGenJobSeen(jobKey);
         return ApiResult.ok();
     }
 
-    /** 关闭/清除最近一次已结束的生成任务（不影响运行中任务与已入库句子）。 */
+    /** 采纳候选后回写任务结果状态（可指定 jobKey，持久化到数据库）。 */
+    @PostMapping("/gen/jobs/{jobKey}/adopted")
+    @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
+    public ApiResult<Void> patchGenJobById(@PathVariable String jobKey, @RequestBody(required = false) Map<String, Object> body) {
+        dailyService.patchGenJob(jobKey, body == null ? Map.of() : body);
+        return ApiResult.ok();
+    }
+
+    /** 兼容旧版前端调用：仅更新最近一次任务采纳状态。 */
+    @PostMapping("/gen/jobs/latest/adopted")
+    @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
+    public ApiResult<Void> patchGenJob(@RequestBody(required = false) Map<String, Object> body) {
+        dailyService.patchGenJob(null, body == null ? Map.of() : body);
+        return ApiResult.ok();
+    }
+
+    /** 仅用户显式删除时才删除指定任务记录（运行中任务不可删除）。 */
+    @DeleteMapping("/gen/jobs/{jobKey}")
+    @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
+    public ApiResult<Void> deleteGenJob(@PathVariable String jobKey) {
+        dailyService.deleteGenJob(jobKey);
+        return ApiResult.ok();
+    }
+
+    /** 保留路由兼容旧缓存页面：不再允许隐式删除任务（失败记录必须保留可见）。 */
     @DeleteMapping("/gen/jobs/latest")
     @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
     public ApiResult<Void> clearGenJob() {
-        dailyService.clearLatestGenJob();
         return ApiResult.ok();
     }
 

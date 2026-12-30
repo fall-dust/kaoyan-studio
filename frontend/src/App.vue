@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { NConfigProvider, NMessageProvider, NDialogProvider, NNotificationProvider, NLoadingBarProvider, zhCN, dateZhCN } from 'naive-ui'
 import { useThemeStore } from '@/stores/theme'
 import DangerConfirmModal from '@/components/DangerConfirmModal.vue'
+import GlobalTaskBridge from '@/components/GlobalTaskBridge.vue'
 
 const themeStore = useThemeStore()
 const themeOverrides = computed(() => themeStore.themeOverrides)
@@ -16,6 +17,7 @@ const themeOverrides = computed(() => themeStore.themeOverrides)
           <NMessageProvider>
             <router-view />
             <DangerConfirmModal />
+            <GlobalTaskBridge />
           </NMessageProvider>
         </NNotificationProvider>
       </NDialogProvider>

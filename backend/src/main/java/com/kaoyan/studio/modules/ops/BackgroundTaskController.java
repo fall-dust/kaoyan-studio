@@ -31,4 +31,10 @@ public class BackgroundTaskController {
         out.addAll(tutorService.activeBackgroundTasks());
         return ApiResult.ok(out);
     }
+
+    /** 最近完成的生成任务（含成功/失败与未读标记），供任务中心保留查看入口与跨页通知。 */
+    @GetMapping("/api/background-tasks/recent")
+    public ApiResult<List<Map<String, Object>>> recent() {
+        return ApiResult.ok(dailyService.recentGenTasks());
+    }
 }

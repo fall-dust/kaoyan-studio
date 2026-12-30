@@ -6,6 +6,8 @@ import com.kaoyan.studio.common.CurrentUser;
 import com.kaoyan.studio.modules.ai.AiEngine;
 import com.kaoyan.studio.modules.ai.AiServiceProviderHolder;
 import com.kaoyan.studio.modules.ai.PromptService;
+import org.springframework.context.event.EventListener;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.GrantedAuthority;
@@ -22,6 +24,8 @@ import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.BiConsumer;
 
 /**
@@ -50,9 +54,13 @@ public class DailyService {
     private final Set<Long> checkingLineIds = ConcurrentHashMap.newKeySet();
     /** 当前用户正在执行的每日一句后台自动核对（内存态，随异步任务生命周期维护） */
     private final Map<String, Map<String, Object>> activeAutoChecks = new ConcurrentHashMap<>();
-    /** 每日一句 AI 候选生成的最近一次后台任务（按用户保留运行进度与生成结果，关闭标签页后可恢复，不依赖浏览器连接） */
-    private final Map<String, Map<String, Object>> genJobs = new ConcurrentHashMap<>();
-    private final Map<String, Object> genJobLocks = new ConcurrentHashMap<>();
+    /** 候选生成任务的提交互斥锁（任务状态本身持久化在 studio_daily_gen_job，重启不丢、历史可查） */
+    private final Map<String, Object> genSubmitLocks = new ConcurrentHashMap<>();
+    private final ExecutorService genExecutor = Executors.newFixedThreadPool(2, r -> {
+        Thread t = new Thread(r, "daily-gen-worker");
+        t.setDaemon(true);
+        return t;
+    });
 
     public DailyService(JdbcTemplate jdbc, ObjectMapper objectMapper, PromptService promptService,
                         AiEngine aiEngine, AiServiceProviderHolder providerHolder,
@@ -64,6 +72,18 @@ public class DailyService {
         this.providerHolder = providerHolder;
         this.txTemplate = new TransactionTemplate(txManager);
         this.quoteReferenceResolver = quoteReferenceResolver;
+    }
+
+    /** 服务重启后，把上次进程中未跑完的 RUNNING 任务标记为失败并置为未读，让用户能看到原因并重试，绝不悄悄消失。 */
+    @EventListener(ApplicationReadyEvent.class)
+    public void recoverInterruptedGenJobs() {
+        try {
+            jdbc.update("UPDATE studio_daily_gen_job SET status='FAILED', percent=0, "
+                    + "detail='后端服务重启导致任务中断', error_message='后端服务重启导致任务中断，未产生结果，请点击「重试」重新生成', "
+                    + "finished_at=NOW(3), updated_at=NOW(3), seen=0 WHERE status='RUNNING'");
+        } catch (Exception e) {
+            LOG.warn("恢复中断的每日一句生成任务时跳过：{}", e.getMessage());
+        }
     }
 
     /* ==================== 首页出句 ==================== */
@@ -760,8 +780,9 @@ public class DailyService {
         boolean defaultVerified = body.get("verified") != null ? toBool(body.get("verified")) : !"ai".equals(origin);
         String defaultCode = str(body.get("categoryCode")).trim();
 
-        int saved = 0, duplicates = 0;
+        int saved = 0, duplicates = 0, skipped = 0;
         List<Map<String, Object>> savedItems = new ArrayList<>();
+        List<String> skipReasons = new ArrayList<>();
         Set<String> batchSeen = new HashSet<>();
         for (Object o : list) {
             if (!(o instanceof Map<?, ?> m)) continue;
@@ -779,13 +800,21 @@ public class DailyService {
             item.put("origin", origin);
             item.put("verified", item.get("verified") != null ? toBool(item.get("verified")) : defaultVerified);
             item.put("targetScope", targetScope);
-            Map<String, Object> dto = saveLine(item, targetScope);
-            savedItems.add(dto);
-            saved++;
+            try {
+                Map<String, Object> dto = saveLine(item, targetScope);
+                savedItems.add(dto);
+                saved++;
+            } catch (BizException ex) {
+                // 单条格式/分类校验问题只跳过该条并给出原因，不拖累整批正常句入库
+                skipped++;
+                skipReasons.add(cut(str(item.get("characterName")) + "：", 20) + cut(ex.getMessage(), 60));
+            }
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("saved", saved);
         out.put("duplicates", duplicates);
+        out.put("skipped", skipped);
+        out.put("skipReasons", skipReasons);
         out.put("items", savedItems);
         return out;
     }
@@ -866,144 +895,180 @@ public class DailyService {
         return out;
     }
 
-    public Map<String, Object> previewGen(Map<String, Object> body, String targetScope) {
-        String requesterUid = CurrentUser.uid();
+    /** 生成前置准备结果：主题清洗、角色参考解析、分类自动对齐与权限校验全部在请求线程同步完成。 */
+    private record PreparedGen(String requesterUid, String ownerUid, String targetScope,
+                               Map<String, String> selectedCat, Map<String, String> effectiveCat,
+                               int count, String themeInput, String themeClean,
+                               QuoteReferenceResolver.CharacterReference charRef,
+                               String referenceSource, String notice) {}
+
+    private PreparedGen prepareGen(String requesterUid, Map<String, Object> body, String targetScope) {
         boolean canWrite = hasAuthority("content:write") || hasAuthority("system:admin");
         String ownerUid = targetOwnerUid(targetScope, requesterUid, canWrite);
-        Map<String, String> cat = resolveGenCategory(body.get("categoryCode"), body.get("categoryId"), requesterUid);
-        assertAllowGen(cat.get("code"), requesterUid);
+        Map<String, String> selectedCat = resolveGenCategory(body.get("categoryCode"), body.get("categoryId"), requesterUid);
         int count = clamp(body.get("count") != null ? inum(body.get("count")) : 2, 1, 3);
-        String theme = str(body.get("theme")).trim();
-        AiEngine.ProviderConfig cfg = requireProvider();
-        return doPreviewGen(ownerUid, requesterUid, cat, count, theme, cfg, null);
+        String themeInput = cut(str(body.get("theme")).trim(), 255);
+        String themeClean = QuoteReferenceResolver.cleanTheme(themeInput);
+        QuoteReferenceResolver.CharacterReference charRef = themeClean.isEmpty() ? null : quoteReferenceResolver.lookupCharacter(themeClean);
+
+        Map<String, String> effectiveCat = selectedCat;
+        String referenceSource = "";
+        String notice = "";
+        if (charRef != null) {
+            referenceSource = charRef.sourceLabel();
+            if (!charRef.categoryCode().equals(str(selectedCat.get("code")))) {
+                Map<String, Object> targetCatRow = myCategoryByCode(requesterUid, charRef.categoryCode());
+                if (targetCatRow == null) {
+                    throw new BizException("「" + charRef.canonicalName() + "」是《" + charRef.workLabel()
+                            + "》的角色，但你的分类列表中没有「" + charRef.workLabel() + "」分类；请先在分类管理中新建该分类并开启 AI 补句");
+                }
+                if (!toBool(targetCatRow.get("allow_gen")) || "real".equals(str(targetCatRow.get("code")))) {
+                    throw new BizException("你的「" + targetCatRow.get("label") + "」分类未开启「允许 AI 补句」，请先在分类设置中开启后再生成");
+                }
+                effectiveCat = mapOfStrings(targetCatRow);
+                notice = "已识别为《" + charRef.workLabel() + "》角色「" + charRef.canonicalName() + "」，目标分类已自动由「"
+                        + selectedCat.get("label") + "」调整为「" + effectiveCat.get("label") + "」";
+            }
+            if (!themeClean.equals(charRef.canonicalName())) {
+                notice = (notice.isEmpty() ? "" : notice + "；") + "已将「" + themeClean + "」识别为角色「" + charRef.canonicalName() + "」";
+            }
+        }
+        assertAllowGen(str(effectiveCat.get("code")), requesterUid);
+        return new PreparedGen(requesterUid, ownerUid, ownerUid == null || ownerUid.isEmpty() ? "public" : "mine",
+                selectedCat, effectiveCat, count, themeInput, themeClean, charRef, referenceSource, notice);
     }
 
-    private Map<String, Object> doPreviewGen(String ownerUid, String requesterUid, Map<String, String> cat,
-                                              int count, String theme, AiEngine.ProviderConfig cfg,
-                                              BiConsumer<Integer, String> progress) {
-        List<Map<String, Object>> items = generateCandidates(cat.get("code"), count, theme, cfg, ownerUid,
-                new PublicDedupIndex(), requesterUid, progress);
-        if (progress != null) progress.accept(92, "正在整理候选结果…");
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("items", items);
-        out.put("count", items.size());
-        out.put("categoryCode", cat.get("code"));
-        out.put("categoryLabel", cat.get("label"));
-        return out;
+    /** 同步生成预览（走与后台任务完全相同的流水线，不再维护两套生成逻辑）。 */
+    public Map<String, Object> previewGen(Map<String, Object> body, String targetScope) {
+        String requesterUid = CurrentUser.uid();
+        PreparedGen prep = prepareGen(requesterUid, body, targetScope);
+        AiEngine.ProviderConfig cfg = requireProvider();
+        return executeGenPipeline(prep, cfg, null);
     }
 
     /**
-     * 启动「AI 生成候选句」后台任务：校验与参数在请求线程完成，生成过程与请求/标签页解耦。
-     * 同一用户已有运行中的生成任务时直接返回该任务，避免重复并发烧模型。
+     * 启动「AI 生成候选句」后台任务（数据库持久化版）：
+     * 1. 提交前同步完成主题清洗、角色原台词检索、分类自动对齐与可生成性校验，参数问题立即在页面上反馈；
+     * 2. 任务写入 studio_daily_gen_job 后由独立线程池执行，关闭抽屉/刷新页面/切换路由均不中断；
+     * 3. 结果与失败原因持久保留并支持历史查看，重启后也不会静默丢失。
      */
     public Map<String, Object> startGenJob(Map<String, Object> body, String targetScope) {
         String requesterUid = CurrentUser.uid();
-        boolean canWrite = hasAuthority("content:write") || hasAuthority("system:admin");
-        String ownerUid = targetOwnerUid(targetScope, requesterUid, canWrite);
-        Map<String, String> cat = resolveGenCategory(body.get("categoryCode"), body.get("categoryId"), requesterUid);
-        assertAllowGen(cat.get("code"), requesterUid);
-        int count = clamp(body.get("count") != null ? inum(body.get("count")) : 2, 1, 3);
-        String theme = str(body.get("theme")).trim();
+        requireProvider();
+        PreparedGen prep = prepareGen(requesterUid, body, targetScope);
         AiEngine.ProviderConfig cfg = requireProvider();
 
-        Object lock = genJobLocks.computeIfAbsent(requesterUid, k -> new Object());
-        Map<String, Object> job = new LinkedHashMap<>();
-        String jobId = UUID.randomUUID().toString().replace("-", "");
+        Object lock = genSubmitLocks.computeIfAbsent(requesterUid, k -> new Object());
+        String jobKey;
+        boolean reused = false;
         synchronized (lock) {
-            Map<String, Object> existing = genJobs.get(requesterUid);
-            if (existing != null) {
-                synchronized (existing) {
-                    if ("RUNNING".equals(str(existing.get("status")))) return genJobView(existing);
-                }
+            // 超时兜底：超过 10 分钟仍卡 RUNNING 的任务视为异常终止，避免永远阻塞用户重新生成
+            jdbc.update("UPDATE studio_daily_gen_job SET status='FAILED', percent=0, detail='生成超时未完成', "
+                    + "error_message='生成任务超过 10 分钟未完成，已自动标记失败，请重试', finished_at=NOW(3), seen=0 "
+                    + "WHERE uid=? AND status='RUNNING' AND created_at < DATE_SUB(NOW(3), INTERVAL 10 MINUTE)", requesterUid);
+            List<Map<String, Object>> running = jdbc.queryForList(
+                    "SELECT * FROM studio_daily_gen_job WHERE uid=? AND status='RUNNING' ORDER BY id DESC LIMIT 1", requesterUid);
+            if (!running.isEmpty()) {
+                Map<String, Object> view = jobView(running.get(0));
+                view.put("reused", true);
+                return view;
             }
-            Map<String, Object> params = new LinkedHashMap<>();
-            params.put("targetScope", ownerUid == null || ownerUid.isEmpty() ? "public" : "mine");
-            params.put("categoryCode", cat.get("code"));
-            params.put("categoryLabel", cat.get("label"));
-            params.put("count", count);
-            params.put("theme", theme);
-            String now = LocalDateTime.now().toString();
-            synchronized (job) {
-                job.put("jobId", jobId);
-                job.put("status", "RUNNING");
-                job.put("percent", 5);
-                job.put("detail", "任务已提交，正在准备生成…");
-                job.put("params", params);
-                job.put("result", null);
-                job.put("error", "");
-                job.put("createdAt", now);
-                job.put("updatedAt", now);
-                job.put("finishedAt", "");
-                genJobs.put(requesterUid, job);
-            }
+            jobKey = UUID.randomUUID().toString().replace("-", "");
+            String initDetail = prep.charRef() != null
+                    ? "已获取「" + prep.charRef().canonicalName() + "」" + prep.charRef().lines().size() + " 句原台词参考，准备挑选…"
+                    : "正在准备提示词与学习者偏好…";
+            jdbc.update("INSERT INTO studio_daily_gen_job(job_key, uid, owner_uid, target_scope, category_code, category_label, "
+                            + "effective_category_code, effective_category_label, want_count, theme_input, theme_clean, status, percent, detail, "
+                            + "reference_source, notice, started_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'RUNNING',10,?,?,?,NOW(3))",
+                    jobKey, requesterUid, prep.ownerUid(), prep.targetScope(), prep.selectedCat().get("code"), prep.selectedCat().get("label"),
+                    prep.effectiveCat().get("code"), prep.effectiveCat().get("label"), prep.count(), prep.themeInput(), prep.themeClean(),
+                    initDetail, prep.referenceSource(), prep.notice());
         }
-        final String finalRequesterUid = requesterUid;
-        final String finalOwnerUid = ownerUid;
-        CompletableFuture.runAsync(() -> runGenJob(job, cat, count, theme, finalOwnerUid, finalRequesterUid, cfg));
-        return genJobView(job);
-    }
-
-    private void runGenJob(Map<String, Object> job, Map<String, String> cat, int count, String theme,
-                           String ownerUid, String requesterUid, AiEngine.ProviderConfig cfg) {
+        final String finalJobKey = jobKey;
         try {
-            updateGenJob(job, 10, "正在准备提示词与联网参考台词…");
-            Map<String, Object> result = doPreviewGen(ownerUid, requesterUid, cat, count, theme, cfg,
-                    (p, msg) -> updateGenJob(job, p, msg));
-            synchronized (job) {
-                String now = LocalDateTime.now().toString();
-                job.put("result", result);
-                job.put("status", "SUCCESS");
-                job.put("percent", 100);
-                job.put("detail", "候选已生成");
-                job.put("finishedAt", now);
-                job.put("updatedAt", now);
-            }
+            genExecutor.execute(() -> runGenJob(finalJobKey, prep, cfg));
         } catch (Exception e) {
-            LOG.warn("每日一句 AI 候选后台生成失败 uid={} job={}: {}", requesterUid, job.get("jobId"), e.getMessage());
-            synchronized (job) {
-                String now = LocalDateTime.now().toString();
-                job.put("status", "FAILED");
-                job.put("error", briefError(e));
-                job.put("detail", "生成失败：" + briefError(e));
-                job.put("percent", 0);
-                job.put("finishedAt", now);
-                job.put("updatedAt", now);
-            }
+            jdbc.update("UPDATE studio_daily_gen_job SET status='FAILED', error_message=?, detail='提交失败', finished_at=NOW(3), seen=0 WHERE job_key=?",
+                    "任务排队失败：" + briefError(e), finalJobKey);
+            throw new BizException("生成任务排队失败，请稍后重试");
+        }
+        Map<String, Object> view = getGenJob(jobKey);
+        view.put("reused", false);
+        return view;
+    }
+
+    private void runGenJob(String jobKey, PreparedGen prep, AiEngine.ProviderConfig cfg) {
+        try {
+            Map<String, Object> result = executeGenPipeline(prep, cfg, (p, msg) -> updateGenJobProgress(jobKey, p, msg));
+            int count = inum(result.get("count"));
+            String detail = "已生成 " + count + " 条新候选，全部经句库去重与逐字核验";
+            jdbc.update("UPDATE studio_daily_gen_job SET status='SUCCESS', percent=100, detail=?, reference_source=?, notice=?, "
+                            + "result_json=?, finished_at=NOW(3), updated_at=NOW(3), seen=0 WHERE job_key=? AND status='RUNNING'",
+                    cut(detail, 255), cut(str(result.get("referenceSource")), 255), cut(str(result.get("notice")), 500),
+                    objectMapper.writeValueAsString(result), jobKey);
+        } catch (Exception e) {
+            LOG.warn("每日一句 AI 候选后台生成失败 job={}: {}", jobKey, e.getMessage());
+            String err = e instanceof BizException ? cut(e.getMessage(), 480) : cut(briefError(e), 480);
+            jdbc.update("UPDATE studio_daily_gen_job SET status='FAILED', percent=0, detail=?, error_message=?, "
+                    + "finished_at=NOW(3), updated_at=NOW(3), seen=0 WHERE job_key=? AND status='RUNNING'",
+                    cut("生成失败：" + err, 255), err, jobKey);
         }
     }
 
-    private void updateGenJob(Map<String, Object> job, int percent, String detail) {
-        synchronized (job) {
-            if (!"RUNNING".equals(str(job.get("status")))) return;
-            job.put("percent", Math.max(0, Math.min(95, percent)));
-            job.put("detail", detail);
-            job.put("updatedAt", LocalDateTime.now().toString());
-        }
+    private void updateGenJobProgress(String jobKey, int percent, String detail) {
+        jdbc.update("UPDATE studio_daily_gen_job SET percent=?, detail=?, updated_at=NOW(3) WHERE job_key=? AND status='RUNNING'",
+                clamp(percent, 0, 95), cut(detail, 255), jobKey);
     }
 
+    /** 最近一次生成任务（含 RUNNING/SUCCESS/FAILED 全部状态，绝不因失败自动删除导致回到页面空白）。 */
     public Map<String, Object> latestGenJob() {
-        Map<String, Object> job = genJobs.get(CurrentUser.uid());
-        return job == null ? null : genJobView(job);
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT * FROM studio_daily_gen_job WHERE uid=? ORDER BY id DESC LIMIT 1", CurrentUser.uid());
+        return rows.isEmpty() ? null : jobView(rows.get(0));
     }
 
-    /** 采纳/入库后把进度同步回后台任务结果，重开页面不会再次显示成未采纳。 */
-    public void patchLatestGenJob(Map<String, Object> body) {
-        Map<String, Object> job = genJobs.get(CurrentUser.uid());
-        if (job == null || body == null) return;
-        Object updatesObj = body.get("updates");
-        if (!(updatesObj instanceof List<?> updates)) return;
-        synchronized (job) {
-            if (!"SUCCESS".equals(str(job.get("status")))) return;
-            if (!(job.get("result") instanceof Map<?, ?> res)) return;
-            if (!(res.get("items") instanceof List<?> items)) return;
+    public List<Map<String, Object>> listGenJobs(int limit) {
+        int n = clamp(limit, 1, 20);
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT * FROM studio_daily_gen_job WHERE uid=? ORDER BY id DESC LIMIT " + n, CurrentUser.uid());
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> r : rows) out.add(jobView(r));
+        return out;
+    }
+
+    public Map<String, Object> getGenJob(String jobKey) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT * FROM studio_daily_gen_job WHERE uid=? AND job_key=? LIMIT 1", CurrentUser.uid(), jobKey == null ? "" : jobKey);
+        if (rows.isEmpty()) throw new BizException(404, "生成任务不存在或已被删除");
+        return jobView(rows.get(0));
+    }
+
+    public void markGenJobSeen(String jobKey) {
+        jdbc.update("UPDATE studio_daily_gen_job SET seen=1 WHERE uid=? AND job_key=? AND status<>'RUNNING'", CurrentUser.uid(), jobKey);
+    }
+
+    /** 采纳/编辑候选后把状态持久化回任务快照，重开页面或后端重启后仍保持「已采纳入库」。 */
+    public void patchGenJob(String jobKey, Map<String, Object> body) {
+        String uid = CurrentUser.uid();
+        List<Map<String, Object>> rows = (jobKey == null || jobKey.isBlank())
+                ? jdbc.queryForList("SELECT * FROM studio_daily_gen_job WHERE uid=? ORDER BY id DESC LIMIT 1", uid)
+                : jdbc.queryForList("SELECT * FROM studio_daily_gen_job WHERE uid=? AND job_key=? LIMIT 1", uid, jobKey);
+        if (rows.isEmpty() || body == null) return;
+        Map<String, Object> row = rows.get(0);
+        if (!"SUCCESS".equals(str(row.get("status")))) return;
+        try {
+            Object parsed = objectMapper.readValue(str(row.get("result_json")), Map.class);
+            if (!(parsed instanceof Map<?, ?> pm) || !(pm.get("items") instanceof List<?> items)) return;
+            Object updatesObj = body.get("updates");
+            if (!(updatesObj instanceof List<?> updates)) return;
             for (Object u : updates) {
                 if (!(u instanceof Map<?, ?> up)) continue;
-                String orig = str(up.get("origText")).trim();
+                String orig = DailyLibrarySeeder.normText(str(up.get("origText")));
                 String newText = str(up.get("text")).trim();
                 boolean adopted = Boolean.TRUE.equals(up.get("adopted"));
                 boolean exists = Boolean.TRUE.equals(up.get("exists"));
                 for (Object itObj : items) {
-                    if (itObj instanceof Map<?, ?> itm && orig.equals(str(itm.get("text")).trim())) {
+                    if (itObj instanceof Map<?, ?> itm && orig.equals(DailyLibrarySeeder.normText(str(itm.get("text"))))) {
                         @SuppressWarnings("unchecked") Map<String, Object> it = (Map<String, Object>) itObj;
                         if (!newText.isEmpty()) it.put("text", newText);
                         it.put("adopted", adopted);
@@ -1013,49 +1078,140 @@ public class DailyService {
                     }
                 }
             }
-            job.put("updatedAt", LocalDateTime.now().toString());
+            jdbc.update("UPDATE studio_daily_gen_job SET result_json=?, updated_at=NOW(3) WHERE id=?",
+                    objectMapper.writeValueAsString(pm), lnum(row.get("id")));
+        } catch (Exception e) {
+            LOG.warn("回写每日一句生成任务采纳状态失败：{}", e.getMessage());
         }
     }
 
-    public void clearLatestGenJob() {
-        String uid = CurrentUser.uid();
-        Map<String, Object> job = genJobs.get(uid);
-        if (job == null) return;
-        synchronized (job) {
-            if ("RUNNING".equals(str(job.get("status")))) return;
-            genJobs.remove(uid, job);
-        }
+    public void deleteGenJob(String jobKey) {
+        jdbc.update("DELETE FROM studio_daily_gen_job WHERE uid=? AND job_key=? AND status<>'RUNNING'", CurrentUser.uid(), jobKey);
     }
 
-    private Map<String, Object> genJobView(Map<String, Object> job) {
-        synchronized (job) {
-            Map<String, Object> out = new LinkedHashMap<>(job);
-            if (job.get("params") instanceof Map<?, ?> pm) out.put("params", new LinkedHashMap<>(pm));
-            if (job.get("result") instanceof Map<?, ?> rm) {
-                Map<String, Object> rcopy = new LinkedHashMap<>();
-                for (Map.Entry<?, ?> e : rm.entrySet()) rcopy.put(String.valueOf(e.getKey()), e.getValue());
-                if (rm.get("items") instanceof List<?> items) {
-                    List<Map<String, Object>> icopy = new ArrayList<>();
-                    for (Object o : items) {
-                        if (o instanceof Map<?, ?> m) {
-                            Map<String, Object> item = new LinkedHashMap<>();
-                            for (Map.Entry<?, ?> e : m.entrySet()) item.put(String.valueOf(e.getKey()), e.getValue());
-                            icopy.add(item);
-                        }
-                    }
-                    rcopy.put("items", icopy);
-                }
-                out.put("result", rcopy);
+    /** 顶栏「最近完成」列表数据（带 seen 未读标记、参数、结果摘要，供点击直达恢复）。 */
+    public List<Map<String, Object>> recentGenTasks() {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT * FROM studio_daily_gen_job WHERE uid=? AND status IN ('SUCCESS','FAILED') ORDER BY id DESC LIMIT 8",
+                CurrentUser.uid());
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> r : rows) {
+            String scopeLabel = "public".equals(str(r.get("target_scope"))) ? "公共句库" : "我的私有句库";
+            String theme = str(r.get("theme_clean"));
+            int want = inum(r.get("want_count"));
+            String status = str(r.get("status"));
+            String err = str(r.get("error_message"));
+            String resultCount = "";
+            if (!str(r.get("result_json")).isEmpty()) {
+                try {
+                    Map<?, ?> res = objectMapper.readValue(str(r.get("result_json")), Map.class);
+                    resultCount = String.valueOf(inum(res.get("count")));
+                } catch (Exception ignored) {}
             }
-            return out;
+            Map<String, Object> t = new LinkedHashMap<>();
+            t.put("key", "daily-gen-" + str(r.get("job_key")));
+            t.put("kind", "daily_gen_preview");
+            t.put("taskId", str(r.get("job_key")));
+            t.put("jobId", str(r.get("job_key")));
+            t.put("status", status);
+            t.put("seen", toBool(r.get("seen")));
+            t.put("title", "每日一句 · AI 生成候选");
+            t.put("subtitle", scopeLabel + " · " + str(r.get("effective_category_label")) + " · 请求 " + want + " 条"
+                    + (theme.isEmpty() ? "" : " · 主题：" + cut(theme, 24)));
+            t.put("detail", "SUCCESS".equals(status)
+                    ? ("生成 " + resultCount + " 条候选" + (str(r.get("reference_source")).isEmpty() ? "" : " · 参考：" + str(r.get("reference_source"))))
+                    : err);
+            t.put("notice", str(r.get("notice")));
+            t.put("error", err);
+            t.put("percent", "SUCCESS".equals(status) ? 100 : 0);
+            t.put("finishedAt", fmtDbTime(r.get("finished_at")));
+            Map<String, Object> params = new LinkedHashMap<>();
+            params.put("targetScope", str(r.get("target_scope")));
+            params.put("categoryCode", str(r.get("effective_category_code")));
+            params.put("count", want);
+            params.put("theme", theme);
+            t.put("params", params);
+            out.add(t);
         }
+        return out;
+    }
+
+    private Map<String, Object> jobView(Map<String, Object> r) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("jobId", str(r.get("job_key")));
+        out.put("status", str(r.get("status")));
+        out.put("percent", inum(r.get("percent")));
+        out.put("detail", str(r.get("detail")));
+        out.put("error", str(r.get("error_message")));
+        out.put("referenceSource", str(r.get("reference_source")));
+        out.put("notice", str(r.get("notice")));
+        out.put("seen", toBool(r.get("seen")));
+        out.put("createdAt", fmtDbTime(r.get("created_at")));
+        out.put("startedAt", fmtDbTime(r.get("started_at")));
+        out.put("finishedAt", fmtDbTime(r.get("finished_at")));
+        out.put("updatedAt", fmtDbTime(r.get("updated_at")));
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("targetScope", str(r.get("target_scope")));
+        params.put("categoryCode", str(r.get("category_code")));
+        params.put("categoryLabel", str(r.get("category_label")));
+        params.put("effectiveCategoryCode", str(r.get("effective_category_code")));
+        params.put("effectiveCategoryLabel", str(r.get("effective_category_label")));
+        params.put("count", inum(r.get("want_count")));
+        // theme 给前端输入框恢复用纯净主题，避免 **加粗** 残留
+        params.put("theme", str(r.get("theme_clean")));
+        params.put("themeInput", str(r.get("theme_input")));
+        out.put("params", params);
+        Object result = null;
+        if (!str(r.get("result_json")).isEmpty()) {
+            try { result = objectMapper.readValue(str(r.get("result_json")), Map.class); } catch (Exception ignored) {}
+        }
+        out.put("result", result);
+        return out;
+    }
+
+    private static String fmtDbTime(Object v) {
+        if (v == null) return "";
+        String s = String.valueOf(v).replace('T', ' ');
+        return s.length() >= 19 ? s.substring(0, 19) : s;
+    }
+
+    private static String cleanCandidateText(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().replaceAll("^\\d+[.、)）]\\s*", "");
+        String[][] pairs = {{"「", "」"}, {"『", "』"}, {"“", "”"}, {"\"", "\""}};
+        boolean again = true;
+        while (again && s.length() > 2) {
+            again = false;
+            for (String[] p : pairs) {
+                if (s.startsWith(p[0]) && s.endsWith(p[1])) {
+                    s = s.substring(p[0].length(), s.length() - p[1].length()).trim();
+                    again = true;
+                    break;
+                }
+            }
+        }
+        return s;
     }
 
     private List<Long> generateAndStore(String catCode, String catLabel, int count, String theme, AiEngine.ProviderConfig cfg, String ownerUid) {
         List<Long> createdIds = new ArrayList<>();
-        PublicDedupIndex pubIdx = new PublicDedupIndex();
-        for (int attempt = 0; attempt < 2 && createdIds.size() < count; attempt++) {
-            List<Map<String, Object>> candidates = generateCandidates(catCode, count, theme, cfg, ownerUid, pubIdx);
+        String cleanTheme = QuoteReferenceResolver.cleanTheme(theme);
+        QuoteReferenceResolver.CharacterReference charRef = cleanTheme.isEmpty() ? null : quoteReferenceResolver.lookupCharacter(cleanTheme);
+        String editorUid = ownerUid == null || ownerUid.isEmpty() ? CurrentUser.uid() : ownerUid;
+        Map<String, String> selCat = new LinkedHashMap<>();
+        selCat.put("code", catCode);
+        selCat.put("label", catLabel);
+        Map<String, String> effCat = selCat;
+        if (charRef != null && !charRef.categoryCode().equals(catCode)) {
+            Map<String, Object> row = myCategoryByCode(editorUid, charRef.categoryCode());
+            if (row != null && toBool(row.get("allow_gen")) && !"real".equals(str(row.get("code")))) effCat = mapOfStrings(row);
+        }
+        String effCode = effCat.get("code");
+        String effLabel = effCat.get("label");
+        PreparedGen prep = new PreparedGen(editorUid, ownerUid == null ? "" : ownerUid, ownerUid == null || ownerUid.isEmpty() ? "public" : "mine",
+                selCat, effCat, count, theme, cleanTheme, charRef, charRef == null ? "" : charRef.sourceLabel(), "");
+        try {
+            List<Map<String, Object>> candidates = (List<Map<String, Object>>) executeGenPipeline(prep, cfg, null).get("items");
             for (Map<String, Object> c : candidates) {
                 if (createdIds.size() >= count) break;
                 if (Boolean.TRUE.equals(c.get("exists")) || Boolean.TRUE.equals(c.get("inPublic"))) continue;
@@ -1063,7 +1219,7 @@ public class DailyService {
                     String text = str(c.get("text"));
                     String hash = DailyLibrarySeeder.hashText(text);
                     jdbc.update("INSERT INTO studio_daily_line(uid, category_code, category_label, text, character_name, source, note, original_text, tags, origin, verified, check_note, text_hash, norm_hash) VALUES(?,?,?,?,?,?,?,?,?,'ai',0,'',?,?)",
-                            ownerUid, catCode, catLabel, text, cut(str(c.get("characterName")), 80), cut(str(c.get("source")), 120),
+                            ownerUid, effCode, effLabel, text, cut(str(c.get("characterName")), 80), cut(str(c.get("source")), 120),
                             str(c.get("note")), str(c.get("originalText")), cut(str(c.get("tags")), 255), hash, DailyLibrarySeeder.normHash(text));
                     Long newId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
                     createdIds.add(newId);
@@ -1071,51 +1227,141 @@ public class DailyService {
                     // 并发或同归属内哈希撞重，跳过
                 }
             }
-            if (createdIds.isEmpty() && !candidates.isEmpty()) {
-                continue;
-            }
-            break;
+        } catch (Exception e) {
+            LOG.warn("首页句库不足自动补句跳过：{}", e.getMessage());
         }
         return createdIds;
     }
 
-    private List<Map<String, Object>> generateCandidates(String catCode, int count, String theme, AiEngine.ProviderConfig cfg, String ownerUid, PublicDedupIndex pubIdx) {
-        return generateCandidates(catCode, count, theme, cfg, ownerUid, pubIdx, CurrentUser.uid(), null);
+    /**
+     * 统一生成流水线：AI 负责选句与点题，代码负责真实性兜底、规范角色/出处覆写、去重与条数硬上限。
+     * 有角色原台词白名单时：非清单原句一律剔除；清单内新句不足时从剩余未收录原句中直接补足，绝不报错交白卷。
+     */
+    private Map<String, Object> executeGenPipeline(PreparedGen prep, AiEngine.ProviderConfig cfg, BiConsumer<Integer, String> progress) {
+        String catCode = prep.effectiveCat().get("code");
+        String catLabel = prep.effectiveCat().get("label");
+        QuoteReferenceResolver.CharacterReference charRef = prep.charRef();
+        String referenceBlock = charRef != null ? charRef.promptBlock() : "无";
+        String varsTheme = charRef != null ? charRef.canonicalName() : prep.themeClean();
+        Map<String, Object> vars = buildGenVariables(catCode, prep.count(), varsTheme, prep.ownerUid(), prep.requesterUid(), referenceBlock);
+        PromptService.RenderedPrompt rp = promptService.renderForLearner("daily_generate", vars, prep.requesterUid(), true);
+
+        if (progress != null) progress.accept(45, "AI 正在挑选原句与撰写点题（最多 " + prep.count() + " 条）…");
+        List<Map<String, Object>> raw = List.of();
+        boolean aiFailed = false;
+        String aiErrorMsg = "";
+        try {
+            String content = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false).content();
+            raw = extractItems(content);
+        } catch (Exception e) {
+            if (charRef == null) {
+                if (e instanceof BizException be) throw be;
+                throw new BizException("AI 调用失败：" + briefError(e));
+            }
+            aiFailed = true;
+            aiErrorMsg = briefError(e);
+            LOG.warn("每日一句角色选句 AI 调用异常，改用本地参考池直选（theme={}）：{}", prep.themeClean(), e.getMessage());
+        }
+        if (progress != null) progress.accept(82, "正在核对原台词逐字一致性并过滤句库已有句…");
+
+        PublicDedupIndex pubIdx = new PublicDedupIndex();
+        Set<String> ownedHashes = ownedNormHashes(prep.ownerUid());
+        Set<String> seenBatch = new HashSet<>();
+        List<Map<String, Object>> out = new ArrayList<>();
+        int rejected = 0;
+        int toppedUp = 0;
+
+        if (charRef != null) {
+            Map<String, String> refByNorm = new HashMap<>();
+            for (String line : charRef.lines()) refByNorm.putIfAbsent(DailyLibrarySeeder.normText(line), line);
+            for (Map<String, Object> m : raw) {
+                if (out.size() >= prep.count()) break;
+                String cand = cleanCandidateText(str(m.get("text")));
+                String canonical = refByNorm.get(DailyLibrarySeeder.normText(cand));
+                if (canonical == null) { rejected++; continue; }
+                String nh = DailyLibrarySeeder.normHash(canonical);
+                if (!seenBatch.add(nh) || ownedHashes.contains(nh)) continue;
+                Map<String, Object> item = normalizeCandidate(m, catCode);
+                item.put("text", canonical);
+                item.put("characterName", charRef.canonicalName());
+                item.put("source", charRef.workLabel());
+                item.put("grounded", true);
+                annotateCandidateDup(item, canonical, nh, prep.ownerUid(), pubIdx);
+                out.add(item);
+            }
+            if (out.size() < prep.count()) {
+                List<String> preferred = new ArrayList<>(), rest = new ArrayList<>();
+                for (String s : charRef.lines()) (s.length() >= 10 && s.length() <= 90 ? preferred : rest).add(s);
+                Collections.shuffle(preferred);
+                Collections.shuffle(rest);
+                preferred.addAll(rest);
+                for (String line : preferred) {
+                    if (out.size() >= prep.count()) break;
+                    String nh = DailyLibrarySeeder.normHash(line);
+                    if (!seenBatch.add(nh) || ownedHashes.contains(nh)) continue;
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("text", line);
+                    m.put("characterName", charRef.canonicalName());
+                    m.put("source", charRef.workLabel());
+                    m.put("note", "");
+                    Map<String, Object> item = normalizeCandidate(m, catCode);
+                    item.put("grounded", true);
+                    annotateCandidateDup(item, line, nh, prep.ownerUid(), pubIdx);
+                    out.add(item);
+                    toppedUp++;
+                }
+            }
+            if (out.isEmpty()) {
+                throw new BizException("角色「" + charRef.canonicalName() + "」语音页原台词中的句子均已收录在你的句库里，没有更多未收录的新句了");
+            }
+        } else {
+            for (Map<String, Object> m : raw) {
+                if (out.size() >= prep.count()) break;
+                String text = cleanCandidateText(str(m.get("text")));
+                if (text.isEmpty()) continue;
+                String normHash = DailyLibrarySeeder.normHash(text);
+                if (!seenBatch.add(normHash)) continue;
+                Map<String, Object> item = normalizeCandidate(m, catCode);
+                item.put("text", text);
+                annotateCandidateDup(item, text, normHash, prep.ownerUid(), pubIdx);
+                out.add(item);
+            }
+            if (out.isEmpty()) {
+                if (!prep.themeClean().isEmpty()) throw new BizException("AI 未返回既符合主题「" + cut(prep.themeClean(), 40) + "」又确信准确的原句；可换更明确的角色名或放宽主题要求后重试");
+                throw new BizException("AI 未返回可解析的原句条目（请检查提示词是否要求输出 JSON 数组）");
+            }
+        }
+
+        List<String> extraNotes = new ArrayList<>();
+        if (!prep.notice().isEmpty()) extraNotes.add(prep.notice());
+        if (charRef != null && (toppedUp > 0 || aiFailed || rejected > 0)) {
+            extraNotes.add("已自动剔除不在角色原台词清单或你已收录的句子，并直接从「" + charRef.canonicalName() + "」语音页补足未收录的真实原句");
+        }
+        if (aiFailed && !aiErrorMsg.isEmpty()) {
+            extraNotes.add("本次 AI 选句接口异常（" + aiErrorMsg + "），候选由系统直接从原台词库精选");
+        }
+        if (progress != null) progress.accept(94, "正在整理候选结果…");
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("items", out);
+        result.put("count", out.size());
+        result.put("categoryCode", catCode);
+        result.put("categoryLabel", catLabel);
+        result.put("selectedCategoryCode", prep.selectedCat().get("code"));
+        result.put("selectedCategoryLabel", prep.selectedCat().get("label"));
+        result.put("themeClean", prep.themeClean());
+        result.put("referenceSource", prep.referenceSource());
+        result.put("notice", String.join("；", extraNotes));
+        return result;
     }
 
-    private List<Map<String, Object>> generateCandidates(String catCode, int count, String theme, AiEngine.ProviderConfig cfg,
-                                                         String ownerUid, PublicDedupIndex pubIdx, String requesterUid,
-                                                         BiConsumer<Integer, String> progress) {
-        Map<String, Object> vars = buildGenVariables(catCode, count, theme, ownerUid, requesterUid);
-        if (progress != null) progress.accept(32, "参考台词与提示词已准备，正在请求 AI 生成候选句…");
-        PromptService.RenderedPrompt rp = promptService.renderForLearner("daily_generate", vars, requesterUid, true);
-        if (progress != null) progress.accept(45, "AI 正在生成候选句（最多 " + count + " 条），请稍候…");
-        String content = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false).content();
-        if (progress != null) progress.accept(80, "AI 已返回结果，正在去重并核对公共库近似句…");
-        List<Map<String, Object>> raw = extractItems(content);
-        List<Map<String, Object>> out = new ArrayList<>();
-        Set<String> seen = new HashSet<>();
-        for (Map<String, Object> m : raw) {
-            String text = str(m.get("text")).trim();
-            if (text.isEmpty()) continue;
-            String normHash = DailyLibrarySeeder.normHash(text);
-            if (!seen.add(normHash)) continue;
-            Map<String, Object> item = normalizeCandidate(m, catCode);
-            annotateCandidateDup(item, text, normHash, ownerUid, pubIdx);
-            out.add(item);
+    private Set<String> ownedNormHashes(String ownerUid) {
+        Set<String> set = new HashSet<>();
+        for (Map<String, Object> r : jdbc.queryForList("SELECT norm_hash, text FROM studio_daily_line WHERE uid=?", ownerUid)) {
+            String nh = str(r.get("norm_hash"));
+            if (nh.isEmpty()) nh = DailyLibrarySeeder.normHash(str(r.get("text")));
+            set.add(nh);
         }
-        if (out.isEmpty()) {
-            if (!theme.isBlank()) {
-                String actualCat = quoteReferenceResolver.detectWorkCategory(theme);
-                if (!actualCat.isEmpty() && !actualCat.equals(catCode)) {
-                    throw new BizException("「" + cut(theme, 30) + "」是《" + quoteReferenceResolver.workLabel(actualCat)
-                            + "》的角色，与当前目标分类不匹配；请先把目标分类切换为「" + quoteReferenceResolver.workLabel(actualCat) + "」再生成");
-                }
-                throw new BizException("AI 未返回既符合主题「" + cut(theme, 40) + "」又确信准确的原句；请放宽主题要求或稍后重试");
-            }
-            throw new BizException("AI 未返回可解析的原句条目（请检查提示词是否要求输出 JSON 数组）");
-        }
-        return out;
+        return set;
     }
 
     /** 候选句重复标注：本库是否已收（exists）、公共库是否已有（inPublic / pubExact）、与公共库疑似近似（similars）。 */
@@ -1126,13 +1372,14 @@ public class DailyService {
         if (ownerUid == null || ownerUid.isEmpty()) {
             item.put("exists", pubExact != null);
         } else {
-            List<Long> mine = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE uid=? AND norm_hash=? LIMIT 1", Long.class, ownerUid, normHash);
+            List<Long> mine = jdbc.queryForList("SELECT id FROM studio_daily_line WHERE uid=? AND (norm_hash=? OR (norm_hash IS NULL AND text_hash=?)) LIMIT 1",
+                    Long.class, ownerUid, normHash, DailyLibrarySeeder.hashText(text));
             item.put("exists", !mine.isEmpty());
         }
         item.put("similars", pubIdx.similarsOf(DailyLibrarySeeder.normText(text), 3));
     }
 
-    private Map<String, Object> buildGenVariables(String catCode, int count, String theme, String ownerUid, String requesterUid) {
+    private Map<String, Object> buildGenVariables(String catCode, int count, String theme, String ownerUid, String requesterUid, String referenceBlock) {
         String editorUid = requesterUid != null && !requesterUid.isEmpty() ? requesterUid : CurrentUser.uid();
         List<Map<String, Object>> cats = jdbc.queryForList("SELECT label, descr FROM studio_daily_category WHERE uid=? AND code=?", editorUid, catCode);
         String label = cats.isEmpty() ? catCode : str(cats.get(0).get("label"));
@@ -1159,8 +1406,8 @@ public class DailyService {
         vars.put("categoryLabel", label);
         vars.put("categoryDescr", descr.isEmpty() ? "无" : descr);
         vars.put("count", String.valueOf(count));
-        vars.put("theme", theme.isBlank() ? "无" : theme);
-        vars.put("referenceLines", quoteReferenceResolver.referenceBlock(catCode, theme));
+        vars.put("theme", theme == null || theme.isBlank() ? "无" : theme);
+        vars.put("referenceLines", referenceBlock == null || referenceBlock.isBlank() ? "无" : referenceBlock);
         vars.put("roleDistribution", distSb.length() == 0 ? "暂无" : distSb.toString());
         vars.put("recentRoles", recentChars.isEmpty() ? "暂无" : String.join("、", recentChars));
         vars.put("recentQueue", queueText.toString().trim());
@@ -1913,29 +2160,25 @@ public class DailyService {
     public List<Map<String, Object>> activeBackgroundTasks() {
         String uid = CurrentUser.uid();
         List<Map<String, Object>> out = new ArrayList<>();
-        Map<String, Object> genJob = genJobs.get(uid);
-        if (genJob != null) {
-            synchronized (genJob) {
-                if ("RUNNING".equals(str(genJob.get("status")))) {
-                    Map<?, ?> params = genJob.get("params") instanceof Map<?, ?> pm ? pm : Map.of();
-                    String scopeLabel = "public".equals(str(params.get("targetScope"))) ? "公共句库" : "我的私有句库";
-                    String theme = str(params.get("theme")).trim();
-                    String subtitle = scopeLabel + " · " + str(params.get("categoryLabel")) + " · 生成 " + inum(params.get("count")) + " 条"
-                            + (theme.isEmpty() ? "" : " · 主题：" + cut(theme, 24));
-                    Map<String, Object> t = new LinkedHashMap<>();
-                    t.put("key", "daily-gen-" + str(genJob.get("jobId")));
-                    t.put("kind", "daily_gen_preview");
-                    t.put("taskId", str(genJob.get("jobId")));
-                    t.put("title", "每日一句 · AI 生成候选");
-                    t.put("subtitle", subtitle);
-                    t.put("detail", str(genJob.get("detail")));
-                    t.put("done", 0);
-                    t.put("total", 0);
-                    t.put("percent", inum(genJob.get("percent")));
-                    t.put("startedAt", genJob.get("createdAt"));
-                    out.add(t);
-                }
-            }
+        for (Map<String, Object> r : jdbc.queryForList(
+                "SELECT * FROM studio_daily_gen_job WHERE uid=? AND status='RUNNING' ORDER BY id DESC LIMIT 5", uid)) {
+            String scopeLabel = "public".equals(str(r.get("target_scope"))) ? "公共句库" : "我的私有句库";
+            String theme = str(r.get("theme_clean")).trim();
+            String subtitle = scopeLabel + " · " + str(r.get("effective_category_label")) + " · 生成 " + inum(r.get("want_count")) + " 条"
+                    + (theme.isEmpty() ? "" : " · 主题：" + cut(theme, 24));
+            Map<String, Object> t = new LinkedHashMap<>();
+            t.put("key", "daily-gen-" + str(r.get("job_key")));
+            t.put("kind", "daily_gen_preview");
+            t.put("taskId", str(r.get("job_key")));
+            t.put("jobId", str(r.get("job_key")));
+            t.put("title", "每日一句 · AI 生成候选");
+            t.put("subtitle", subtitle);
+            t.put("detail", str(r.get("detail")));
+            t.put("done", 0);
+            t.put("total", 0);
+            t.put("percent", inum(r.get("percent")));
+            t.put("startedAt", fmtDbTime(r.get("started_at")));
+            out.add(t);
         }
         Map<String, Object> task = activeAutoChecks.get(uid);
         if (task != null) out.add(new LinkedHashMap<>(task));

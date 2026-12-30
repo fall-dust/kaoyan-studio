@@ -5,11 +5,12 @@ import {
 } from 'naive-ui'
 import { dailyApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
+import { useAppStore } from '@/stores/app'
 import { useDanger, refreshTick } from '@/composables/useDanger'
-import DailyLibraryPanel from '@/components/DailyLibraryPanel.vue'
 import DailyFeedbackModal from '@/components/DailyFeedbackModal.vue'
 
 const message = useMessage()
+const appStore = useAppStore()
 const auth = useAuthStore()
 const { dangerConfirm } = useDanger()
 
@@ -19,7 +20,6 @@ const switching = ref(false)
 const loadError = ref('')
 const genError = ref('')
 const showDetail = ref(false)
-const drawerShow = ref(false)
 const checkingCurrent = ref(false)
 const fbModalShow = ref(false)
 
@@ -80,8 +80,8 @@ async function checkCurrent() {
   }
 }
 
-function onLibraryChanged() {
-  loadToday(true)
+function openLibrary() {
+  appStore.openDailyLibrary('mine')
 }
 
 watch(refreshTick, () => loadToday(true))
@@ -103,7 +103,7 @@ onMounted(() => loadToday())
           :loading="switching" :disabled="switching || initialLoading || !line"
           @click="nextLine"
         >换一句</NButton>
-        <NButton size="small" quaternary @click="drawerShow = true">句库与我的句子</NButton>
+        <NButton size="small" quaternary @click="openLibrary">句库与我的句子</NButton>
       </div>
     </div>
 
@@ -115,7 +115,7 @@ onMounted(() => loadToday())
     </div>
     <div v-else-if="!line" class="dq-empty">
       <NEmpty description="当前抽句范围内暂时没有句子" size="small">
-        <template #extra><NButton size="small" type="primary" @click="drawerShow = true">去添加私有句或调整抽句分类</NButton></template>
+        <template #extra><NButton size="small" type="primary" @click="openLibrary">去添加私有句或调整抽句分类</NButton></template>
       </NEmpty>
     </div>
 
@@ -186,8 +186,6 @@ onMounted(() => loadToday())
     </template>
 
     <DailyFeedbackModal v-model:show="fbModalShow" :line="line" @updated="onFeedbackUpdated" />
-
-    <DailyLibraryPanel v-model:show="drawerShow" @saved="onLibraryChanged" />
   </div>
 </template>
 

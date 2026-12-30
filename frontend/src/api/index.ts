@@ -130,6 +130,7 @@ function notifyBackgroundTaskRefresh() {
 // 后台耗时任务总览（顶栏进度入口）
 export const backgroundTaskApi = {
   active: () => apiGet<any[]>('/api/background-tasks', undefined, { silent: true }),
+  recent: () => apiGet<any[]>('/api/background-tasks/recent', undefined, { silent: true }),
 }
 
 // 全新 AI 精讲（从零设计：按题定制块序列 + DAG 过程可观测 + 版本回滚）
@@ -292,9 +293,16 @@ export const dailyApi = {
     return res
   },
   latestGenJob: () => apiGet<any>('/api/daily/gen/jobs/latest', undefined, { silent: true }),
-  patchGenJob: (data: { updates: Array<{ origText: string; text: string; adopted?: boolean; exists?: boolean }> }) =>
-    apiPost<void>('/api/daily/gen/jobs/latest/adopted', data, { silent: true }),
-  clearGenJob: () => apiDelete<void>('/api/daily/gen/jobs/latest', { silent: true }),
+  genJob: (jobKey: string) => apiGet<any>(`/api/daily/gen/jobs/${encodeURIComponent(jobKey)}`, undefined, { silent: true }),
+  listGenJobs: (limit = 10) => apiGet<any[]>('/api/daily/gen/jobs', { limit }, { silent: true }),
+  markGenJobSeen: (jobKey: string) => apiPost<void>(`/api/daily/gen/jobs/${encodeURIComponent(jobKey)}/seen`, {}, { silent: true }),
+  patchGenJob: (data: { jobId?: string; updates: Array<{ origText: string; text: string; adopted?: boolean; exists?: boolean }> }) => {
+    const { jobId, ...body } = data
+    return jobId
+      ? apiPost<void>(`/api/daily/gen/jobs/${encodeURIComponent(jobId)}/adopted`, body, { silent: true })
+      : apiPost<void>('/api/daily/gen/jobs/latest/adopted', body, { silent: true })
+  },
+  deleteGenJob: (jobKey: string) => apiDelete<void>(`/api/daily/gen/jobs/${encodeURIComponent(jobKey)}`, { silent: true }),
   parsePreview: (text: string, categoryCode?: string, targetScope?: 'mine' | 'public') => apiPost<any>('/api/daily/parse/preview', { text, categoryCode, targetScope }),
   check: (data?: any) => apiPost<any>('/api/daily/check', data || {}),
   verify: (data: { id: number; verified: boolean; checkNote?: string; targetScope?: 'mine' | 'public' }) => apiPost<any>('/api/daily/verify', data),
