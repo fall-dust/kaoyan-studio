@@ -467,8 +467,29 @@ function setExpandAll(expand: boolean) {
   targets.forEach(q => { expandedMap[q.id] = expand })
   if (expand) preloadQueue(pagedCards.value.map(q => q.id), 4)
 }
-/** 题卡吸顶定位与滚动监听共用的判定线：目标题卡顶部对齐滚动容器顶部下移 84px。 */
+/** 题卡吸顶定位与滚动监听共用的判定线默认值（顶部吸顶区尚未测量时的兜底）。 */
 const QS_SCROLL_ANCHOR_OFFSET = 84
+/** 顶部标题/页签/统计与筛选栏吸顶区：测高后供题卡锚点、答题卡吸顶与滚动监听共用，避免被吸顶区遮挡或判定线错位。 */
+const qsStickyRef = ref<HTMLElement | null>(null)
+const qsStickyH = ref(0)
+const qsCardAnchor = computed(() => (mainTab.value === 'paper' && qsStickyH.value > 0 ? qsStickyH.value + 12 : QS_SCROLL_ANCHOR_OFFSET))
+let qsStickyRO: ResizeObserver | null = null
+function measureQsSticky() {
+  qsStickyH.value = qsStickyRef.value ? Math.round(qsStickyRef.value.getBoundingClientRect().height) : 0
+}
+watch(qsStickyRef, (el) => {
+  if (qsStickyRO) { qsStickyRO.disconnect(); qsStickyRO = null }
+  if (el) {
+    if (typeof ResizeObserver !== 'undefined') {
+      qsStickyRO = new ResizeObserver(() => measureQsSticky())
+      qsStickyRO.observe(el)
+    }
+    nextTick(measureQsSticky)
+  } else {
+    qsStickyH.value = 0
+  }
+})
+function anchorOffset() { return qsCardAnchor.value }
 /** 点击答题卡跳题后的滚动锁定截止时间戳：跳转/展开导致的布局与滚动事件不得把高亮改回旧题号。 */
 let anchorSpyLockUntil = 0
 function findScrollContainer(el: HTMLElement): HTMLElement | null {
@@ -485,7 +506,7 @@ function positionCardNow(id: number): boolean {
   if (!el) return false
   const box = findScrollContainer(el)
   if (box) {
-    const delta = el.getBoundingClientRect().top - box.getBoundingClientRect().top - QS_SCROLL_ANCHOR_OFFSET
+    const delta = el.getBoundingClientRect().top - box.getBoundingClientRect().top - anchorOffset()
     box.scrollTop = Math.max(0, box.scrollTop + delta)
   } else el.scrollIntoView({ behavior: 'auto', block: 'start' })
   return true
@@ -525,7 +546,7 @@ function onScrollSpy() {
     const firstEl = document.getElementById('qcard-' + cards[0].id)
     const box = firstEl ? findScrollContainer(firstEl) : null
     // 与 positionCardNow 同一判定线：按容器顶部 + 锚点偏移判断，避免跳题后因视口阈值不一致把高亮算到上一题
-    const line = box ? box.getBoundingClientRect().top + QS_SCROLL_ANCHOR_OFFSET + 2 : 140
+    const line = box ? box.getBoundingClientRect().top + anchorOffset() + 2 : 140
     let cur: number | null = null
     for (const q of cards) {
       const el = document.getElementById('qcard-' + q.id)
@@ -1152,6 +1173,7 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   window.removeEventListener('scroll', onScrollSpy, { capture: true })
+  if (qsStickyRO) { qsStickyRO.disconnect(); qsStickyRO = null }
   if (scrollRaf) cancelAnimationFrame(scrollRaf)
   if (batchPollTimer) { clearTimeout(batchPollTimer); batchPollTimer = null }
   if (aiRunMonitorTimer) { clearTimeout(aiRunMonitorTimer); aiRunMonitorTimer = null }
@@ -1164,7 +1186,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="qs-root" :class="{ 'qs-compact': viewRenderCfg.density === 'compact' }">
+  <div class="qs-root" :class="{ 'qs-compact': viewRenderCfg.density === 'compact' }" :style="{ '--qs-sticky-h': qsStickyH + 'px', '--qs-card-anchor': qsCardAnchor + 'px' }">
     <NSpin :show="loading || sessionSwitching">
       <div v-if="loadError && !viewObj" class="paper-card" style="padding:32px">
         <AppEmpty :description="loadError">
@@ -1172,6 +1194,7 @@ onBeforeUnmount(() => {
         </AppEmpty>
       </div>
       <template v-else-if="viewObj">
+        <div ref="qsStickyRef" class="qs-sticky">
         <div class="paper-card qs-head">
           <div class="qs-head-top">
             <div style="min-width:0">
@@ -1244,8 +1267,7 @@ onBeforeUnmount(() => {
           </div>
         </NAlert>
 
-        <div v-if="mainTab === 'paper'">
-          <div class="paper-card qs-filter">
+        <div v-if="mainTab === 'paper'" class="paper-card qs-filter">
             <div v-if="viewRenderCfg.showFilters" class="qs-pills">
               <button
                 v-for="t in filterTabs" :key="t.key" type="button" class="qs-pill"
@@ -1265,7 +1287,9 @@ onBeforeUnmount(() => {
               <NButton size="tiny" quaternary class="mobile-sheet-btn" @click="showSheetMobile = true">答题卡</NButton>
             </div>
           </div>
+        </div>
 
+        <div v-if="mainTab === 'paper'">
           <div class="qs-grid" :class="{ 'qs-sheet-collapsed': sheetMode === 'collapsed' }">
             <aside
               class="qs-sheet-slot"
@@ -1495,6 +1519,11 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* 顶部标题/页签/统计与筛选栏整体吸顶：滚动题卡时始终可见；高度由 ResizeObserver 写入 --qs-sticky-h 供锚点与答题卡联动 */
+.qs-sticky { position: sticky; top: 0; z-index: 60; background: var(--paper-bg); padding: 8px 0 0; margin: -8px 0 12px; }
+.qs-sticky .qs-head { margin-bottom: 10px; }
+.qs-sticky .qs-filter { margin-bottom: 0; }
+.qs-sticky :deep(.n-alert) { margin-bottom: 10px; }
 .qs-head { padding: 16px 20px 12px; margin-bottom: 12px; }
 .qs-head-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .qs-title { margin: 0; font-size: 19px; line-height: 1.3; }
@@ -1512,9 +1541,9 @@ onBeforeUnmount(() => {
 .qs-grid.qs-sheet-collapsed { grid-template-columns: 38px minmax(0, 1fr); gap: 12px; }
 @media (max-width: 1080px) { .qs-grid, .qs-grid.qs-sheet-collapsed { grid-template-columns: minmax(0, 1fr); } .qs-sheet-slot { display: none; } .mobile-sheet-btn { display: inline-flex !important; } }
 .mobile-sheet-btn { display: none; }
-.qs-sheet-slot { position: sticky; top: 76px; max-height: calc(100vh - 96px); z-index: 20; }
+.qs-sheet-slot { position: sticky; top: calc(var(--qs-sticky-h, 0px) + 12px); max-height: calc(100vh - var(--qs-sticky-h, 0px) - 80px); z-index: 20; }
 .qs-sheet-slot.is-hover-open { z-index: 70; }
-.qs-sheet { max-height: calc(100vh - 96px); overflow-y: auto; padding: 10px; }
+.qs-sheet { max-height: calc(100vh - var(--qs-sticky-h, 0px) - 80px); overflow-y: auto; padding: 10px; }
 .qs-sheet-head { display: flex; justify-content: space-between; align-items: center; gap: 4px; margin-bottom: 8px; font-size: 12.5px; }
 .qs-sheet-title { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
 .qs-sheet-title b { color: var(--ink-primary); }

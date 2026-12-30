@@ -963,7 +963,7 @@ function onHeaderClick() { emit('toggle') }
 </template>
 
 <style scoped>
-.aq-card { margin-bottom: 14px; overflow: hidden; transition: border-color .2s, box-shadow .2s; scroll-margin-top: 84px; }
+.aq-card { margin-bottom: 14px; overflow: hidden; transition: border-color .2s, box-shadow .2s; scroll-margin-top: var(--qs-card-anchor, 84px); }
 .aq-card.is-open { box-shadow: 0 8px 26px rgba(25, 48, 42, .06); }
 .aq-head { display: flex; align-items: center; gap: 12px; padding: 13px 18px; cursor: pointer; user-select: none; }
 .aq-card.is-open .aq-head { border-bottom: 1px solid var(--border-soft); background: var(--paper-bg); }
