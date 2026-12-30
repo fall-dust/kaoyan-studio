@@ -221,7 +221,7 @@ private final QuestionUserMetaMapper metaMapper;
         Set<Long> readable = guard.filterReadableIds(ids);
         List<Long> safeIds = ids.stream().filter(readable::contains).distinct().toList();
         if (safeIds.isEmpty()) return List.of();
-        Map<Long, Question> map = questionMapper.selectBatchIds(safeIds).stream().collect(Collectors.toMap(Question::getId, q -> q));
+        Map<Long, Question> map = questionMapper.selectByIds(safeIds).stream().collect(Collectors.toMap(Question::getId, q -> q));
         List<Question> ordered = safeIds.stream().map(map::get).filter(Objects::nonNull).toList();
         return enrich(ordered, withAnswer);
     }

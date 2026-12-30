@@ -220,7 +220,7 @@ public class RbacService {
     private void assertManagedRoleIdsChangeAllowed(Set<Long> oldSet, Set<Long> newSet, Collection<Long> requestedIds) {
         Set<Long> union = new LinkedHashSet<>(oldSet);
         union.addAll(newSet);
-        List<SysRole> knownRoles = union.isEmpty() ? List.of() : roleMapper.selectBatchIds(union);
+        List<SysRole> knownRoles = union.isEmpty() ? List.of() : roleMapper.selectByIds(union);
         Set<Long> existingIds = new HashSet<>();
         Long ownerRoleId = null;
         Long gateRoleId = null;

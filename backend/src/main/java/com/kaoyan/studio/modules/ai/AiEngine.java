@@ -69,7 +69,7 @@ public class AiEngine {
         List<org.springframework.ai.chat.messages.Message> msgs = new ArrayList<>();
         if (systemPrompt != null && !systemPrompt.isBlank()) msgs.add(new SystemMessage(systemPrompt));
         msgs.add(new UserMessage(userPrompt == null ? "" : userPrompt));
-        ChatResponse resp = model.call(new Prompt(msgs, model.getDefaultOptions()));
+        ChatResponse resp = model.call(new Prompt(msgs));
         if (resp == null || resp.getResult() == null || resp.getResult().getOutput() == null) {
             throw new BizException("模型返回为空");
         }
@@ -99,7 +99,7 @@ public class AiEngine {
         List<org.springframework.ai.chat.messages.Message> msgs = new ArrayList<>();
         if (systemPrompt != null && !systemPrompt.isBlank()) msgs.add(new SystemMessage(systemPrompt));
         msgs.add(um);
-        ChatResponse resp = model.call(new Prompt(msgs, model.getDefaultOptions()));
+        ChatResponse resp = model.call(new Prompt(msgs));
         return resp != null && resp.getResult() != null && resp.getResult().getOutput() != null
                 ? resp.getResult().getOutput().getText() : "";
     }

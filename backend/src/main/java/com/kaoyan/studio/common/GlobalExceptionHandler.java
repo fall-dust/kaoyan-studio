@@ -47,7 +47,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(org.springframework.web.multipart.MultipartException.class)
     public ResponseEntity<ApiResult<Void>> badMultipart(org.springframework.web.multipart.MultipartException e) {
         if (e instanceof org.springframework.web.multipart.MaxUploadSizeExceededException) {
-            return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE).body(ApiResult.fail(413, "上传文件超出大小限制"));
+            return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE).body(ApiResult.fail(413, "上传文件超出大小限制"));
         }
         return ResponseEntity.badRequest().body(ApiResult.fail(400, "上传请求需使用 multipart/form-data 格式"));
     }

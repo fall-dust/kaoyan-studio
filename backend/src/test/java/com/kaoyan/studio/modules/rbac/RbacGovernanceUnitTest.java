@@ -345,7 +345,7 @@ class RbacGovernanceUnitTest {
     void roleManageCannotRemovePrivilegedRoleOrStripAllRoles() {
         callAs("rm1", "roleadmin", "role:manage");
         SysRole privRole = role(55L, "SUPER_X", false);
-        when(roleMapper.selectBatchIds(anyCollection())).thenReturn(List.of(privRole));
+        when(roleMapper.selectByIds(anyCollection())).thenReturn(List.of(privRole));
         when(permMapper.findPermCodesByRoleId(55L)).thenReturn(List.of("system:admin"));
         when(userMapper.selectById("admX")).thenReturn(user("admX", "admX", "ACTIVE"));
         when(roleMapper.findRoleIdsByUserId("admX")).thenReturn(List.of(55L));
@@ -358,7 +358,7 @@ class RbacGovernanceUnitTest {
 
         // 增删普通角色时不含高管码角色变动，仍允许
         SysRole normalRole = role(56L, "NORMAL_X", false);
-        when(roleMapper.selectBatchIds(anyCollection())).thenReturn(List.of(privRole, normalRole));
+        when(roleMapper.selectByIds(anyCollection())).thenReturn(List.of(privRole, normalRole));
         when(permMapper.findPermCodesByRoleId(56L)).thenReturn(List.of("audit:read"));
         service.updateUser("admX", Map.of("roleIds", List.of(55L, 56L)));
         verify(roleMapper).clearUserRoles("admX");

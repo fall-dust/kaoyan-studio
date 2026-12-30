@@ -121,7 +121,7 @@ class RbacSessionInvalidationAndRoleTest {
         // 构造一个自定义但带 user:manage 的角色
         SysRole risky = new SysRole();
         risky.setId(30L); risky.setCode("RISKY"); risky.setBuiltin(false);
-        when(rm.selectBatchIds(anyCollection())).thenReturn(List.of(risky));
+        when(rm.selectByIds(anyCollection())).thenReturn(List.of(risky));
         when(pm.findPermCodesByRoleId(30L)).thenReturn(List.of("user:manage"));
 
         assertThrows(BizException.class, () -> {
@@ -150,7 +150,7 @@ class RbacSessionInvalidationAndRoleTest {
 
         SysRole gate = new SysRole(); gate.setId(2L); gate.setCode("GATE"); gate.setBuiltin(true);
         SysRole learner = new SysRole(); learner.setId(3L); learner.setCode("LEARNER"); learner.setBuiltin(true);
-        when(rm.selectBatchIds(anyCollection())).thenReturn(List.of(learner, gate));
+        when(rm.selectByIds(anyCollection())).thenReturn(List.of(learner, gate));
         SysUser u = new SysUser(); u.setId("uPlain"); u.setUsername("plainuser"); u.setStatus("ACTIVE");
         when(um.selectById("uPlain")).thenReturn(u);
         when(rm.findRoleIdsByUserId("uPlain")).thenReturn(List.of(3L));
