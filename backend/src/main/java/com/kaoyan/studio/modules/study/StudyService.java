@@ -264,13 +264,7 @@ public class StudyService {
     }
 
     private boolean blankMatch(String ua, String sa) {
-        String a = ua.trim().toLowerCase().replaceAll("\\s+", "");
-        String b = sa == null ? "" : sa.trim().toLowerCase().replaceAll("\\s+", "");
-        return !a.isEmpty() && (a.equals(b) || stripLatex(a).equals(stripLatex(b)));
-    }
-
-    private String stripLatex(String s) {
-        return s.replace("\\frac", "").replace("{", "").replace("}", "").replace("\\left", "").replace("\\right", "");
+        return FillAnswerMatcher.matches(ua, sa);
     }
 
     private List<String> splitBlanks(String text) {

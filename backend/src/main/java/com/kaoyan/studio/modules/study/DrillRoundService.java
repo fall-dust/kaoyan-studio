@@ -657,13 +657,21 @@ public class DrillRoundService {
                 Map<String, Object> ai = aiService.gradeDrillImages(q, images, ua);
                 review.putAll(ai);
                 if (isChoice) {
-                    boolean ok = "OK".equalsIgnoreCase(String.valueOf(ai.get("verdict")));
-                    gotScore = ok ? maxBd : BigDecimal.ZERO;
+                    // AI 只负责识别选项字母，程序用 ChoiceAnswer 判分；识别不出字母时抛 BizException 不记分
+                    gotScore = BigDecimal.valueOf(gradeImageChoiceScore(ai.get("recognizedAnswer"), q.getAnswerMd(), q.getAnalysisMd(), max));
+                    state = gotScore.compareTo(maxBd) >= 0 ? "OK" : "WRONG";
+                    String letters = ChoiceAnswer.userLetters(String.valueOf(ai.get("recognizedAnswer")));
+                    String std = ChoiceAnswer.standardLetters(q.getAnswerMd(), q.getAnalysisMd());
+                    review.put("recognizedAnswer", letters);
+                    String note = "图片选项字母判定：识别为 " + letters + "，标准答案 " + std
+                            + ("OK".equals(state) ? "，对（满分）" : "，错（0 分）") + "（AI 仅识别字母，程序判分）";
+                    review.put("noteMd", note);
+                    review.put("comment", note);
                 } else {
-                    double s = ai.get("score") instanceof Number n ? n.doubleValue() : 0;
+                    double s = ai.get("score") instanceof Number n ? n.doubleValue() : Double.parseDouble(String.valueOf(ai.get("score")));
                     gotScore = BigDecimal.valueOf(Math.round(Math.max(0, Math.min(max, s)) * 100.0) / 100.0);
+                    state = gotScore.compareTo(maxBd) >= 0 ? "OK" : "WRONG";
                 }
-                state = gotScore.compareTo(maxBd) >= 0 ? "OK" : "WRONG";
             } else if (hasImages && isChoice && !textOnly.isBlank()) {
                 boolean ok = ChoiceAnswer.matches(textOnly, q.getAnswerMd(), q.getAnalysisMd());
                 gotScore = ok ? maxBd : BigDecimal.ZERO;
@@ -1287,6 +1295,19 @@ public class DrillRoundService {
     private static String firstNonBlank(Object... vals) {
         for (Object v : vals) if (notBlank(v)) return String.valueOf(v);
         return "";
+    }
+
+    /** 纯图片选择题判分：只按识别出的选项字母用 ChoiceAnswer 判分，绝不采信模型 verdict；无有效字母或标准字母时抛错。 */
+    static double gradeImageChoiceScore(Object recognizedAnswer, String answerMd, String analysisMd, double maxScore) {
+        String letters = ChoiceAnswer.userLetters(recognizedAnswer == null ? null : String.valueOf(recognizedAnswer));
+        if (letters.isEmpty()) {
+            throw new BizException("未能从作答图片中识别出有效选项字母，本题未记分，请重新拍摄清晰图片或手动核定分数");
+        }
+        String std = ChoiceAnswer.standardLetters(answerMd, analysisMd);
+        if (std.isEmpty()) {
+            throw new BizException("本题未登记明确的标准选项字母，请手动核定分数");
+        }
+        return ChoiceAnswer.matches(letters, answerMd, analysisMd) ? maxScore : 0.0;
     }
 
     private static boolean notBlank(Object v) {

@@ -331,23 +331,22 @@ public class AiService {
         PromptService.RenderedPrompt rp = promptService.render(slot, vars);
         String sys = rp.system();
         String prompt = rp.user();
-        String out = hasImg ? engine.callVision(sys, prompt, images, 8192) : engine.callText(sys, prompt, 8192);
+        String out;
         try {
-            int s = out.indexOf('{');
-            int e = out.lastIndexOf('}');
-            String json = (s >= 0 && e > s) ? out.substring(s, e + 1) : "{}";
-            Map<String, Object> m = objectMapper.readValue(json, Map.class);
-            double max = q.getMaxScore() == null ? 10 : q.getMaxScore().doubleValue();
-            double score = m.get("score") instanceof Number n ? n.doubleValue() : 0;
-            score = Math.max(0, Math.min(max, score));
-            m.put("score", score);
-            m.put("maxScore", max);
-            m.put("isOk", score >= max - 0.0001);
-            m.put("rawText", out);
-            return m;
-        } catch (Exception ex) {
-            return Map.of("score", 0.0, "maxScore", q.getMaxScore().doubleValue(), "isOk", false, "comment", out);
+            out = hasImg ? engine.callVision(sys, prompt, images, 8192) : engine.callText(sys, prompt, 8192);
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BizException("AI 判卷调用失败（本题未记分）：" + briefError(e));
         }
+        Map<String, Object> m = parseGradeJson(out);
+        double max = q.getMaxScore() == null ? 10 : q.getMaxScore().doubleValue();
+        double score = Math.max(0, Math.min(max, parseRequiredScore(m.get("score"))));
+        m.put("score", score);
+        m.put("maxScore", max);
+        m.put("isOk", score >= max - 0.0001);
+        m.put("rawText", out);
+        return m;
     }
 
     @SuppressWarnings("unchecked")
@@ -360,23 +359,76 @@ public class AiService {
         vars.put("answerText", textAnswer == null ? "" : textAnswer);
         vars.put("subjectCode", q.getSubjectCode());
         PromptService.RenderedPrompt rp = promptService.render("drill_vision", vars);
-        String out = engine.callVision(rp.system(), rp.user(), images, 8192);
+        double max = q.getMaxScore() == null ? 10 : q.getMaxScore().doubleValue();
+        String out;
         try {
-            int s = out.indexOf('{');
-            int e = out.lastIndexOf('}');
-            String json = (s >= 0 && e > s) ? out.substring(s, e + 1) : "{}";
-            Map<String, Object> m = objectMapper.readValue(json, Map.class);
-            String verdict = String.valueOf(m.getOrDefault("verdict", "WRONG")).toUpperCase();
-            if (!verdict.equals("OK")) verdict = "WRONG";
-            double max = q.getMaxScore() == null ? 10 : q.getMaxScore().doubleValue();
-            double score = m.get("score") instanceof Number n ? n.doubleValue() : (verdict.equals("OK") ? max : 0);
-            score = Math.max(0, Math.min(max, score));
-            m.put("verdict", verdict);
-            m.put("score", score);
-            m.put("maxScore", max);
-            return m;
-        } catch (Exception ex) {
-            return Map.of("verdict", "WRONG", "score", 0, "maxScore", q.getMaxScore().doubleValue(), "comment", out);
+            out = engine.callVision(rp.system(), rp.user(), images, 8192);
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BizException("AI 看图判题调用失败（本题未记分）：" + briefError(e));
         }
+        Map<String, Object> m = parseGradeJson(out);
+        double score = Math.max(0, Math.min(max, parseRequiredScore(m.get("score"))));
+        String verdict;
+        Object vRaw = m.get("verdict");
+        if (vRaw != null && !String.valueOf(vRaw).isBlank()) {
+            verdict = String.valueOf(vRaw).trim().toUpperCase(Locale.ROOT);
+            if (!verdict.equals("OK") && !verdict.equals("WRONG")) {
+                throw new BizException("AI 判题返回非法 verdict（本题未记分），请重试或手动核定");
+            }
+        } else {
+            verdict = score >= max - 0.0001 ? "OK" : "WRONG";
+        }
+        String recognized = m.get("recognizedAnswer") == null ? "" : String.valueOf(m.get("recognizedAnswer")).trim().toUpperCase(Locale.ROOT);
+        m.put("verdict", verdict);
+        m.put("score", score);
+        m.put("maxScore", max);
+        m.put("recognizedAnswer", recognized);
+        return m;
+    }
+
+    private Map<String, Object> parseGradeJson(String out) {
+        String text = out == null ? "" : out.trim();
+        int s = text.indexOf('{');
+        int e = text.lastIndexOf('}');
+        if (s < 0 || e <= s) {
+            throw new BizException("AI 判卷结果未包含合法 JSON（本题未记分），请重试或手动核定分数");
+        }
+        try {
+            return objectMapper.readValue(text.substring(s, e + 1),
+                    new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+        } catch (Exception ex) {
+            throw new BizException("AI 判卷返回的 JSON 解析失败（本题未记分），请重试或手动核定分数");
+        }
+    }
+
+    /** 严格解析 score：接受数字或可解析数字字符串，拒绝缺失、布尔、非数字文本、NaN/Infinity。 */
+    private double parseRequiredScore(Object raw) {
+        double val;
+        if (raw instanceof Number n) {
+            val = n.doubleValue();
+        } else if (raw instanceof String s && !s.isBlank()) {
+            String t = s.trim();
+            if (t.endsWith("分")) t = t.substring(0, t.length() - 1).trim();
+            try {
+                val = Double.parseDouble(t);
+            } catch (NumberFormatException ex) {
+                throw new BizException("AI 判卷分数 score 不是有效数字（本题未记分），请重试或手动核定");
+            }
+        } else {
+            throw new BizException("AI 判卷结果缺少有效 score 数值（本题未记分），请重试或手动核定");
+        }
+        if (!Double.isFinite(val)) {
+            throw new BizException("AI 判卷分数 score 非有限数值（本题未记分），请重试或手动核定");
+        }
+        return val;
+    }
+
+    private static String briefError(Exception e) {
+        String m = e.getMessage();
+        if (m == null || m.isBlank()) m = e.getClass().getSimpleName();
+        m = m.replaceAll("\\s+", " ").trim();
+        return m.length() > 120 ? m.substring(0, 120) : m;
     }
 }

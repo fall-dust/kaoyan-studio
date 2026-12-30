@@ -324,13 +324,14 @@ public final class PromptDefaults {
 
             // ==================== 系统协议片段（绑定槽位，个人定制不可绕过） ====================
             protoDef("frag_proto_grade_subjective", "判卷输出协议（通用主观题）", 10, 1,
-                    "约束通用主观题判分的 JSON 字段名、分值边界与逐问诊断结构。",
-                    "score/maxScore/isOk/rightPoints/lostPoints/comment/solutionMd",
+                    "约束通用主观题判分的 JSON 字段名、分值边界、禁止重复扣分与逐问诊断结构。",
+                    "score/maxScore/isOk/rightPoints/lostPoints/comment/solutionMd（score 为 JSON 数字，不重复扣分）",
                     """
                             【判分协议·必须严格遵守】
-                            逐问给出分数，score 总分等于各小问之和。只输出严格 JSON：
+                            逐问给出分数，score 总分等于各小问得分之和。只输出严格 JSON（不要 Markdown 代码围栏，不要前后解释文字）：
                             {"score":总分,"maxScore":满分,"isOk":是否满分,"rightPoints":["答到点"],"lostPoints":["漏点及原因"],"comment":"逐小问诊断与改写示范（先肯定答对的点，再指明漏点如何按规范说法补写，给出可背诵的改写句）","solutionMd":"简明规范解答"}。
-                            score 必须在 0 到 maxScore 之间，isOk 必须与 score>=maxScore 一致；即使个人偏好要求更口语化，也不得改动上述 JSON 键名与结构。
+                            【score 类型与边界】score、maxScore 必须是 JSON 数字（如 7.5，严禁写成带引号的字符串、严禁缺省、严禁 NaN/Infinity）；score 必须在 0 到 maxScore 之间，isOk 必须与 score>=maxScore 一致。
+                            【不重复扣分】同一失分原因只扣一次：严禁逐小问扣完又在总分里二次扣分或倒扣出负分；若 lostPoints 标注了「扣X分」，各项扣分之和须与 maxScore - score 自洽，严禁算出扣分合计却给出对不上的 score。个人风格偏好只能调整评语措辞，不得改动上述 JSON 键名、类型与判分口径。
                             """.trim()),
             protoDef("frag_proto_grade_english", "判卷输出协议（英语官方档次）", 10, 2,
                     "锁定英语作文官方档次（五档/四档等按分值档位表）、禁跨档半分、禁逐句加总与 JSON 契约。",
@@ -340,15 +341,16 @@ public final class PromptDefaults {
                             【小作文满分10分】第五档10-9分｜第四档8-7分｜第三档6-5分｜第二档4-3分｜第一档2-1分｜0分。第五档=很好地完成试题规定任务：包含并有效阐述所有内容要点；语法结构和词汇丰富准确，仅极个别小错；衔接自然、层次清晰；格式语域恰当贴切。第四档=较好完成：包含所有内容要点（仅漏1-2个次重点）；语法词汇较丰富准确，仅个别小错；衔接较自然有效。第三档=基本完成：虽漏掉一些内容但包含多数内容要点；语法词汇基本满足任务需求，有些错误但不影响理解；应用简单衔接手段、内容较连贯。
                             【大作文满分20分（图画/图表/文字通用）】第五档20-17分｜第四档16-13分｜第三档12-9分｜第二档8-5分｜第一档4-1分｜0分。大作文第五档=包含并有效阐述所有内容要点，文字连贯性、衔接性与逻辑性极佳，句式语法词汇丰富准确、错误极少。第四档=包含所有内容要点（仅漏1-2个次重点），衔接手法有效、语言错误少且不影响理解。第三档=虽漏一些内容但包含多数内容要点，语言基本满足任务需求，错误不影响理解。
                             【判分铁律】必须先确定唯一档位，再在档内给定分数；严禁跨档取半档（如7.5/13.5/9.5分），严禁逐句或按要点加分拼凑定档。字数严重不足或跑题可降档并在评语说明。
-                            只输出严格 JSON：{"band":"第X档","score":数字,"maxScore":满分,"isOk":是否进入满分档,"lostPoints":["具体失分原因"],"comment":"总分与档位说明（第一行写：得分 X / 满分｜官方第X档），随后逐段点评亮点与问题，并给出该档次提分改写建议"}。score 必须在 0 到 maxScore 之间。个人风格偏好只能调整措辞语气，不得改变档次区间与判分铁律。
+                            只输出严格 JSON（不要代码围栏）：{"band":"第X档","score":数字,"maxScore":满分,"isOk":是否进入满分档,"lostPoints":["具体失分原因"],"comment":"总分与档位说明（第一行写：得分 X / 满分｜官方第X档），随后逐段点评亮点与问题，并给出该档次提分改写建议"}。score 必须是 JSON 数字（不可写成字符串、不可缺失、不可 NaN），且必须在 0 到 maxScore 之间。个人风格偏好只能调整措辞语气，不得改变档次区间与判分铁律。
                             """.trim()),
             protoDef("frag_proto_drill", "复现判题输出协议（客观/按空）", 10, 3,
-                    "客观题只判选项字母、填空题只按空判分、单点不超满分，及 verdict/score/maxScore/comment JSON 契约。",
-                    "客观题按字母/填空按空判分 + score<=maxScore + verdict/score/maxScore/comment JSON",
+                    "客观题只判选项字母、填空题只按空判分、单点不超满分，及 verdict/score/maxScore/recognizedAnswer/comment JSON 契约。",
+                    "客观题按字母/填空按空判分 + score<=maxScore + verdict/score/maxScore/recognizedAnswer/comment JSON",
                     """
                             【判分口径与输出协议·必须严格遵守】
                             1. 填空题只按空判分（对=满分/错=0，单空即 1 个判分点），选择题只判选项字母，均不拆过程给分点；任何单点得分不得超过该点满分，总分 score 不得超过 maxScore。
-                            2. 只输出严格 JSON：{"verdict":"OK或WRONG","score":数字,"maxScore":数字,"comment":"简洁评语"}；verdict 只能取 OK 或 WRONG。
+                            2. 只输出严格 JSON（不要代码围栏，不要多余解释）：{"verdict":"OK或WRONG","score":数字,"maxScore":数字,"recognizedAnswer":"选择题填图中实际识别的选项字母如A或AC，填空题填识别出的作答内容，看不清则留空字符串","comment":"简洁评语"}。
+                            3. recognizedAnswer 铁律：选择题只写从图片里真实看清的选项字母（大写 A-J，多个直接连写如 AC），禁止猜测；实在看不清就写空字符串。score 必须是 JSON 数字（不可写成字符串、不可缺失），verdict 只能取 OK 或 WRONG。
                             """.trim()),
             protoDef("frag_proto_tutor_facts", "精讲事实锚定输出协议", 10, 4,
                     "锁定 facts 步骤 JSON 字段 facts/figureFacts/asked/answerFormat/traps/figureClear/conflicts。",
