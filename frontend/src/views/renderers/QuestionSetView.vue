@@ -106,6 +106,9 @@ function onSheetLeave() {
 onBeforeUnmount(() => { if (sheetLeaveTimer) clearTimeout(sheetLeaveTimer) })
 
 const inodeCache = reactive<Record<number, any>>({})
+const inodeStale = reactive<Record<number, boolean>>({})
+// 过期版本号：请求在途期间再次判分时，旧结果不能把 stale 清掉，否则「历史」页签会停在旧流水上
+const inodeStaleSeq = reactive<Record<number, number>>({})
 const inodeLoading = reactive<Record<number, boolean>>({})
 const inodePromises = new Map<number, Promise<any>>()
 const detailId = ref<number | null>(null)
@@ -407,12 +410,20 @@ function qLabel(qid: number) {
   return idx >= 0 ? sheetLabel(entries.value[idx], idx) : String(qid)
 }
 
+function markInodeStale(id: number) {
+  inodeStale[id] = true
+  inodeStaleSeq[id] = (inodeStaleSeq[id] || 0) + 1
+}
 function ensureInode(id: number, force = false): Promise<any> {
-  if (!force && inodeCache[id]) return Promise.resolve(inodeCache[id])
+  // stale：判分/作答已让该题的作答历史、复现四态、讲评可能变化，
+  // 有缓存也要再拉一次（旧值先留着渲染，新值到达后替换，卡片不会闪空）
+  if (!force && !inodeStale[id] && inodeCache[id]) return Promise.resolve(inodeCache[id])
   if (inodePromises.has(id)) return inodePromises.get(id)!
   inodeLoading[id] = true
+  const seqAtStart = inodeStaleSeq[id] || 0
   const p = studyApi.inode(id).then((d: any) => {
     inodeCache[id] = d
+    if ((inodeStaleSeq[id] || 0) === seqAtStart) inodeStale[id] = false
     return d
   }).catch((e: any) => {
     message.error(e?.message || `加载题目 #${id} 详情失败`)
@@ -1079,6 +1090,8 @@ async function gradeSingle(qid: number, useAi: boolean, opts?: { silent?: boolea
       pendingAns.set(qid, { sessionId: sid, questionId: qid, userAnswer: draftOf(qid) })
       await flushAnswers()
       d = await sessionApi.grade(sid, { questionIds: [qid], useAi, overwriteManual })
+      // 判分即产生一条作答留档：标记该题详情缓存过期，卡片「历史」页签下次打开会拉最新流水
+      markInodeStale(qid)
       if (d && Array.isArray(d.items) && activeSession.value && Number(d.id) === Number(activeSession.value.id)) {
         const map = new Map(d.items.map((it: any) => [Number(it.questionId), it]))
         for (const it of activeSession.value.items || []) {

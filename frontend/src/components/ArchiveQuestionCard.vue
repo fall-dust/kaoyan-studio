@@ -10,6 +10,7 @@ import FavoriteButton from './FavoriteButton.vue'
 import { useAuthStore } from '@/stores/auth'
 import MarkdownView from './MarkdownView.vue'
 import MdEditor from './MdEditor.vue'
+import { attemptSourceTagType } from '@/utils/attemptSource'
 import TutorPanel from './TutorPanel.vue'
 import AppIcon from './AppIcon.vue'
 import OptionContent from './OptionContent.vue'
@@ -323,6 +324,11 @@ async function ensureTagOptions() {
   selTags.value = (props.detail?.tags || props.item.tags || []).map((t: any) => t.id)
 }
 watch(() => activeTab.value, (t) => { if (t === 'src' && props.detail) ensureTagOptions() })
+// 「历史」页签要显示逐次作答流水：切到该页签、或本题刚判完（judgedAt 变化）时向父组件要一次最新详情
+watch(() => activeTab.value, (t) => { if (t === 'hist') emit('need-inode') })
+watch(() => props.sessionItem?.judgedAt, (v, old) => {
+  if (v && v !== old && activeTab.value === 'hist') emit('need-inode')
+})
 async function saveTags() {
   if (tagSaving.value) return
   tagSaving.value = true
@@ -795,21 +801,21 @@ function onHeaderClick() { emit('toggle') }
             <!-- 历史 -->
             <div v-else-if="activeTab === 'hist'">
               <NDescriptions bordered size="small" :column="1">
-                <NDescriptionsItem label="首刷判卷状态">{{ rec.graded ? `${rec.score}/${rec.maxScore} 分（${statusKind === 'right' ? '答对' : statusKind === 'part' ? '部分得分' : '失分'}）` : '未判卷' }}</NDescriptionsItem>
-                <NDescriptionsItem label="首刷判卷时间">{{ rec.gradedAt ? String(rec.gradedAt).replace('T', ' ').slice(0, 19) : '—' }}</NDescriptionsItem>
+                <NDescriptionsItem :label="drillContext ? '首刷判卷状态' : '本批次判卷状态'">{{ rec.graded ? `${rec.score}/${rec.maxScore} 分（${statusKind === 'right' ? '答对' : statusKind === 'part' ? '部分得分' : '失分'}）` : '未判卷' }}</NDescriptionsItem>
+                <NDescriptionsItem :label="drillContext ? '首刷判卷时间' : '本批次判卷时间'">{{ rec.gradedAt ? String(rec.gradedAt).replace('T', ' ').slice(0, 19) : '—' }}</NDescriptionsItem>
                 <NDescriptionsItem label="当前复现四态">{{ drillStateText }}</NDescriptionsItem>
                 <NDescriptionsItem label="累计停留时长">{{ item.staySeconds }} 秒</NDescriptionsItem>
               </NDescriptions>
               <div style="margin-top:12px">
                 <NButton v-if="!drillContext" size="small" secondary :loading="resetLoading" @click="resetDrillState">重置复现状态</NButton>
-                <span class="muted-sm" :style="!drillContext ? 'margin-left:8px' : ''">{{ drillContext ? '首刷与复现记录合并显示如下；重新作答请点题卡上方「重新作答」，提交前四态不变，作答历史不会删除。' : '二刷作答只写复现历史，绝不覆盖首刷档案' }}</span>
+                <span class="muted-sm" :style="!drillContext ? 'margin-left:8px' : ''">{{ drillContext ? '首刷、研习与复现记录合并显示如下；重新作答请点题卡上方「重新作答」，提交前四态不变，作答历史不会删除。' : '每次作答单独留档；二刷作答只写复现历史，绝不覆盖首刷档案' }}</span>
               </div>
               <div v-if="(detail.recentAttempts || []).length" style="margin-top:12px">
-                <div class="muted-sm" style="font-weight:600; margin-bottom:8px">作答历史（首刷与复现）</div>
+                <div class="muted-sm" style="font-weight:600; margin-bottom:8px">作答历史（首刷 / 研习 / 复现 逐次留档）</div>
                 <div v-for="(a, i) in detail.recentAttempts.slice(0, 20)" :key="i" class="att-card">
                   <div class="att-head">
                     <NTag size="tiny" :type="attemptTagType(a)" :bordered="false">{{ attemptTagText(a) }}</NTag>
-                    <NTag size="tiny" :type="a.sourceLabel === '首刷' ? 'info' : 'primary'" :bordered="false">{{ a.sourceLabel || '复现' }}</NTag>
+                    <NTag size="tiny" :type="attemptSourceTagType(a.sourceLabel)" :bordered="false">{{ a.sourceLabel || '复现' }}</NTag>
                     <span v-if="a.score !== null && a.score !== undefined" class="muted-sm">得分 {{ a.score }}<template v-if="a.maxScore"> / {{ a.maxScore }}</template> 分</span>
                     <span class="muted-sm">{{ String(a.created_at || a.createdAt || '').replace('T', ' ').slice(0, 19) }}</span>
                   </div>
@@ -823,7 +829,7 @@ function onHeaderClick() { emit('toggle') }
                   </ul>
                 </div>
               </div>
-              <AppEmpty v-else size="small" description="暂无作答历史；首刷判卷或复现提交后都会记录在这里" style="padding:16px 0" />
+              <AppEmpty v-else size="small" description="暂无作答历史；首刷、研习或复现每答一次都会在这里留一条记录" style="padding:16px 0" />
             </div>
 
             <!-- 笔记（与题目绑定，统一走笔记模块；仅本人可见） -->

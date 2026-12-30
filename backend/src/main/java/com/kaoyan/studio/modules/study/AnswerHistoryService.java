@@ -12,9 +12,11 @@ import java.time.format.DateTimeFormatter;
 import java.util.*;
 
 /**
- * 统一作答历史：首刷（studio_answer_record + 旧首刷来源档案 scene='FIRST_LEGACY'）与复现
- * （studio_practice_attempt scene='DRILL'）共用一份按时间倒序的历史流水。
+ * 统一作答历史流水：所有真实作答都按次留档在 studio_practice_attempt
+ * —— 首刷批次 scene='FIRST'、研习批次 scene='STUDY'、错题复现 scene='DRILL'、旧首刷来源档案 scene='FIRST_LEGACY'。
  * 供复现「作答历史」抽屉与题卡「历史」页签同时调用，保证口径与来源标签完全一致。
+ * studio_answer_record 只是「跨视图最近一次判分摘要投影」（单行覆盖、不承担历史职责）：
+ * 仅当该题还没有任何批次留档（历史遗留数据）时才拿它兜底显示一条「首刷」。
  */
 @Service
 public class AnswerHistoryService {
@@ -37,7 +39,12 @@ public class AnswerHistoryService {
 
         LocalDateTime firstTime = null;
         BigDecimal firstScore = null;
-        List<Map<String, Object>> firstRows = jdbc.queryForList(
+        // 有批次留档（首刷/研习任一）时，历史完全由 attempt 流水提供，投影不再参与，避免同一次作答重复显示
+        Integer sessionAttempts = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM studio_practice_attempt WHERE uid=? AND question_id=? AND scene IN ('FIRST','STUDY','REDO')",
+                Integer.class, uid, questionId);
+        List<Map<String, Object>> firstRows = sessionAttempts != null && sessionAttempts > 0 ? List.of()
+                : jdbc.queryForList(
                 "SELECT got_score, max_score, is_ok, user_answer, review_json, loss_json, note_md, solution_md, judged_at, updated_at " +
                         "FROM studio_answer_record WHERE uid=? AND question_id=?", uid, questionId);
         for (Map<String, Object> r : firstRows) {
@@ -80,11 +87,13 @@ public class AnswerHistoryService {
                         "FROM studio_practice_attempt WHERE uid=? AND question_id=? " +
                         // 作答历史只收真正的作答：跳过不是作答（不算、不写历史）
                         "AND verdict <> 'SKIP' " +
-                        "AND (scene IS NULL OR scene IN ('DRILL', 'FIRST_LEGACY')) ORDER BY created_at DESC, id DESC LIMIT 500",
+                        "AND scene IN ('DRILL', 'STUDY', 'FIRST', 'REDO', 'FIRST_LEGACY') ORDER BY created_at DESC, id DESC LIMIT 500",
                 uid, questionId);
         for (Map<String, Object> r : attemptRows) {
-            String scene = str(r.get("scene"));
-            boolean isFirstSource = "FIRST_LEGACY".equals(scene);
+            String sceneCode = str(r.get("scene")).toUpperCase();
+            boolean isStudy = "STUDY".equals(sceneCode);
+            boolean isRedo = "REDO".equals(sceneCode);
+            boolean isFirstSource = "FIRST_LEGACY".equals(sceneCode) || "FIRST".equals(sceneCode);
             Map<String, Object> review = readMap(r.get("ai_review_json"));
             LocalDateTime t = toLocalDateTime(r.get("created_at"));
             BigDecimal score = r.get("score") != null ? new BigDecimal(String.valueOf(r.get("score"))) : null;
@@ -119,8 +128,8 @@ public class AnswerHistoryService {
             m.put("lostPoints", loss);
             m.put("manual", manual);
             m.put("legacy", legacy);
-            m.put("scene", isFirstSource ? "FIRST" : "DRILL");
-            m.put("sourceLabel", isFirstSource ? "首刷" : "复现");
+            m.put("scene", isStudy ? "STUDY" : isRedo ? "REDO" : isFirstSource ? "FIRST" : "DRILL");
+            m.put("sourceLabel", isStudy ? "研习" : isRedo ? "重刷" : isFirstSource ? "首刷" : "复现");
             String ts = formatTime(t);
             m.put("createdAt", ts);
             m.put("created_at", ts);

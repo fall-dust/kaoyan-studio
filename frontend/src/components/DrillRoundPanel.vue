@@ -11,6 +11,7 @@ import AppEmpty from '@/components/AppEmpty.vue'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
 import MarkdownView from '@/components/MarkdownView.vue'
 import { subjectLabel } from '@/utils/subjectScope'
+import { ATTEMPT_SOURCES, attemptSourceLabelOf, attemptSourceTagType } from '@/utils/attemptSource'
 
 /**
  * 错题复现统一面板（全局一题一份四态，布局参考旧版复现视图）：
@@ -79,7 +80,7 @@ const historyVisible = ref(false)
 const historyLoading = ref(false)
 const historyQid = ref<number | null>(null)
 const historyList = ref<any[]>([])
-const historySourceFilter = ref<'ALL' | 'DRILL' | 'FIRST' | 'STUDY'>('ALL')
+const historySourceFilter = ref<'ALL' | 'DRILL' | 'FIRST' | 'STUDY' | 'REDO'>('ALL')
 
 const detailDrawerShow = ref(false)
 const detailDrawerQid = ref<number | null>(null)
@@ -221,14 +222,17 @@ const selectedIds = computed(() => {
 })
 
 const historyItem = computed(() => items.value.find(x => Number(x.id) === Number(historyQid.value)) || null)
-const historySourceOf = (r: any) => String(r.sourceLabel || '复现')
+const historySourceOf = (r: any) => attemptSourceLabelOf(r)
 const filteredHistoryList = computed(() => historyList.value.filter((r) => {
   if (historySourceFilter.value === 'ALL') return true
-  return historySourceOf(r) === ({ FIRST: '首刷', STUDY: '研习', DRILL: '复现' } as any)[historySourceFilter.value]
+  const hit = ATTEMPT_SOURCES.find(s => s.key === historySourceFilter.value)
+  return historySourceOf(r) === (hit ? hit.label : '')
 }))
-const historyDrillCount = computed(() => historyList.value.filter(r => historySourceOf(r) === '复现').length)
-const historyFirstCount = computed(() => historyList.value.filter(r => historySourceOf(r) === '首刷').length)
-const historyStudyCount = computed(() => historyList.value.filter(r => historySourceOf(r) === '研习').length)
+const countSource = (label: string) => historyList.value.filter(r => historySourceOf(r) === label).length
+const historyDrillCount = computed(() => countSource('复现'))
+const historyFirstCount = computed(() => countSource('首刷'))
+const historyStudyCount = computed(() => countSource('研习'))
+const historyRedoCount = computed(() => countSource('重刷'))
 
 const subjectCandidatesForPicker = computed(() => {
   const list = Array.isArray(candidatesInfo.value?.subjects) ? candidatesInfo.value.subjects : []
@@ -979,6 +983,7 @@ onBeforeUnmount(() => {
               <NRadioButton value="ALL">全部（{{ historyList.length }}）</NRadioButton>
               <NRadioButton value="FIRST">首刷（{{ historyFirstCount }}）</NRadioButton>
               <NRadioButton value="STUDY">研习（{{ historyStudyCount }}）</NRadioButton>
+              <NRadioButton value="REDO">重刷（{{ historyRedoCount }}）</NRadioButton>
               <NRadioButton value="DRILL">复现（{{ historyDrillCount }}）</NRadioButton>
             </NRadioGroup>
           </div>
@@ -989,7 +994,7 @@ onBeforeUnmount(() => {
             <div class="drp-hist-top">
               <NSpace align="center" :size="8" :wrap="true">
                 <NTag size="tiny" :bordered="false" :color="stateTagColor(r.verdict)">{{ stateMeta(r.verdict).label }}</NTag>
-                <NTag size="tiny" :type="r.sourceLabel === '首刷' ? 'info' : r.sourceLabel === '研习' ? 'success' : 'primary'" :bordered="false">{{ r.sourceLabel || '复现' }}</NTag>
+                <NTag size="tiny" :type="attemptSourceTagType(r.sourceLabel)" :bordered="false">{{ r.sourceLabel || '复现' }}</NTag>
                 <span v-if="r.score !== null && r.score !== undefined" class="drp-hist-score">{{ r.score }} / {{ r.maxScore ?? historyItem?.maxScore }} 分</span>
                 <span v-if="r.manual" class="drp-muted">手动核定</span>
                 <span v-if="historyItem && Number(historyItem.lastAttemptId || historyItem.attemptId) === Number(r.id) && stateOf(historyItem) !== 'UNSEEN'" class="drp-muted">（当前四态依据）</span>

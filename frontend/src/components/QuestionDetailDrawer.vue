@@ -7,6 +7,7 @@ import type { QuestionItem, TagItem } from '@/types'
 import MarkdownView from './MarkdownView.vue'
 import OptionContent from './OptionContent.vue'
 import QuestionFigures from './QuestionFigures.vue'
+import { attemptSourceTagType } from '@/utils/attemptSource'
 import { normalizeOptions, standardLettersFallback } from '@/utils/questionOptions'
 import QuestionEditModal from './QuestionEditModal.vue'
 import MoveQuestionToBankModal from './MoveQuestionToBankModal.vue'
@@ -260,12 +261,13 @@ function parseImgs(im: any): string[] {
               </div>
 
               <div class="sec-block">
-                <div class="sec-h">复现历史与复核结论（仅保留在复现池历史，不回写首刷）</div>
+                <div class="sec-h">作答历史（首刷 / 研习 / 重刷 / 复现，逐次留档、不回写首刷档案）</div>
                 <div v-if="detail.recentAttempts?.length" style="display:flex; flex-direction:column; gap:10px">
                   <NCard v-for="att in detail.recentAttempts" :key="att.id" size="small" :bordered="true">
                     <template #header>
                       <NSpace align="center" size="small">
                         <NTag size="tiny" :type="(drillTag(att.verdict).type as any)" :bordered="false">{{ drillTag(att.verdict).text }}</NTag>
+                        <NTag size="tiny" :type="attemptSourceTagType(att.sourceLabel)" :bordered="false">{{ att.sourceLabel || '复现' }}</NTag>
                         <span class="muted-sm">{{ att.created_at }}</span>
                       </NSpace>
                     </template>
@@ -279,7 +281,7 @@ function parseImgs(im: any): string[] {
                     </div>
                   </NCard>
                 </div>
-                <div v-else class="muted">暂无复现作答记录</div>
+                <div v-else class="muted">暂无作答记录</div>
               </div>
             </NTabPane>
 

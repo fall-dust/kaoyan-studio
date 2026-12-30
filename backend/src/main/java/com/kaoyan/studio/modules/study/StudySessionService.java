@@ -434,10 +434,14 @@ public class StudySessionService {
             c.put("note", note);
             c.put("review", reviewMap.isEmpty() ? null : writeJson(reviewMap));
             c.put("ua", ua);
+            // 只有「新作答」才追加作答留档：同一份作答重算/重判/一键判卷重复调用不制造重复历史
+            c.put("newAnswer", isNewAnswer(it, body, qidsFilter));
             computed.add(c);
         }
 
         boolean isFirst = "FIRST".equals(s.get("kind"));
+        // 作答留档来源按批次类型落 scene：首刷 FIRST / 整卷重刷 REDO / 研习 STUDY
+        String attemptScene = isFirst ? "FIRST" : ("REDO".equals(str(s.get("kind"))) ? "REDO" : "STUDY");
         boolean doSeal = isFirst && (seal || finish && Boolean.TRUE.equals(body.get("autoSeal")));
         List<Map<String, Object>> poolResults = new ArrayList<>();
         txTemplate.executeWithoutResult(tx -> {
@@ -446,6 +450,14 @@ public class StudySessionService {
                 long qid = ((Number) c.get("questionId")).longValue();
                 jdbc.update("UPDATE studio_study_session_item SET user_answer=COALESCE(?, user_answer), got_score=?, max_score=?, is_ok=?, note_md=?, review_json=CAST(? AS JSON), judged_at=NOW(3), updated_at=NOW(3) WHERE session_id=? AND question_id=?",
                         c.get("ua"), c.get("got"), c.get("max"), c.get("ok"), c.get("note"), c.get("review"), sessionId, qid);
+                // 每次真实作答按次留档到统一作答历史（首刷 FIRST / 整卷重刷 REDO / 研习 STUDY），
+                // 供题卡「历史」页签与复现「作答历史」抽屉逐条追溯；作答原文一经留档不可改。
+                if (Boolean.TRUE.equals(c.get("newAnswer"))) {
+                    jdbc.update("INSERT INTO studio_practice_attempt(uid, question_id, drill_view_id, scene, content_md, images_json, verdict, score, ai_review_json) " +
+                                    "VALUES(?,?,NULL,?,?,NULL,?,?,CAST(? AS JSON))",
+                            uid, qid, attemptScene, c.get("ua"),
+                            ((Number) c.get("ok")).intValue() == 1 ? "OK" : "WRONG", c.get("got"), c.get("review"));
+                }
                 // 更新跨视图最近判分摘要投影（非首刷档案）
                 jdbc.update("INSERT INTO studio_answer_record(uid, question_id, got_score, max_score, is_ok, user_answer, note_md, review_json, judged_at) VALUES(?,?,?,?,?,?,?,CAST(? AS JSON), NOW(3)) " +
                                 "ON DUPLICATE KEY UPDATE got_score=VALUES(got_score), max_score=VALUES(max_score), is_ok=VALUES(is_ok), user_answer=VALUES(user_answer), note_md=VALUES(note_md), review_json=VALUES(review_json), judged_at=NOW(3)",
@@ -474,6 +486,37 @@ public class StudySessionService {
         d.put("gradedCountNow", computed.size());
         d.put("skippedManual", skippedManual);
         return d;
+    }
+
+    /**
+     * 本次判分是否对应一份「新作答」：用于决定要不要往统一作答历史追加一条留档。
+     * 判据（任一成立即算新作答）：
+     * ① 该题此前从未判过（judged_at 为空）；或
+     * ② 作答在被判分之后又被改写（saveAnswers 只动 user_answer，会把 updated_at 推过 judged_at）；或
+     * ③ 单题判分时随请求带了与库中不同的作答原文（点选项即作答的场景未必先落库）。
+     * 同一份作答重算分值、手动改分、一键判卷重复调用都不会命中，避免历史里出现重复条目。
+     */
+    private boolean isNewAnswer(Map<String, Object> item, Map<String, Object> body, List<Long> qidsFilter) {
+        Long judgedMs = epochMillis(item.get("judged_at"));
+        Long updatedMs = epochMillis(item.get("updated_at"));
+        boolean fresh = judgedMs == null || (updatedMs != null && updatedMs > judgedMs);
+        if (!fresh && body.get("userAnswer") != null && qidsFilter.size() == 1) {
+            String stored = item.get("user_answer") == null ? "" : String.valueOf(item.get("user_answer"));
+            fresh = !String.valueOf(body.get("userAnswer")).equals(stored);
+        }
+        return fresh;
+    }
+
+    private static Long epochMillis(Object o) {
+        if (o instanceof java.sql.Timestamp ts) return ts.getTime();
+        if (o instanceof java.util.Date dt) return dt.getTime();
+        if (o instanceof java.time.LocalDateTime ldt) return java.sql.Timestamp.valueOf(ldt).getTime();
+        if (o != null) {
+            try {
+                return java.sql.Timestamp.valueOf(String.valueOf(o).replace('T', ' ').substring(0, 19)).getTime();
+            } catch (Exception ignored) { }
+        }
+        return null;
     }
 
     /**
