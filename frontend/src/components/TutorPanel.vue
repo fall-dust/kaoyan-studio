@@ -35,6 +35,13 @@ const activeBlockIdx = ref(0)
 const showReaderModal = ref(false)
 const rmCurrentIdx = ref(0)
 const rmScrollRef = ref<HTMLElement | null>(null)
+// 阅读位置记忆：每篇精讲按版本 docId 存「块索引 + 块内比例」，与研习卷浏览位置同用 localStorage 口径
+const READ_POS_PREFIX = 'tutor-read-pos-'
+let savePosTimer: any = null
+let lastReaderRatio = 0
+let suppressBlockPersist = false
+/** 弹窗恢复定位的校正窗口：布局稳定前允许反复对齐，用户主动滚动或窗口过期后立即停手 */
+let readerRestoreUntil = 0
 const showStepsModal = ref(false)
 // 生成链路实时观测台：当前查看的运行 id、行内展开的步骤 id 与其详情、自动跟随当前 RUNNING 步开关
 const chainRunId = ref<number | null>(null)
@@ -166,8 +173,21 @@ const visibleEntries = computed(() => {
   return currentBlock.value ? [{ b: currentBlock.value, i: currentBlockIdx.value }] : []
 })
 
-watch(previewVer, () => { activeBlockIdx.value = 0 })
+// 切版本 / 首次拿到生效版本时，恢复该篇精讲的「上次读到哪一块」；块数变少时回收越界索引
+watch(() => currentDocRow.value?.id, () => { restoreActiveBlockFromStore() })
 watch(() => blocks.value.length, (n) => { if (activeBlockIdx.value >= n) activeBlockIdx.value = 0 })
+// 单块/全文连读里翻块、弹窗里滚动，都写回同一份阅读位置；弹窗关闭时把位置同步回卡片并立即落盘
+watch(activeBlockIdx, (v) => { if (!suppressBlockPersist && !showReaderModal.value) persistReadPos(v, 0) })
+watch(showReaderModal, (v) => {
+  if (v) return
+  persistReadPos(rmCurrentIdx.value, lastReaderRatio, true)
+  const idx = Math.min(rmCurrentIdx.value, Math.max(0, blocks.value.length - 1))
+  if (idx !== activeBlockIdx.value) {
+    suppressBlockPersist = true
+    activeBlockIdx.value = idx
+    nextTick(() => { suppressBlockPersist = false })
+  }
+})
 
 function onChipClick(b: any, i: number) {
   activeBlockIdx.value = i
@@ -207,28 +227,118 @@ function onToggleFullText() {
 }
 function prevBlock() { activeBlockIdx.value = Math.max(0, currentBlockIdx.value - 1) }
 function nextBlock() { activeBlockIdx.value = Math.min(blocks.value.length - 1, currentBlockIdx.value + 1) }
-function openReaderModal() {
-  rmCurrentIdx.value = 0
-  showReaderModal.value = true
+// ---------------- 阅读位置记忆（每篇精讲一份，按版本 docId 隔离） ----------------
+function readPosKey(): string | null {
+  const id = currentDocRow.value?.id
+  return id == null ? null : READ_POS_PREFIX + id
 }
-function jumpReaderBlock(i: number) {
-  rmCurrentIdx.value = i
+function loadReadPos(): { idx: number; ratio: number } | null {
+  const key = readPosKey()
+  if (!key) return null
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return null
+    const o = JSON.parse(raw)
+    const idx = Number(o?.idx)
+    if (!Number.isFinite(idx) || idx < 0) return null
+    const ratio = Number(o?.ratio)
+    return { idx: Math.round(idx), ratio: Number.isFinite(ratio) ? Math.max(-1, Math.min(1, ratio)) : 0 }
+  } catch { return null }
+}
+function persistReadPos(idx: number, ratio: number, immediate = false) {
+  const key = readPosKey()
+  if (!key) return
+  const write = () => {
+    savePosTimer = null
+    try {
+      localStorage.setItem(key, JSON.stringify({
+        idx: Math.max(0, Math.round(idx)),
+        ratio: Math.max(-1, Math.min(1, Number(ratio) || 0)),
+        at: Date.now(),
+      }))
+    } catch {}
+  }
+  if (savePosTimer) { clearTimeout(savePosTimer); savePosTimer = null }
+  if (immediate) write()
+  else savePosTimer = setTimeout(write, 800)
+}
+function flushReadPos() {
+  if (savePosTimer) { clearTimeout(savePosTimer); savePosTimer = null }
+  persistReadPos(showReaderModal.value ? rmCurrentIdx.value : activeBlockIdx.value,
+    showReaderModal.value ? lastReaderRatio : 0, true)
+}
+/** 卡片侧恢复：把当前版本存档的块索引还原成当前阅读块（只动块索引，不做滚动，避免一进页面就跳）。 */
+function restoreActiveBlockFromStore() {
+  const pos = loadReadPos()
+  const n = blocks.value.length
+  const next = pos && pos.idx < n ? pos.idx : 0
+  if (next === activeBlockIdx.value) return
+  suppressBlockPersist = true
+  activeBlockIdx.value = next
+  nextTick(() => { suppressBlockPersist = false })
+}
+/** 弹窗侧定位：块顶对齐容器顶留 14px，块内已读比例按实时块高还原，字号/窗口尺寸变化也不失准。 */
+const READER_SETTLE_DELAYS = [0, 40, 100, 180, 300, 460, 640]
+function scrollReaderTo(idx: number, ratio = 0, tries = 0) {
   const wrap = rmScrollRef.value
   if (!wrap) return
-  const target = wrap.querySelector(`[data-rm-idx="${i}"]`) as HTMLElement | null
-  if (target) wrap.scrollTop += target.getBoundingClientRect().top - wrap.getBoundingClientRect().top - 14
+  if (tries > 0 && Date.now() > readerRestoreUntil) return
+  const target = wrap.querySelector(`[data-rm-idx="${idx}"]`) as HTMLElement | null
+  if (!target) {
+    if (tries < READER_SETTLE_DELAYS.length) setTimeout(() => scrollReaderTo(idx, ratio, tries + 1), READER_SETTLE_DELAYS[tries] || 0)
+    return
+  }
+  const box = target.getBoundingClientRect()
+  const inner = Math.max(0, -ratio) * box.height
+  const delta = box.top - wrap.getBoundingClientRect().top - 14 + inner
+  // 第一块且无块内偏移：直接顶到容器最上沿，不留 14px 悬空
+  if (idx === 0 && inner <= 0) {
+    if (wrap.scrollTop !== 0) wrap.scrollTop = 0
+    rmCurrentIdx.value = 0
+    lastReaderRatio = ratio
+    return
+  }
+  if (Math.abs(delta) > 1) wrap.scrollTop = Math.max(0, wrap.scrollTop + delta)
+  rmCurrentIdx.value = idx
+  lastReaderRatio = ratio
+  if (Math.abs(delta) > 1 && tries < READER_SETTLE_DELAYS.length) {
+    const next = READER_SETTLE_DELAYS[tries] || 0
+    if (tries === 0) requestAnimationFrame(() => scrollReaderTo(idx, ratio, 1))
+    else setTimeout(() => scrollReaderTo(idx, ratio, tries + 1), next)
+  }
+}
+function cancelReaderRestore() { readerRestoreUntil = 0 }
+function openReaderModal() {
+  const pos = loadReadPos()
+  const idx = pos && pos.idx < blocks.value.length ? pos.idx : 0
+  rmCurrentIdx.value = idx
+  lastReaderRatio = pos ? pos.ratio : 0
+  readerRestoreUntil = Date.now() + 900
+  showReaderModal.value = true
+  // 等弹窗内容完成布局再按存档定位（首次打开时容器高度可能还是 0）
+  nextTick(() => requestAnimationFrame(() => scrollReaderTo(idx, pos ? pos.ratio : 0)))
+}
+function jumpReaderBlock(i: number) {
+  readerRestoreUntil = Date.now() + 300
+  scrollReaderTo(i, 0)
+  persistReadPos(i, 0)
 }
 function onReaderScroll() {
   const wrap = rmScrollRef.value
   if (!wrap) return
   const baseTop = wrap.getBoundingClientRect().top
   let cur = 0
+  let ratio = 0
   wrap.querySelectorAll('[data-rm-idx]').forEach((el) => {
-    if ((el as HTMLElement).getBoundingClientRect().top - baseTop <= 96) {
+    const box = (el as HTMLElement).getBoundingClientRect()
+    if (box.top - baseTop <= 96) {
       cur = Number((el as HTMLElement).getAttribute('data-rm-idx')) || 0
+      ratio = box.height > 0 ? Math.max(-1, Math.min(1, (box.top - baseTop - 14) / box.height)) : 0
     }
   })
-  rmCurrentIdx.value = cur
+  if (cur !== rmCurrentIdx.value) rmCurrentIdx.value = cur
+  lastReaderRatio = ratio
+  persistReadPos(cur, ratio)
 }
 
 function openGenerate() {
@@ -453,7 +563,11 @@ async function copyMarkdown() {
 }
 
 onMounted(() => load())
-onBeforeUnmount(() => { if (pollTimer) clearTimeout(pollTimer); if (scrollRaf) cancelAnimationFrame(scrollRaf) })
+onBeforeUnmount(() => {
+  if (pollTimer) clearTimeout(pollTimer)
+  if (scrollRaf) cancelAnimationFrame(scrollRaf)
+  flushReadPos()
+})
 </script>
 
 <template>
@@ -738,7 +852,7 @@ onBeforeUnmount(() => { if (pollTimer) clearTimeout(pollTimer); if (scrollRaf) c
             <NButton size="tiny" type="primary" secondary block :loading="busy || isRunning" @click="openGenerate">{{ isRunning ? '生成中…' : '✨ 重编 / 优化' }}</NButton>
           </div>
         </aside>
-        <div ref="rmScrollRef" class="tp-rm-scroll" @scroll.passive="onReaderScroll">
+        <div ref="rmScrollRef" class="tp-rm-scroll" @scroll.passive="onReaderScroll" @wheel.passive="cancelReaderRestore" @touchstart.passive="cancelReaderRestore" @mousedown="cancelReaderRestore">
           <NAlert v-if="previewVer" type="warning" :bordered="false" style="margin-bottom:12px">
             正在预览历史版本 v{{ previewVer.version_no }}（当前尚未改变生效版本）
             <NButton v-if="!isVersionActive(previewVer)" size="tiny" type="primary" secondary style="margin-left:10px" @click="onActivate(previewVer.id)">设为我的默认</NButton>
