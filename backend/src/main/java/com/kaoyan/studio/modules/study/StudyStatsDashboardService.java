@@ -184,7 +184,7 @@ public class StudyStatsDashboardService {
         Map<String, Object> moduleRates = new LinkedHashMap<>();
         moduleRates.put("section", sortedRates(bySection, 0));
         moduleRates.put("book", sortedRates(byBook, 0));
-        moduleRates.put("chapter", sortedRates(byChapter, 30));
+        moduleRates.put("chapter", sortedChapterRates(byChapter, 20));
         out.put("moduleRates", moduleRates);
         out.put("bookRates", moduleRates.get("book")); // 兼容字段名，内容统一为「资料」维度得分率列表
 
@@ -331,22 +331,22 @@ public class StudyStatsDashboardService {
         // 通用练习视图得分率：排除真题/预测专区视图。
         // 优先取「判题覆盖率 ≥80%」的完整会话（优先首刷，再按时间），避免拿只判了 2/68 题的局部研习得分除以整卷满分；
         // 无完整会话时退回该视图当前判分投影的 Σ实得分 / Σ已判满分（分母只含已判题满分，绝不拿局部得分除整卷满分）。
-        String sessScopeCond = "";
-        if (SubjectCodes.normalizeScopeFilter(scope) != null) {
-            String norm = SubjectCodes.normalizeScopeFilter(scope);
-            sessScopeCond = " AND EXISTS (SELECT 1 FROM studio_study_session_item si JOIN studio_question sq ON sq.id=si.question_id WHERE si.session_id=s.id AND sq.subject_code='" + norm + "')";
-        }
+        String sessWhere = " " + cond;
         List<Map<String, Object>> sessRows = jdbc.queryForList(
-                "SELECT s.id, s.view_id, s.kind AS sessionKind, s.total_score AS earned, s.max_score AS fullScore, " +
-                        "s.graded_count AS gradedCount, s.item_count AS questionCount, " +
+                "SELECT s.id, s.view_id, s.kind AS sessionKind, s.item_count AS hItemCount, s.graded_count AS hGradedCount, " +
+                        "SUM(CASE WHEN si.got_score IS NOT NULL THEN 1 ELSE 0 END) AS gradedCount, COUNT(*) AS questionCount, " +
+                        "COALESCE(SUM(si.got_score),0) AS earned, COALESCE(SUM(COALESCE(si.max_score, q.max_score)),0) AS fullScore, " +
                         "COALESCE(s.submitted_at, s.updated_at) AS gradedAt, v.name AS viewName " +
                         "FROM studio_study_session s JOIN studio_view_def v ON v.id=s.view_id " +
-                        "WHERE s.uid=? AND s.status='GRADED' AND s.view_id IS NOT NULL" + sessScopeCond +
-                        " ORDER BY COALESCE(s.submitted_at, s.updated_at) DESC, s.id DESC", uid);
+                        "JOIN studio_study_session_item si ON si.session_id=s.id JOIN studio_question q ON q.id=si.question_id " +
+                        "WHERE s.uid=? AND s.status='GRADED' AND s.view_id IS NOT NULL" + sessWhere +
+                        " GROUP BY s.id, s.view_id, s.kind, s.submitted_at, s.updated_at, v.name" +
+                        " ORDER BY COALESCE(s.submitted_at, s.updated_at) DESC, s.id DESC", args(visC.args(), uid));
         Map<Long, Map<String, Object>> bestCompleteSession = new HashMap<>();
         for (Map<String, Object> r : sessRows) {
             long gc = num(r.get("gradedCount")), ic = num(r.get("questionCount"));
-            if (ic <= 0 || gc * 100L < ic * 80L) continue;
+            long hgc = num(r.get("hGradedCount")), hic = num(r.get("hItemCount"));
+            if (ic <= 0 || gc * 100L < ic * 80L || (hic > 0 && hgc * 100L < hic * 80L)) continue;
             Long vid = ((Number) r.get("view_id")).longValue();
             if (examBundle.dedicatedViewIds().contains(vid)) continue;
             Map<String, Object> prev = bestCompleteSession.get(vid);
@@ -409,6 +409,22 @@ public class StudyStatsDashboardService {
         });
         out.put("viewScores", viewScores);
         return out;
+    }
+
+    /** 章节粒度常混有细知识点（单章只错 1 题即 0%），按得分率升序截前 N 会全是单题 0% 空柱；改为按已判题量降序、同量按得分率升序，展示主要练习章节。 */
+    private List<Map<String, Object>> sortedChapterRates(Map<String, RateAgg> map, int cap) {
+        List<Map<String, Object>> list = new ArrayList<>();
+        for (Map.Entry<String, RateAgg> e : map.entrySet()) list.add(e.getValue().toRow(e.getKey(), e.getKey()));
+        list.sort((a, b) -> {
+            int c = Long.compare(num(b.get("judged")), num(a.get("judged")));
+            if (c != 0) return c;
+            BigDecimal ra = (BigDecimal) a.get("scoreRate"), rb = (BigDecimal) b.get("scoreRate");
+            if (ra == null && rb == null) return 0;
+            if (ra == null) return 1;
+            if (rb == null) return -1;
+            return ra.compareTo(rb);
+        });
+        return cap > 0 && list.size() > cap ? new ArrayList<>(list.subList(0, cap)) : list;
     }
 
     private List<Map<String, Object>> sortedRates(Map<String, RateAgg> map, int cap) {

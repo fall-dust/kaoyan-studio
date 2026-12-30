@@ -112,6 +112,13 @@ const moduleRows = computed<any[]>(() => {
   return list.filter((x: any) => x.scoreRate != null)
 })
 const moduleDimLabel = computed(() => ({ section: '板块', book: '资料来源', chapter: '章节' }[moduleDim.value]))
+const moduleDimSub = computed(() => moduleDim.value === 'chapter'
+  ? '当前维度：章节（按已判题数最多的前 12 个章节展示，避免单题 0% 冷门细点刷屏） · 得分率均以已判题满分计'
+  : `当前维度：${moduleDimLabel.value}（按得分率从低到高） · 得分率与判对率均以已判题为准`)
+const viewScoreRows = computed<any[]>(() => (d.value?.viewScores || []).filter((v: any) => v.scoreRate != null))
+const viewScoresEmptyHint = computed(() => scope.value === 'all'
+  ? '完成非真题/预测类练习卷判分后，在此对比各卷得分率；真题与预测卷请见上方专区'
+  : '当前科目的真题与预测专区卷已归入上方「真题与预测专区」，不在此重复计入；切回「全部科目」可查看其它科目的练习卷')
 
 /** 已明确归因（排除「未记录错因」）的分类与样本量 */
 const lossAttributed = computed<any[]>(() =>
@@ -216,8 +223,7 @@ function renderCharts() {
   }
 
   // 2. 一般练习视图得分率对比（排除真题与预测专区视图；优先完整会话，无完整会话按已判题满分加权）
-  const vs = (d.value.viewScores || []).filter((v: any) => v.scoreRate != null)
-    .slice().sort((a: any, b: any) => Number(b.scoreRate) - Number(a.scoreRate)).slice(0, 12).reverse()
+  const vs = viewScoreRows.value.slice().sort((a: any, b: any) => Number(b.scoreRate) - Number(a.scoreRate)).slice(0, 12).reverse()
   if (vs.length) {
     make('viewScores', {
       tooltip: {
@@ -229,13 +235,13 @@ function renderCharts() {
           return `<b>${r.title}</b><br/>${r.sessionKindLabel} · 实得分 ${r.earned} / ${r.fullScore} 分${cov}<br/>得分率：${r.scoreRate}%`
         },
       },
-      grid: { ...grid, left: 12, right: 56, top: 16, bottom: 30 },
+      grid: { ...grid, left: 12, right: 64, top: 16, bottom: 30 },
       xAxis: { type: 'value', min: 0, max: 100, axisLabel: { formatter: '{value}%', ...baseText } },
-      yAxis: { type: 'category', data: vs.map((r: any) => String(r.title)), axisLabel: { fontSize: 11, width: 150, overflow: 'truncate', ...baseText } },
+      yAxis: { type: 'category', data: vs.map((r: any) => String(r.title)), axisTick: { show: false }, axisLabel: { interval: 0, fontSize: 11, width: 150, margin: 14, overflow: 'truncate', ...baseText } },
       series: [{
-        name: '得分率', type: 'bar', barMaxWidth: 18,
+        name: '得分率', type: 'bar', barMaxWidth: 14,
         data: vs.map((r: any) => r.scoreRate),
-        label: { show: true, position: 'right', formatter: '{c}%', color: labelColor, fontSize: 11 },
+        label: { show: true, position: 'right', distance: 6, formatter: '{c}%', color: labelColor, fontSize: 11 },
         itemStyle: { color: '#5b8db8', borderRadius: [0, 4, 4, 0] },
       }],
     })
@@ -244,7 +250,7 @@ function renderCharts() {
   // 3. 模块/资料/章节得分率（同一套 okRate 与 scoreRate 分母 = 已判题数）
   const mr = moduleRows.value
   if (mr.length) {
-    const show = mr.slice(0, 20).reverse()
+    const show = mr.slice(0, 12).reverse()
     make('module', {
       tooltip: {
         trigger: 'axis',
@@ -254,13 +260,13 @@ function renderCharts() {
           return `<b>${r.label}</b><br/>已判 ${r.judged}/${r.total} 题 · 判对率 ${r.okRate}% · 得分率 ${r.scoreRate != null ? r.scoreRate + '%' : '—'}`
         },
       },
-      grid: { ...grid, left: 12, right: 56, top: 16 },
+      grid: { ...grid, left: 12, right: 64, top: 16, bottom: 34 },
       xAxis: { type: 'value', min: 0, max: 100, axisLabel: { formatter: '{value}%', ...baseText } },
-      yAxis: { type: 'category', data: show.map((b: any) => String(b.label)), axisLabel: { fontSize: 11, width: 130, overflow: 'truncate', ...baseText } },
+      yAxis: { type: 'category', data: show.map((b: any) => String(b.label)), axisTick: { show: false }, axisLabel: { interval: 0, fontSize: 11, width: 140, margin: 14, overflow: 'truncate', ...baseText } },
       series: [{
-        name: '得分率', type: 'bar', barMaxWidth: 18,
+        name: '得分率', type: 'bar', barMaxWidth: 14,
         data: show.map((b: any) => b.scoreRate),
-        label: { show: true, position: 'right', formatter: '{c}%', color: labelColor, fontWeight: 600 },
+        label: { show: true, position: 'right', distance: 6, formatter: '{c}%', color: labelColor, fontWeight: 600 },
         itemStyle: { color: themeStore.primary || '#3fa796', borderRadius: [0, 4, 4, 0] },
       }],
     })
@@ -359,14 +365,14 @@ function renderCharts() {
           return `<b>${w.chapter}</b><br/>已判 ${w.gradedCnt} 题 · 未判对 ${w.wrongCnt} 题（题次错误率 ${w.errorRate}%）<br/>分值失分率：${w.lossRate}%`
         },
       },
-      grid: { left: 8, right: 52, top: 12, bottom: 28, containLabel: true },
+      grid: { left: 8, right: 60, top: 12, bottom: 28, containLabel: true },
       xAxis: { type: 'value', min: 0, max: 100, axisLabel: { formatter: '{value}%', ...baseText } },
-      yAxis: { type: 'category', data: wc.map((w: any) => String(w.chapter)), axisLabel: { fontSize: 11, width: 150, overflow: 'truncate', ...baseText } },
+      yAxis: { type: 'category', data: wc.map((w: any) => String(w.chapter)), axisTick: { show: false }, axisLabel: { fontSize: 11, width: 150, margin: 14, overflow: 'truncate', ...baseText } },
       series: [{
         name: '失分率', type: 'bar', barMaxWidth: 18,
         data: wc.map((w: any) => w.lossRate),
         itemStyle: { color: '#c46a58', borderRadius: [0, 4, 4, 0] },
-        label: { show: true, position: 'right', formatter: '{c}%', color: labelColor, fontWeight: 600 },
+        label: { show: true, position: 'right', distance: 6, formatter: '{c}%', color: labelColor, fontWeight: 600 },
       }],
     })
   } else clearChart('weak')
@@ -550,8 +556,8 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
             <h3>练习视图得分率对比</h3>
             <span class="muted-sm">排除真题与预测专区 · 优先完整卷会话（覆盖≥80%），无完整会话按已判题满分计</span>
           </div>
-          <div v-show="(d?.viewScores || []).length" :ref="setEl('viewScores')" class="st-chart" style="height:320px" />
-          <AppEmpty v-if="!(d?.viewScores || []).length" size="small" description="暂无一般练习卷的已判会话" />
+          <div v-if="viewScoreRows.length" :ref="setEl('viewScores')" class="st-chart" style="height:320px" />
+          <AppEmpty v-else size="small" description="当前筛选下暂无独立练习卷的判分记录" :hint="viewScoresEmptyHint" />
         </div>
 
         <div class="paper-card st-panel">
@@ -563,8 +569,8 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
               <NTab name="chapter">章节</NTab>
             </NTabs>
           </div>
-          <div class="muted-sm" style="margin-bottom:6px">当前维度：{{ moduleDimLabel }} · 得分率与判对率均以已判题为准</div>
-          <div v-show="moduleRows.length" :ref="setEl('module')" class="st-chart" style="height:300px" />
+          <div class="muted-sm" style="margin-bottom:6px">{{ moduleDimSub }}</div>
+          <div v-show="moduleRows.length" :ref="setEl('module')" class="st-chart" style="height:340px" />
           <AppEmpty v-if="!moduleRows.length" size="small" description="当前筛选科目下暂无已判题目" />
         </div>
 

@@ -247,7 +247,13 @@ class StudyDashboardStatsMySqlTest {
         Long sid = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
         sessionIds.add(sid);
         int i = 1;
-        for (Long qid : qids) jdbc.update("INSERT INTO studio_study_session_item(session_id, question_id, seq_no, is_ok) VALUES(?,?,?,1)", sid, qid, i++);
+        int n = qids.size();
+        for (Long qid : qids) {
+            double g = i == n ? earned - earned / n * (n - 1) : earned / n;
+            double m = i == n ? max - max / n * (n - 1) : max / n;
+            jdbc.update("INSERT INTO studio_study_session_item(session_id, question_id, seq_no, is_ok, got_score, max_score) VALUES(?,?,?,1,?,?)", sid, qid, i, g, m);
+            i++;
+        }
         return sid;
     }
 
