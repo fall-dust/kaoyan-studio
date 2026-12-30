@@ -13,7 +13,7 @@
 
 -- 1. 内置角色
 INSERT IGNORE INTO studio_sys_role (id, code, name, descr, builtin, sort_order) VALUES
-  (1, 'ADMIN',   '内容管理员', '维护题库内容，查看全部报告与审计日志', 1, 0),
+  (1, 'ADMIN',   '内容管理员', '维护题库与公共学习内容（不含全量学习报告与安全审计；如需可由所有者通过自定义角色单独授予）', 1, 0),
   (2, 'GATE',    '构建闸门',   '系统内部契约测试角色：受保护，不可分配、编辑或删除', 1, 0),
   (3, 'LEARNER', '考生',       '做题、记录自己的学习数据、查看自己的报告、使用 AI', 1, 0),
   (4, 'OWNER',   '所有者',     '隐式持有全部权限，不可编辑、不可删除、不可通过接口分配', 1, 0);
@@ -37,8 +37,8 @@ ON DUPLICATE KEY UPDATE grp = VALUES(grp), descr = VALUES(descr);
 INSERT IGNORE INTO studio_sys_role_permission (role_id, permission_code)
 SELECT r.id, p.code FROM studio_sys_role r JOIN studio_sys_permission p
 WHERE r.code = 'ADMIN'
-  AND p.code IN ('ai:use', 'audit:read', 'content:read', 'content:write',
-                 'library:own', 'report:any', 'study:self');
+  AND p.code IN ('ai:use', 'content:read', 'content:write',
+                 'library:own', 'study:self');
 
 INSERT IGNORE INTO studio_sys_role_permission (role_id, permission_code)
 SELECT r.id, p.code FROM studio_sys_role r JOIN studio_sys_permission p
