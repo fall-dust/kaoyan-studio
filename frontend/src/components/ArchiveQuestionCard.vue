@@ -469,7 +469,6 @@ const showNoteModal = ref(false)
 const noteEditVal = ref('')
 const noteEditMode = ref<'edit' | 'split' | 'preview'>('split')
 const noteEditSaving = ref(false)
-const notePreview = computed(() => parseJudgeNote(noteEditVal.value))
 function openNoteEdit() {
   // 编辑器载入「判卷依据」整块内容：正文 + 旧 AI 详细判分解析（HTML→Markdown）+ 未并入正文的失分点
   noteEditVal.value = composeJudgeNoteMarkdown(rec.value)
@@ -760,31 +759,41 @@ function onHeaderClick() { emit('toggle') }
                 <MarkdownView v-else :text="String(currentDraft)" compact />
               </div>
 
-              <template v-if="noteSections.length">
-                <div v-for="(s, i) in noteSections" :key="i" class="four-card" :class="'fc-' + s.kind">
-                  <div class="fc-title">{{ s.icon }} {{ s.title }}</div>
-                  <MarkdownView :text="s.body" compact />
+              <!-- 本人修订过的讲评：完全按修订稿 Markdown 原样渲染，不再自动拆分/套用四要素卡片样式 -->
+              <template v-if="judgeNoteEdited">
+                <div v-if="String(rec.noteMd || '').trim()" class="judge-note-plain">
+                  <MarkdownView :text="rec.noteMd" compact />
+                </div>
+                <div v-else class="muted-sm" style="padding:8px 2px">讲评内容为空，可点「编辑讲评」补充。</div>
+              </template>
+              <template v-else>
+                <template v-if="noteSections.length">
+                  <div v-for="(s, i) in noteSections" :key="i" class="four-card" :class="'fc-' + s.kind">
+                    <div class="fc-title">{{ s.icon }} {{ s.title }}</div>
+                    <MarkdownView :text="s.body" compact />
+                  </div>
+                </template>
+                <div v-else-if="rec.noteMd" class="four-card fc-judge">
+                  <div class="fc-title">📝 判卷诊断与讲评</div>
+                  <MarkdownView :text="rec.noteMd" compact />
+                </div>
+
+                <div v-if="judgeNoteTail" class="review-extra judge-note-tail">
+                  <MarkdownView :text="judgeNoteTail" compact />
+                </div>
+
+                <div v-if="reviewExtra" class="review-extra">
+                  <div class="muted-sm" style="margin-bottom:4px; font-weight:600">详细判分解析</div>
+                  <MarkdownView :text="reviewExtra" compact />
+                </div>
+                <div v-if="extraLostPoints.length" class="four-card fc-loss" style="margin-top:10px">
+                  <div class="fc-title">🔍 具体失分点</div>
+                  <ol class="diag-lost-list"><li v-for="(p, i) in extraLostPoints" :key="i">{{ p }}</li></ol>
+                </div>
+                <div v-if="!noteSections.length && !rec.noteMd && !reviewExtra && !judgeNoteTail" class="muted-sm" style="padding:8px 2px">
+                  {{ showGradedStyle ? '本题已判分，暂无四要素讲评文字；可切到「官方答案与评分」核对解析。' : '作答后点击题干下方「判本题」或右上角「判卷」出分；判错的题目会自动进入错题库。' }}
                 </div>
               </template>
-              <div v-else-if="rec.noteMd" class="four-card fc-judge">
-                <div class="fc-title">📝 判卷诊断与讲评</div>
-                <MarkdownView :text="rec.noteMd" compact />
-              </div>
-
-              <div v-if="judgeNoteTail" class="review-extra judge-note-tail">
-                <MarkdownView :text="judgeNoteTail" compact />
-              </div>
-
-              <div v-if="reviewExtra" class="review-extra">
-                <div class="muted-sm" style="margin-bottom:4px; font-weight:600">详细判分解析</div>
-                <MarkdownView :text="reviewExtra" compact />
-              </div>              <div v-if="extraLostPoints.length" class="four-card fc-loss" style="margin-top:10px">
-                <div class="fc-title">🔍 具体失分点</div>
-                <ol class="diag-lost-list"><li v-for="(p, i) in extraLostPoints" :key="i">{{ p }}</li></ol>
-              </div>
-              <div v-if="!noteSections.length && !rec.noteMd && !reviewExtra && !judgeNoteTail" class="muted-sm" style="padding:8px 2px">
-                {{ showGradedStyle ? '本题已判分，暂无四要素讲评文字；可切到「官方答案与评分」核对解析。' : '作答后点击题干下方「判本题」或右上角「判卷」出分；判错的题目会自动进入错题库。' }}
-              </div>
             </div>
 
             <!-- 官方答案与参考解析模块（保留原录入解析与自定义模块，不被 AI 精讲覆盖） -->
@@ -921,7 +930,7 @@ function onHeaderClick() { emit('toggle') }
     <NModal v-model:show="showNoteModal" preset="card" title="编辑判卷诊断与讲评" style="width:min(1160px, 96vw)" :bordered="false">
       <div class="note-edit-head">
         <p class="muted-sm" style="margin:0; line-height:1.7">
-          以下已载入本题「判卷依据」整块分析：四要素讲评、详细判分解析（原 HTML 已转为 Markdown 表格/段落）与具体失分点，均支持 Markdown 编辑与粘贴外部批改报告。保存后只更新讲评并以修订稿为准，<b>不改动得分、对错、作答原文与批次封存状态</b>。
+          以下已载入本题「判卷依据」整块分析：四要素讲评、详细判分解析（原 HTML 已转为 Markdown 表格/段落）与具体失分点，均支持 Markdown 编辑与粘贴外部批改报告。保存后按修订稿 Markdown <b>原样渲染</b>（标题、加粗、列表、表格、公式等样式由你写的 Markdown 决定，不再自动拆成彩色卡片），且只更新讲评文字，<b>不改动得分、对错、作答原文与批次封存状态</b>。
         </p>
         <NRadioGroup v-model:value="noteEditMode" size="small" class="note-edit-mode">
           <NRadioButton value="edit">编辑</NRadioButton>
@@ -936,17 +945,7 @@ function onHeaderClick() { emit('toggle') }
         <div v-if="noteEditMode !== 'edit'" class="note-preview-pane">
           <div class="note-preview-title muted-sm">预览 · 判卷依据页最终展示效果</div>
           <div class="note-preview-scroll judge-note-preview">
-            <template v-if="notePreview.sections.length">
-              <div v-for="(s, i) in notePreview.sections" :key="i" class="four-card" :class="'fc-' + s.kind">
-                <div class="fc-title">{{ s.icon }} {{ s.title }}</div>
-                <MarkdownView :text="s.body" compact />
-              </div>
-              <div v-if="notePreview.tail" class="review-extra judge-note-tail">
-                <MarkdownView :text="notePreview.tail" compact />
-              </div>
-            </template>
-            <div v-else-if="noteEditVal.trim()" class="four-card fc-judge">
-              <div class="fc-title">📝 判卷诊断与讲评</div>
+            <div v-if="noteEditVal.trim()" class="judge-note-plain">
               <MarkdownView :text="noteEditVal" compact />
             </div>
             <AppEmpty v-else size="small" description="暂无讲评内容，可在左侧直接输入 Markdown" />
@@ -1078,6 +1077,8 @@ function onHeaderClick() { emit('toggle') }
 
 .review-extra { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border-soft); font-size: 13px; }
 .judge-note-tail :deep(.q-md h1), .judge-note-tail :deep(.q-md h2), .judge-note-tail :deep(.q-md h3) { margin-top: 0; }
+.judge-note-plain { padding: 2px 1px; }
+.judge-note-plain :deep(.q-md > :first-child) { margin-top: 0; }
 .note-edit-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; margin-bottom: 10px; }
 .note-edit-mode { flex: none; }
 .note-edit-grid.mode-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
