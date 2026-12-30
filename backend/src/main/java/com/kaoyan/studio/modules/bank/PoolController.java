@@ -28,8 +28,8 @@ public class PoolController {
     }
 
     /** 错题池只展示当前账号真正可读的题目：手动移出后若题目本身已不可读（如私有题/未挂载题），不能出现在列表中导致点开 403。 */
-    private String readableCond() {
-        return guard.readableQuestionsSql("q");
+    private OwnershipGuard.SqlCondition readableCond() {
+        return guard.readableQuestionsCondition("q");
     }
 
     @GetMapping("/api/pool/summary")
@@ -38,10 +38,16 @@ public class PoolController {
         String subject = SubjectCodes.normalizeScopeFilter(scope);
         boolean hasSub = SubjectCodes.isValidCode(subject);
         String subCond = hasSub ? " AND q.subject_code=?" : "";
-        Object[] args = hasSub ? new Object[]{uid, subject} : new Object[]{uid};
+        OwnershipGuard.SqlCondition rc = readableCond();
+        // 占位符顺序：p.uid → 可读条件内部 ? → subCond 科目 ?
+        List<Object> baseArgList = new ArrayList<>();
+        baseArgList.add(uid);
+        baseArgList.addAll(rc.args());
+        if (hasSub) baseArgList.add(subject);
+        Object[] args = baseArgList.toArray();
 
-        Long inPool = jdbc.queryForObject("SELECT COUNT(*) FROM studio_wrong_pool_item p JOIN studio_question q ON q.id=p.question_id WHERE p.uid=? AND p.status='IN' AND " + readableCond() + subCond, Long.class, args);
-        Long manualOut = jdbc.queryForObject("SELECT COUNT(*) FROM studio_wrong_pool_item p JOIN studio_question q ON q.id=p.question_id WHERE p.uid=? AND p.status='OUT' AND " + readableCond() + subCond, Long.class, args);
+        Long inPool = jdbc.queryForObject("SELECT COUNT(*) FROM studio_wrong_pool_item p JOIN studio_question q ON q.id=p.question_id WHERE p.uid=? AND p.status='IN' AND " + rc.sql() + subCond, Long.class, args);
+        Long manualOut = jdbc.queryForObject("SELECT COUNT(*) FROM studio_wrong_pool_item p JOIN studio_question q ON q.id=p.question_id WHERE p.uid=? AND p.status='OUT' AND " + rc.sql() + subCond, Long.class, args);
 
         Map<String, Integer> stateCnt = new LinkedHashMap<>();
         for (String s : List.of("UNSEEN", "OK", "WRONG", "SKIP")) stateCnt.put(s, 0);
@@ -51,7 +57,7 @@ public class PoolController {
                 JOIN studio_question q ON q.id = p.question_id
                 LEFT JOIN studio_drill_state d ON d.uid = p.uid AND d.question_id = p.question_id
                 WHERE p.uid=? AND p.status='IN' AND
-                """ + readableCond() + subCond + " GROUP BY COALESCE(d.state, 'UNSEEN')",
+                """ + rc.sql() + subCond + " GROUP BY COALESCE(d.state, 'UNSEEN')",
                 rs -> { while (rs.next()) { stateCnt.put(rs.getString(1), rs.getInt(2)); } return null; }, args);
 
         List<Map<String, Object>> bySubject = new ArrayList<>();
@@ -60,8 +66,11 @@ public class PoolController {
         for (String code : codes) {
             if (!SubjectCodes.isValidCode(code)) continue;
             Map<String, Object> m = new LinkedHashMap<>();
-            Long cIn = jdbc.queryForObject("SELECT COUNT(*) FROM studio_wrong_pool_item p JOIN studio_question q ON q.id=p.question_id WHERE p.uid=? AND p.status='IN' AND q.subject_code=? AND " + readableCond(), Long.class, uid, code);
-            Long cOut = jdbc.queryForObject("SELECT COUNT(*) FROM studio_wrong_pool_item p JOIN studio_question q ON q.id=p.question_id WHERE p.uid=? AND p.status='OUT' AND q.subject_code=? AND " + readableCond(), Long.class, uid, code);
+            // 占位符顺序：p.uid → q.subject_code → 可读条件内部 ?
+            List<Object> subArgs = new ArrayList<>(List.of(uid, code));
+            subArgs.addAll(rc.args());
+            Long cIn = jdbc.queryForObject("SELECT COUNT(*) FROM studio_wrong_pool_item p JOIN studio_question q ON q.id=p.question_id WHERE p.uid=? AND p.status='IN' AND q.subject_code=? AND " + rc.sql(), Long.class, subArgs.toArray());
+            Long cOut = jdbc.queryForObject("SELECT COUNT(*) FROM studio_wrong_pool_item p JOIN studio_question q ON q.id=p.question_id WHERE p.uid=? AND p.status='OUT' AND q.subject_code=? AND " + rc.sql(), Long.class, subArgs.toArray());
             m.put("subjectCode", code);
             m.put("subjectName", dictService.labelOf(uid, code));
             m.put("inPool", cIn);
@@ -69,7 +78,9 @@ public class PoolController {
             bySubject.add(m);
         }
         // 科目为 NULL 的题目兜底展示（不计入科目分类页时仍可在全部查看）
-        Long nullSub = jdbc.queryForObject("SELECT COUNT(*) FROM studio_wrong_pool_item p JOIN studio_question q ON q.id=p.question_id WHERE p.uid=? AND p.status='IN' AND q.subject_code IS NULL AND " + readableCond(), Long.class, uid);
+        List<Object> nullSubArgs = new ArrayList<>(List.of(uid));
+        nullSubArgs.addAll(rc.args());
+        Long nullSub = jdbc.queryForObject("SELECT COUNT(*) FROM studio_wrong_pool_item p JOIN studio_question q ON q.id=p.question_id WHERE p.uid=? AND p.status='IN' AND q.subject_code IS NULL AND " + rc.sql(), Long.class, nullSubArgs.toArray());
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("inPool", inPool);
@@ -89,8 +100,10 @@ public class PoolController {
                                                @RequestParam(required = false, defaultValue = "30") int size) {
         String uid = CurrentUser.uid();
         List<Object> args = new ArrayList<>();
-        StringBuilder where = new StringBuilder(" WHERE p.uid=? AND ").append(readableCond());
+        OwnershipGuard.SqlCondition rc = readableCond();
+        StringBuilder where = new StringBuilder(" WHERE p.uid=? AND ").append(rc.sql());
         args.add(uid);
+        args.addAll(rc.args());
         String subject = SubjectCodes.normalizeScopeFilter(scope);
         if (SubjectCodes.isValidCode(subject)) {
             where.append(" AND q.subject_code=?"); args.add(subject);

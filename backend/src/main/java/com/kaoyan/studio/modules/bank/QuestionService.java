@@ -270,7 +270,8 @@ private final QuestionUserMetaMapper metaMapper;
             q.in(Question::getId, baseIds);
         }
         if (!guard.canManageContent()) {
-            q.inSql(Question::getId, "SELECT id FROM studio_question WHERE " + guard.readableQuestionsSql("studio_question"));
+            OwnershipGuard.SqlCondition rc = guard.readableQuestionsCondition("studio_question");
+            q.apply("studio_question.id IN (SELECT id FROM studio_question WHERE " + rc.sql() + ")", rc.args().toArray());
         }
         q.orderByAsc(Question::getQid);
         return filter(enrich(questionMapper.selectList(q), true), keyword, qType, tagId, starred, inPool);

@@ -2,11 +2,13 @@ package com.kaoyan.studio.security;
 
 import com.kaoyan.studio.common.BizException;
 import com.kaoyan.studio.common.CurrentUser;
+import org.intellij.lang.annotations.Language;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -133,32 +135,48 @@ public class OwnershipGuard {
         if (canManageContent()) return;
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT id, uid, scope_type FROM studio_question WHERE id=?", questionId);
         if (rows.isEmpty()) throw new BizException(404, "题目不存在：" + questionId);
+        SqlCondition cond = readableQuestionsCondition("studio_question");
+        List<Object> args = new ArrayList<>();
+        args.add(questionId);
+        args.addAll(cond.args());
         Integer cnt = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM studio_question WHERE id=? AND " + readableQuestionsSql("studio_question"),
-                Integer.class, questionId);
+                "SELECT COUNT(*) FROM studio_question WHERE id=? AND " + cond.sql(),
+                Integer.class, args.toArray());
         if (cnt != null && cnt > 0) return;
         throw new BizException(403, "无权访问该私有题目");
     }
 
+    /** 参数化 SQL 条件片段：sql 中 ? 占位符与 args 严格按顺序一一对应；sql 标注 @Language("SQL") 供 IDE 静态安全分析识别。 */
+    public record SqlCondition(String sql, List<Object> args) {
+        public SqlCondition {
+            args = List.copyOf(args);
+        }
+
+        @Override
+        public @Language("SQL") String sql() { return sql; }
+    }
+
     /**
-     * 统一题目可读 SQL 条件（不带占位符，可直接拼入 WHERE）：内容管理员全量；
-     * 普通用户为「本人题目 + 位于可读题库/视图或本人错题池中的 SYSTEM 公共题」，不裸认 q.scope_type='SYSTEM'。
+     * 统一题目可读 SQL 条件（uid 全部走 ? 绑定参数，绝不拼入 SQL 文本；表别名仅允许字母数字下划线标识符）：
+     * 内容管理员全量；普通用户为「本人题目 + 位于可读题库/视图或本人错题池中的 SYSTEM 公共题」，不裸认 q.scope_type='SYSTEM'。
      * 铁律：他人 USER 私有题绝不能因为被挂入 SYSTEM 库、他人 USER 库或公共视图而绕过发布白名单向陌生人开放。
      */
-    public String readableQuestionsSql(String alias) {
-        if (canManageContent()) return "1=1";
+    public SqlCondition readableQuestionsCondition(String alias) {
+        if (alias == null || !alias.matches("[A-Za-z_][A-Za-z0-9_]*")) {
+            throw new IllegalArgumentException("非法表别名：" + alias);
+        }
+        if (canManageContent()) return new SqlCondition("1=1", List.of());
         String uid = CurrentUser.uidOrNull();
-        if (uid == null || uid.isBlank()) return "1=0";
-        String safeUid = uid.replace("'", "''");
-        String sysOnly = alias + ".scope_type='SYSTEM'";
-        return "(" + alias + ".uid='" + safeUid + "'"
-                + " OR (" + sysOnly + " AND ("
+        if (uid == null || uid.isBlank()) return new SqlCondition("1=0", List.of());
+        String sql = "(" + alias + ".uid=?"
+                + " OR (" + alias + ".scope_type='SYSTEM' AND ("
                 + alias + ".id IN (SELECT bi.question_id FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id "
-                + "WHERE b.scope_type='SYSTEM' OR (b.scope_type='USER' AND b.uid='" + safeUid + "'))"
-                + " OR " + alias + ".id IN (SELECT pi.question_id FROM studio_wrong_pool_item pi WHERE pi.uid='" + safeUid + "' AND pi.status='IN')"
+                + "WHERE b.scope_type='SYSTEM' OR (b.scope_type='USER' AND b.uid=?))"
+                + " OR " + alias + ".id IN (SELECT pi.question_id FROM studio_wrong_pool_item pi WHERE pi.uid=? AND pi.status='IN')"
                 + " OR " + alias + ".id IN (SELECT vi.question_id FROM studio_view_item vi JOIN studio_view_def v ON v.id=vi.view_id "
-                + "WHERE v.scope_type='SYSTEM' OR (v.scope_type='USER' AND v.uid='" + safeUid + "'))"
+                + "WHERE v.scope_type='SYSTEM' OR (v.scope_type='USER' AND v.uid=?))"
                 + ")))";
+        return new SqlCondition(sql, List.of(uid, uid, uid, uid));
     }
 
     /**
@@ -200,11 +218,12 @@ public class OwnershipGuard {
     public java.util.Set<Long> filterReadableIds(java.util.List<Long> ids) {
         if (ids == null || ids.isEmpty()) return java.util.Set.of();
         if (canManageContent()) return new java.util.LinkedHashSet<>(ids);
-        String uid = requireUid();
         String in = "(" + String.join(",", ids.stream().map(x -> "?").toList()) + ")";
-        List<Object> args = new java.util.ArrayList<>(ids);
+        SqlCondition cond = readableQuestionsCondition("studio_question");
+        List<Object> args = new ArrayList<>(ids);
+        args.addAll(cond.args());
         return new java.util.HashSet<>(jdbc.queryForList(
-                "SELECT id FROM studio_question WHERE id IN " + in + " AND " + readableQuestionsSql("studio_question"),
+                "SELECT id FROM studio_question WHERE id IN " + in + " AND " + cond.sql(),
                 args.toArray()).stream().map(r -> ((Number) r.get("id")).longValue()).toList());
     }
 

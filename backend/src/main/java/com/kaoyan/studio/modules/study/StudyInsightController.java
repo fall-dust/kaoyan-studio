@@ -158,27 +158,28 @@ public class StudyInsightController {
     @GetMapping("/api/stats/dashboard")
     public ApiResult<Map<String, Object>> statsDashboard(@RequestParam(defaultValue = "all") String scope) {
         String uid = CurrentUser.uid();
-        String cond = scopeFilter(scope, "q") + visibleQuestionsCond("q", uid);
+        OwnershipGuard.SqlCondition visC = guard.readableQuestionsCondition("q");
+        String cond = scopeFilter(scope, "q") + " AND " + visC.sql();
         Map<String, Object> out = new LinkedHashMap<>();
 
         Map<String, Object> kpi = jdbc.queryForMap(
                 "SELECT COUNT(*) AS totalQ, SUM(CASE WHEN q.subject_code='" + SubjectCodes.CS408 + "' THEN 1 ELSE 0 END) AS q408, " +
                         "SUM(CASE WHEN q.subject_code='" + SubjectCodes.MATH + "' THEN 1 ELSE 0 END) AS qMath, " +
                         "SUM(CASE WHEN q.subject_code IS NULL OR q.subject_code NOT IN ('" + SubjectCodes.CS408 + "','" + SubjectCodes.MATH + "') THEN 1 ELSE 0 END) AS qOther " +
-                        "FROM studio_question q WHERE 1=1 " + cond);
+                        "FROM studio_question q WHERE 1=1 " + cond, argsBefore(visC.args()));
         Map<String, Object> ansKpi = jdbc.queryForMap(
                 "SELECT COUNT(*) AS gradedQ, SUM(r.is_ok) AS okQ, SUM(r.got_score) AS gotSum, SUM(r.max_score) AS maxSum " +
-                        "FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id WHERE r.uid=? " + cond, uid);
-        Long poolInCnt = jdbc.queryForObject("SELECT COUNT(*) FROM studio_wrong_pool_item pi JOIN studio_question q ON q.id=pi.question_id WHERE pi.uid=? AND pi.status='IN' " + cond, Long.class, uid);
+                        "FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id WHERE r.uid=? " + cond, argsBefore(visC.args(), uid));
+        Long poolInCnt = jdbc.queryForObject("SELECT COUNT(*) FROM studio_wrong_pool_item pi JOIN studio_question q ON q.id=pi.question_id WHERE pi.uid=? AND pi.status='IN' " + cond, Long.class, argsBefore(visC.args(), uid));
         Map<String, Object> starKpi = jdbc.queryForMap(
-                "SELECT COUNT(*) AS starred FROM studio_question_user_meta m JOIN studio_question q ON q.id=m.question_id WHERE m.uid=? AND m.starred=1 " + cond, uid);
+                "SELECT COUNT(*) AS starred FROM studio_question_user_meta m JOIN studio_question q ON q.id=m.question_id WHERE m.uid=? AND m.starred=1 " + cond, argsBefore(visC.args(), uid));
         Map<String, Object> poolKpi = new LinkedHashMap<>();
         poolKpi.put("inPool", poolInCnt);
         poolKpi.put("starred", starKpi.get("starred"));
         Long noteCount = jdbc.queryForObject(
                 "SELECT COUNT(DISTINCT nq.question_id) FROM studio_note n JOIN studio_note_question nq ON nq.note_id=n.id JOIN studio_question q ON q.id=nq.question_id WHERE n.uid=? " + cond,
-                Long.class, uid);
-        Map<String, Object> timeKpi = jdbc.queryForMap("SELECT COALESCE(SUM(t.seconds),0) AS sec, COUNT(DISTINCT t.question_id) AS timedQ FROM studio_study_time_log t JOIN studio_question q ON q.id=t.question_id WHERE t.uid=? " + cond, uid);
+                Long.class, argsBefore(visC.args(), uid));
+        Map<String, Object> timeKpi = jdbc.queryForMap("SELECT COALESCE(SUM(t.seconds),0) AS sec, COUNT(DISTINCT t.question_id) AS timedQ FROM studio_study_time_log t JOIN studio_question q ON q.id=t.question_id WHERE t.uid=? " + cond, argsBefore(visC.args(), uid));
 
         long sec = num(timeKpi.get("sec"));
         BigDecimal okQ = dec(ansKpi.get("okQ")), gradedQ = dec(ansKpi.get("gradedQ"));
@@ -378,7 +379,8 @@ public class StudyInsightController {
             }
         }
         // 与 OwnershipGuard 统一的题目可读口径：普通用户仅本人题+可见题库挂载题+本人在池错题，不裸认题目 SYSTEM 标签
-        String visWhere = guard.readableQuestionsSql("q");
+        OwnershipGuard.SqlCondition visCond = guard.readableQuestionsCondition("q");
+        String visWhere = visCond.sql();
         // 横轴按题目来源说明（source_note）分组，key 为内容哈希串，年份仅作显示文本的一部分。
         String sql = "SELECT q.id, q.qid, COALESCE(q.chapter_name,'') AS tagName, LEFT(COALESCE(q.stem_md,''), 600) AS stemMd, q.max_score AS maxScore, r.got_score AS score, r.is_ok AS isOk, " +
                 "NULLIF(TRIM(COALESCE(q.source_note,'')), '') AS sourceNote " +
@@ -386,6 +388,7 @@ public class StudyInsightController {
                 "LEFT JOIN studio_answer_record r ON r.question_id=q.id AND r.uid=? WHERE " + visWhere + " AND (" + bookCond + ") ORDER BY q.id";
         List<Object> sqlArgs = new ArrayList<>();
         sqlArgs.add(uid);
+        sqlArgs.addAll(visCond.args());
         if (bookParam != null) sqlArgs.add(bookParam);
         List<Map<String, Object>> qs = jdbc.queryForList(sql, sqlArgs.toArray());
 
@@ -522,19 +525,21 @@ public class StudyInsightController {
     public ApiResult<Map<String, Object>> studyCenter(@RequestParam(defaultValue = "all") String scope) {
         String uid = CurrentUser.uid();
         String cond = scopeFilter(scope, "q");
+        OwnershipGuard.SqlCondition visCond = guard.readableQuestionsCondition("q");
+        String visSql = " AND " + visCond.sql();
         List<Map<String, Object>> favs = jdbc.queryForList(
                 "SELECT q.id, q.qid, q.book_name AS bookName, q.chapter_name AS chapterName, LEFT(q.stem_md, 140) AS preview, r.got_score AS score, r.max_score AS maxScore, r.is_ok AS isOk " +
-                        "FROM studio_question_user_meta m JOIN studio_question q ON q.id=m.question_id LEFT JOIN studio_answer_record r ON r.question_id=q.id AND r.uid=? WHERE m.uid=? AND m.starred=1 " + cond + visibleQuestionsCond("q", uid) + " ORDER BY COALESCE(m.starred_at, m.updated_at) DESC LIMIT 100", uid, uid);
+                        "FROM studio_question_user_meta m JOIN studio_question q ON q.id=m.question_id LEFT JOIN studio_answer_record r ON r.question_id=q.id AND r.uid=? WHERE m.uid=? AND m.starred=1 " + cond + visSql + " ORDER BY COALESCE(m.starred_at, m.updated_at) DESC LIMIT 100", argsBefore(visCond.args(), uid, uid));
         // 笔记统一来自 studio_note ↔ studio_note_question（必关联题目）；按当前视图 scope 过滤关联题目
         List<Map<String, Object>> notes = jdbc.queryForList(
                 "SELECT n.id, n.title, LEFT(n.content_md, 300) AS preview, n.updated_at AS updatedAt FROM studio_note n WHERE n.uid=? " +
-                        "AND EXISTS (SELECT 1 FROM studio_note_question nq JOIN studio_question q ON q.id=nq.question_id WHERE nq.note_id=n.id " + cond + visibleQuestionsCond("q", uid) + ") " +
-                        "ORDER BY n.updated_at DESC LIMIT 100", uid);
+                        "AND EXISTS (SELECT 1 FROM studio_note_question nq JOIN studio_question q ON q.id=nq.question_id WHERE nq.note_id=n.id " + cond + visSql + ") " +
+                        "ORDER BY n.updated_at DESC LIMIT 100", argsBefore(visCond.args(), uid));
         for (Map<String, Object> n : notes) {
             n.put("linkedQuestions", jdbc.queryForList(
                     "SELECT q.id, q.qid, q.book_name AS bookName, q.chapter_name AS chapterName, LEFT(q.stem_md, 100) AS preview " +
-                            "FROM studio_note_question nq JOIN studio_question q ON q.id=nq.question_id WHERE nq.note_id=? " + cond + visibleQuestionsCond("q", uid) + " ORDER BY nq.sort_order, nq.id",
-                    n.get("id")));
+                            "FROM studio_note_question nq JOIN studio_question q ON q.id=nq.question_id WHERE nq.note_id=? " + cond + visSql + " ORDER BY nq.sort_order, nq.id",
+                    argsBefore(visCond.args(), n.get("id"))));
         }
         return ApiResult.ok(Map.of("favorites", favs, "notes", notes));
     }
@@ -546,19 +551,20 @@ public class StudyInsightController {
                                                   @RequestParam(required = false) Long spaceId) {
         String uid = CurrentUser.uid();
         String cond = scopeFilter(scope, "q");
-        String vis = visibleQuestionsCond("q", uid);
+        OwnershipGuard.SqlCondition visC = guard.readableQuestionsCondition("q");
+        String vis = " AND " + visC.sql();
         Map<String, Object> out = new LinkedHashMap<>();
 
         // 1. 核心指标
-        Long totalQ = jdbc.queryForObject("SELECT COUNT(*) FROM studio_question q WHERE 1=1 " + cond + vis, Long.class);
+        Long totalQ = jdbc.queryForObject("SELECT COUNT(*) FROM studio_question q WHERE 1=1 " + cond + vis, Long.class, argsBefore(visC.args()));
         Map<String, Object> ans = jdbc.queryForMap(
                 "SELECT COUNT(*) AS judgedCnt, COUNT(DISTINCT r.question_id) AS gradedQ, COALESCE(SUM(r.is_ok),0) AS okQ " +
-                        "FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id WHERE r.uid=?" + cond + vis, uid);
+                        "FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id WHERE r.uid=?" + cond + vis, argsBefore(visC.args(), uid));
         Map<String, Object> tm = jdbc.queryForMap(
                 "SELECT COALESCE(SUM(t.seconds),0) AS sec, COUNT(DISTINCT t.question_id) AS timedQ " +
-                        "FROM studio_study_time_log t JOIN studio_question q ON q.id=t.question_id WHERE t.uid=?" + cond + vis, uid);
+                        "FROM studio_study_time_log t JOIN studio_question q ON q.id=t.question_id WHERE t.uid=?" + cond + vis, argsBefore(visC.args(), uid));
         Long inPool = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM studio_wrong_pool_item p JOIN studio_question q ON q.id=p.question_id WHERE p.uid=? AND p.status='IN'" + cond + vis, Long.class, uid);
+                "SELECT COUNT(*) FROM studio_wrong_pool_item p JOIN studio_question q ON q.id=p.question_id WHERE p.uid=? AND p.status='IN'" + cond + vis, Long.class, argsBefore(visC.args(), uid));
 
         long tQ = totalQ == null ? 0 : totalQ;
         long gQ = num(ans.get("gradedQ")), judgedCnt = num(ans.get("judgedCnt")), okQ = num(ans.get("okQ"));
@@ -577,10 +583,10 @@ public class StudyInsightController {
         // 2. 今日进度 vs 个人档案每日目标
         Map<String, Object> todayAns = jdbc.queryForMap(
                 "SELECT COUNT(*) AS cnt, COALESCE(SUM(r.is_ok),0) AS ok FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id " +
-                        "WHERE r.uid=? AND DATE(r.judged_at)=CURDATE()" + cond + vis, uid);
+                        "WHERE r.uid=? AND DATE(r.judged_at)=CURDATE()" + cond + vis, argsBefore(visC.args(), uid));
         Long todaySec = jdbc.queryForObject(
                 "SELECT COALESCE(SUM(t.seconds),0) FROM studio_study_time_log t JOIN studio_question q ON q.id=t.question_id " +
-                        "WHERE t.uid=? AND DATE(t.created_at)=CURDATE()" + cond + vis, Long.class, uid);
+                        "WHERE t.uid=? AND DATE(t.created_at)=CURDATE()" + cond + vis, Long.class, argsBefore(visC.args(), uid));
         Map<String, Object> today = new LinkedHashMap<>();
         today.put("seconds", todaySec == null ? 0 : todaySec);
         today.put("hours", BigDecimal.valueOf((todaySec == null ? 0 : todaySec) / 3600.0).setScale(1, RoundingMode.HALF_UP));
@@ -604,7 +610,7 @@ public class StudyInsightController {
                 "SELECT COALESCE(d.state, 'UNSEEN') AS st, COUNT(*) AS cnt " +
                         "FROM studio_wrong_pool_item p JOIN studio_question q ON q.id=p.question_id " +
                         "LEFT JOIN studio_drill_state d ON d.question_id=p.question_id AND d.uid=p.uid " +
-                        "WHERE p.uid=? AND p.status='IN'" + cond + vis + " GROUP BY COALESCE(d.state, 'UNSEEN')", uid)) {
+                        "WHERE p.uid=? AND p.status='IN'" + cond + vis + " GROUP BY COALESCE(d.state, 'UNSEEN')", argsBefore(visC.args(), uid))) {
             dmap.put(str(r.get("st")), num(r.get("cnt")));
         }
         long dUnseen = dmap.getOrDefault("UNSEEN", 0L);
@@ -698,7 +704,7 @@ public class StudyInsightController {
                 "SELECT COALESCE(NULLIF(q.chapter_name,''), NULLIF(q.book_name,''), '未标注章节') AS chapter, " +
                         "COUNT(*) AS gradedCnt, SUM(CASE WHEN r.is_ok=0 THEN 1 ELSE 0 END) AS wrongCnt " +
                         "FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id WHERE r.uid=?" + cond + vis +
-                        " GROUP BY chapter HAVING wrongCnt > 0 ORDER BY wrongCnt DESC, gradedCnt DESC LIMIT 8", uid);
+                        " GROUP BY chapter HAVING wrongCnt > 0 ORDER BY wrongCnt DESC, gradedCnt DESC LIMIT 8", argsBefore(visC.args(), uid));
         for (Map<String, Object> w : weak) {
             long gc = num(w.get("gradedCnt")), wc = num(w.get("wrongCnt"));
             w.put("errorRate", gc > 0 ? BigDecimal.valueOf(wc * 100.0).divide(BigDecimal.valueOf(gc), 1, RoundingMode.HALF_UP) : BigDecimal.ZERO);
@@ -709,7 +715,7 @@ public class StudyInsightController {
         List<Map<String, Object>> raw14 = jdbc.queryForList(
                 "SELECT DATE(r.judged_at) AS d, COUNT(*) AS cnt, COALESCE(SUM(r.is_ok),0) AS ok " +
                         "FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id " +
-                        "WHERE r.uid=? AND r.judged_at >= DATE_SUB(CURDATE(), INTERVAL 13 DAY)" + cond + vis + " GROUP BY DATE(r.judged_at)", uid);
+                        "WHERE r.uid=? AND r.judged_at >= DATE_SUB(CURDATE(), INTERVAL 13 DAY)" + cond + vis + " GROUP BY DATE(r.judged_at)", argsBefore(visC.args(), uid));
         Map<String, Map<String, Object>> d14map = new HashMap<>();
         for (Map<String, Object> r : raw14) d14map.put(str(r.get("d")).substring(0, 10), r);
         List<Map<String, Object>> rhythm = new ArrayList<>();
@@ -733,14 +739,14 @@ public class StudyInsightController {
         List<Map<String, Object>> recent = jdbc.queryForList(
                 "SELECT r.question_id AS questionId, q.qid, q.book_name AS bookName, r.got_score AS score, r.max_score AS maxScore, r.is_ok AS isOk, r.judged_at AS judgedAt " +
                         "FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id WHERE r.uid=?" + cond + vis +
-                        " ORDER BY r.judged_at DESC LIMIT 10", uid);
+                        " ORDER BY r.judged_at DESC LIMIT 10", argsBefore(visC.args(), uid));
         out.put("recentJudge", recent);
 
         // 8. 全局个人资产计数（口径与全局收藏/笔记模块一致：不随空间或 scope 变化）
-        String readable = visibleQuestionsCond("q", uid);
+        String readable = " AND " + visC.sql();
         Long favAll = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM studio_question_user_meta m JOIN studio_question q ON q.id=m.question_id " +
-                        "WHERE m.uid=? AND m.starred=1 " + readable, Long.class, uid);
+                        "WHERE m.uid=? AND m.starred=1 " + readable, Long.class, argsBefore(visC.args(), uid));
         Long noteTotal = jdbc.queryForObject("SELECT COUNT(*) FROM studio_note WHERE uid=?", Long.class, uid);
         Map<String, Object> assets = new LinkedHashMap<>();
         assets.put("favCount", favAll == null ? 0 : favAll);
@@ -754,9 +760,12 @@ public class StudyInsightController {
         return SubjectCodes.sqlCondition(scope, alias);
     }
 
-    /** 与 OwnershipGuard 统一的当前用户可读题目范围（普通用户=可见题库题∪本人在池错题∪本人题，管理员全量）。 */
-    private String visibleQuestionsCond(String alias, String uid) {
-        return " AND " + guard.readableQuestionsSql(alias);
+    /** 把片段自身的 ? 参数排在 before 之后（before 对应片段在 SQL 文本中位置之前的 ?）。 */
+    private static Object[] argsBefore(List<Object> condArgs, Object... before) {
+        List<Object> merged = new ArrayList<>(before.length + condArgs.size());
+        for (Object o : before) merged.add(o);
+        merged.addAll(condArgs);
+        return merged.toArray();
     }
 
     private Object parseJson(Object v) {

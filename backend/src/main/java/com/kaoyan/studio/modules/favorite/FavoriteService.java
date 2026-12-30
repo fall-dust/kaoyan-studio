@@ -111,12 +111,15 @@ public class FavoriteService {
     }
 
     private List<Map<String, Object>> listFolders(String uid) {
-        String readable = guard.readableQuestionsSql("q");
+        OwnershipGuard.SqlCondition rc = guard.readableQuestionsCondition("q");
+        // SELECT 子句中的计数子查询先出现，其 ? 参数在前，外层 f.uid=? 在后
+        List<Object> args = new ArrayList<>(rc.args());
+        args.add(uid);
         return jdbc.queryForList(
                 "SELECT f.id, f.name, f.color, f.sort_order AS sortOrder, f.created_at AS createdAt, " +
                         "(SELECT COUNT(*) FROM studio_fav_item fi JOIN studio_question q ON q.id=fi.question_id " +
-                        " WHERE fi.folder_id=f.id AND " + readable + ") AS itemCount " +
-                        "FROM studio_fav_folder f WHERE f.uid=? ORDER BY f.sort_order ASC, f.id ASC", uid);
+                        " WHERE fi.folder_id=f.id AND " + rc.sql() + ") AS itemCount " +
+                        "FROM studio_fav_folder f WHERE f.uid=? ORDER BY f.sort_order ASC, f.id ASC", args.toArray());
     }
 
     /** 收藏总览：个人收藏夹（附夹内可读题数）+ 全部星标题数 + 未归夹题数 + 筛选候选项。无空间维度。 */
@@ -128,14 +131,18 @@ public class FavoriteService {
     public Map<String, Object> overview(String subject) {
         String uid = requireUid();
         ensureDefaultFolder(uid);
-        String readable = guard.readableQuestionsSql("q");
+        OwnershipGuard.SqlCondition rc = guard.readableQuestionsCondition("q");
 
         List<Map<String, Object>> folders = listFolders(uid);
 
-        String baseJoin = " FROM studio_question_user_meta m JOIN studio_question q ON q.id=m.question_id WHERE m.uid=? AND m.starred=1 AND " + readable;
-        Long allCount = jdbc.queryForObject("SELECT COUNT(*)" + baseJoin, Long.class, uid);
+        String baseJoin = " FROM studio_question_user_meta m JOIN studio_question q ON q.id=m.question_id WHERE m.uid=? AND m.starred=1 AND " + rc.sql();
+        List<Object> baseArgList = new ArrayList<>();
+        baseArgList.add(uid);
+        baseArgList.addAll(rc.args());
+        Object[] baseArgs = baseArgList.toArray();
+        Long allCount = jdbc.queryForObject("SELECT COUNT(*)" + baseJoin, Long.class, baseArgs);
         Long ungroupedCount = jdbc.queryForObject("SELECT COUNT(*)" + baseJoin +
-                " AND NOT EXISTS (SELECT 1 FROM studio_fav_item fi JOIN studio_fav_folder f ON f.id=fi.folder_id WHERE f.uid=m.uid AND fi.question_id=q.id)", Long.class, uid);
+                " AND NOT EXISTS (SELECT 1 FROM studio_fav_item fi JOIN studio_fav_folder f ON f.id=fi.folder_id WHERE f.uid=m.uid AND fi.question_id=q.id)", Long.class, baseArgs);
 
         List<String> chapters = jdbc.queryForList("SELECT DISTINCT q.chapter_name FROM studio_question_user_meta m JOIN studio_question q ON q.id=m.question_id " +
                 "WHERE m.uid=? AND m.starred=1 AND q.chapter_name IS NOT NULL AND q.chapter_name<>''" + SubjectCodes.sqlCondition(subject, "q") + " ORDER BY q.chapter_name", String.class, uid);
@@ -143,7 +150,7 @@ public class FavoriteService {
                 "WHERE m.uid=? AND m.starred=1 AND q.q_type IS NOT NULL AND q.q_type<>'' ORDER BY q.q_type", String.class, uid);
 
         Map<String, Long> subjectCounts = new LinkedHashMap<>();
-        for (Map<String, Object> row : jdbc.queryForList("SELECT q.subject_code AS sc, COUNT(*) AS cnt" + baseJoin + " AND q.subject_code IS NOT NULL GROUP BY q.subject_code", uid)) {
+        for (Map<String, Object> row : jdbc.queryForList("SELECT q.subject_code AS sc, COUNT(*) AS cnt" + baseJoin + " AND q.subject_code IS NOT NULL GROUP BY q.subject_code", baseArgs)) {
             if (row.get("sc") != null) subjectCounts.put(String.valueOf(row.get("sc")), ((Number) row.get("cnt")).longValue());
         }
 
@@ -192,8 +199,9 @@ public class FavoriteService {
             from.append(" JOIN studio_fav_item fi ON fi.question_id=q.id AND fi.folder_id=? ");
             fromArgs.add(folderId);
         }
-        List<Object> whereArgs = new ArrayList<>();
-        StringBuilder where = new StringBuilder(" WHERE m.starred=1 AND " + guard.readableQuestionsSql("q"));
+        OwnershipGuard.SqlCondition rc = guard.readableQuestionsCondition("q");
+        List<Object> whereArgs = new ArrayList<>(rc.args());
+        StringBuilder where = new StringBuilder(" WHERE m.starred=1 AND " + rc.sql());
         if (ungroupedOnly) {
             where.append(" AND NOT EXISTS (SELECT 1 FROM studio_fav_item fi2 JOIN studio_fav_folder f2 ON f2.id=fi2.folder_id WHERE f2.uid=m.uid AND fi2.question_id=q.id)");
         }

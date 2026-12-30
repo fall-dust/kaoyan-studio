@@ -78,12 +78,14 @@ public class NoteService {
     private List<Map<String, Object>> linkedQuestions(List<Long> noteIds) {
         if (noteIds == null || noteIds.isEmpty()) return new ArrayList<>();
         String in = "(" + String.join(",", Collections.nCopies(noteIds.size(), "?")) + ")";
+        OwnershipGuard.SqlCondition rc = guard.readableQuestionsCondition("q");
         List<Object> args = new ArrayList<>(noteIds);
+        args.addAll(rc.args());
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT nq.note_id AS noteId, q.id, q.qid, q.q_type AS qType, q.subject_code AS subjectCode, q.chapter_name AS chapterName, " +
                         "q.book_name AS bookName, LEFT(REPLACE(REPLACE(q.stem_md, '\\n', ' '), '\\r', ' '), 90) AS stemBrief " +
                         "FROM studio_note_question nq JOIN studio_question q ON q.id=nq.question_id " +
-                        "WHERE nq.note_id IN " + in + " AND " + guard.readableQuestionsSql("q") +
+                        "WHERE nq.note_id IN " + in + " AND " + rc.sql() +
                         " ORDER BY nq.note_id ASC, nq.sort_order ASC, nq.id ASC", args.toArray());
         for (Map<String, Object> r : rows) {
             // 防前端直接拿到内部 uid 等字段；只给展示所需
@@ -145,9 +147,13 @@ public class NoteService {
     public Map<String, Object> overview() {
         String uid = requireUid();
         Long total = jdbc.queryForObject("SELECT COUNT(*) FROM studio_note WHERE uid=?", Long.class, uid);
+        OwnershipGuard.SqlCondition rc = guard.readableQuestionsCondition("q");
+        List<Object> qcArgs = new ArrayList<>();
+        qcArgs.add(uid);
+        qcArgs.addAll(rc.args());
         Long questionCount = jdbc.queryForObject(
                 "SELECT COUNT(DISTINCT nq.question_id) FROM studio_note n JOIN studio_note_question nq ON nq.note_id=n.id " +
-                        "JOIN studio_question q ON q.id=nq.question_id WHERE n.uid=? AND " + guard.readableQuestionsSql("q"), Long.class, uid);
+                        "JOIN studio_question q ON q.id=nq.question_id WHERE n.uid=? AND " + rc.sql(), Long.class, qcArgs.toArray());
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("total", total == null ? 0 : total);
         out.put("questionCount", questionCount == null ? 0 : questionCount);
@@ -182,28 +188,33 @@ public class NoteService {
         StringBuilder where = new StringBuilder(" WHERE n.uid=?");
         List<Object> args = new ArrayList<>();
         args.add(uid);
-        String readable = guard.readableQuestionsSql("q");
+        OwnershipGuard.SqlCondition rc = guard.readableQuestionsCondition("q");
         if (questionId != null) {
-            where.append(" AND EXISTS (SELECT 1 FROM studio_note_question nq JOIN studio_question q ON q.id=nq.question_id WHERE nq.note_id=n.id AND nq.question_id=? AND ").append(readable).append(")");
+            where.append(" AND EXISTS (SELECT 1 FROM studio_note_question nq JOIN studio_question q ON q.id=nq.question_id WHERE nq.note_id=n.id AND nq.question_id=? AND ").append(rc.sql()).append(")");
             args.add(questionId);
+            args.addAll(rc.args());
         }
         if (!keyword.isEmpty()) {
             String like = "%" + keyword + "%";
             where.append(" AND (n.title LIKE ? OR n.content_md LIKE ? OR EXISTS (SELECT 1 FROM studio_note_question nq JOIN studio_question q ON q.id=nq.question_id " +
-                    "WHERE nq.note_id=n.id AND (q.qid LIKE ? OR q.stem_md LIKE ?) AND ").append(readable).append("))");
+                    "WHERE nq.note_id=n.id AND (q.qid LIKE ? OR q.stem_md LIKE ?) AND ").append(rc.sql()).append("))");
             args.add(like); args.add(like); args.add(like); args.add(like);
+            args.addAll(rc.args());
         }
         if (bankMembers != null) {
-            String readableB = guard.readableQuestionsSql("qb");
+            OwnershipGuard.SqlCondition rcB = guard.readableQuestionsCondition("qb");
             where.append(" AND EXISTS (SELECT 1 FROM studio_note_question nqb JOIN studio_question qb ON qb.id=nqb.question_id " +
-                    "WHERE nqb.note_id=n.id AND qb.id IN (" + String.join(",", Collections.nCopies(bankMembers.size(), "?")) + ") AND " + readableB + ")");
+                    "WHERE nqb.note_id=n.id AND qb.id IN (" + String.join(",", Collections.nCopies(bankMembers.size(), "?")) + ") AND " + rcB.sql() + ")");
             args.addAll(bankMembers);
+            args.addAll(rcB.args());
         }
         String subjectFilter = normalizeSubject(params.get("subject") == null ? null : String.valueOf(params.get("subject")));
         if (subjectFilter != null) {
             String cond = SubjectCodes.sqlCondition(subjectFilter, "qs");
+            OwnershipGuard.SqlCondition rcS = guard.readableQuestionsCondition("qs");
             where.append(" AND EXISTS (SELECT 1 FROM studio_note_question nqs JOIN studio_question qs ON qs.id=nqs.question_id " +
-                    "WHERE nqs.note_id=n.id AND " + guard.readableQuestionsSql("qs") + cond + ")");
+                    "WHERE nqs.note_id=n.id AND " + rcS.sql() + cond + ")");
+            args.addAll(rcS.args());
         }
         Long total = jdbc.queryForObject("SELECT COUNT(*) FROM studio_note n" + where, Long.class, args.toArray());
 
@@ -315,19 +326,25 @@ public class NoteService {
     public List<Map<String, Object>> byQuestion(long questionId) {
         String uid = requireUid();
         guard.assertQuestionReadable(questionId);
-        String readable = guard.readableQuestionsSql("q");
+        OwnershipGuard.SqlCondition rc = guard.readableQuestionsCondition("q");
+        // SELECT 子句中的计数子查询排在最前，其 ? 参数先于外层 n.uid 与 nq.question_id
+        List<Object> mainArgs = new ArrayList<>(rc.args());
+        mainArgs.add(uid);
+        mainArgs.add(questionId);
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT n.id, n.title, n.content_md AS contentMd, n.created_at AS createdAt, n.updated_at AS updatedAt, " +
-                        "(SELECT COUNT(*) FROM studio_note_question nq2 JOIN studio_question q ON q.id=nq2.question_id WHERE nq2.note_id=n.id AND " + readable + ") AS questionCount " +
+                        "(SELECT COUNT(*) FROM studio_note_question nq2 JOIN studio_question q ON q.id=nq2.question_id WHERE nq2.note_id=n.id AND " + rc.sql() + ") AS questionCount " +
                         "FROM studio_note n JOIN studio_note_question nq ON nq.note_id=n.id " +
-                        "WHERE n.uid=? AND nq.question_id=? ORDER BY n.updated_at DESC, n.id DESC", uid, questionId);
+                        "WHERE n.uid=? AND nq.question_id=? ORDER BY n.updated_at DESC, n.id DESC", mainArgs.toArray());
         for (Map<String, Object> r : rows) {
             r.put("mine", true);
             Long nid = ((Number) r.get("id")).longValue();
             // 带上该笔记的全部可读关联题目 id，题卡内编辑保存时不会丢掉它关联的其他题目
+            List<Object> innerArgs = new ArrayList<>(List.of(nid));
+            innerArgs.addAll(rc.args());
             r.put("questionIds", jdbc.queryForList(
-                    "SELECT nq.question_id FROM studio_note_question nq JOIN studio_question q ON q.id=nq.question_id WHERE nq.note_id=? AND " + readable + " ORDER BY nq.sort_order, nq.id",
-                    Long.class, nid));
+                    "SELECT nq.question_id FROM studio_note_question nq JOIN studio_question q ON q.id=nq.question_id WHERE nq.note_id=? AND " + rc.sql() + " ORDER BY nq.sort_order, nq.id",
+                    Long.class, innerArgs.toArray()));
         }
         return rows;
     }

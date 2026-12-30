@@ -154,8 +154,12 @@ public class SubjectDictService {
         m.put("tagType", r.get("tag_type"));
         m.put("sortOrder", r.get("sort_order"));
         m.put("builtin", false);
+        OwnershipGuard.SqlCondition rc = guard.readableQuestionsCondition("q");
+        List<Object> qcArgs = new ArrayList<>();
+        qcArgs.add(code);
+        qcArgs.addAll(rc.args());
         Integer qc = jdbc.queryForObject("SELECT COUNT(*) FROM studio_question q WHERE q.subject_code=? AND ("
-                + guard.readableQuestionsSql("q") + ")", Integer.class, code);
+                + rc.sql() + ")", Integer.class, qcArgs.toArray());
         Integer lqc = jdbc.queryForObject("SELECT COUNT(*) FROM studio_question WHERE scope_type='USER' AND uid=? AND subject_code=?",
                 Integer.class, uid, code);
         m.put("questionCount", qc == null ? 0 : qc);
