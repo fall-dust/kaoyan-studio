@@ -915,7 +915,14 @@ public class DailyService {
             out.add(item);
         }
         if (out.isEmpty()) {
-            if (!theme.isBlank()) throw new BizException("AI 未返回既符合主题「" + cut(theme, 40) + "」又确信准确的原句；请放宽主题要求或稍后重试");
+            if (!theme.isBlank()) {
+                String actualCat = quoteReferenceResolver.detectWorkCategory(theme);
+                if (!actualCat.isEmpty() && !actualCat.equals(catCode)) {
+                    throw new BizException("「" + cut(theme, 30) + "」是《" + quoteReferenceResolver.workLabel(actualCat)
+                            + "》的角色，与当前目标分类不匹配；请先把目标分类切换为「" + quoteReferenceResolver.workLabel(actualCat) + "」再生成");
+                }
+                throw new BizException("AI 未返回既符合主题「" + cut(theme, 40) + "」又确信准确的原句；请放宽主题要求或稍后重试");
+            }
             throw new BizException("AI 未返回可解析的原句条目（请检查提示词是否要求输出 JSON 数组）");
         }
         return out;

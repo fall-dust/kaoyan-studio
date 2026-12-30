@@ -30,9 +30,10 @@ import java.util.regex.Pattern;
 public class QuoteReferenceResolver {
     private static final Logger LOG = LoggerFactory.getLogger(QuoteReferenceResolver.class);
 
-    /** 分类 code → 作品 BWIKI MediaWiki 接口根地址（新增作品时在此登记）。 */
-    private static final Map<String, String> WIKI_BASE = Map.of(
-            "yuanshen", "https://wiki.biligame.com/ys"
+    /** 分类 code → 登记的作品维基（新增作品时在此登记）。 */
+    private record Wiki(String base, String workLabel) {}
+    private static final Map<String, Wiki> WIKIS = Map.of(
+            "yuanshen", new Wiki("https://wiki.biligame.com/ys", "原神")
     );
     private static final int MAX_THEME_LEN = 20;
     private static final int MAX_LINES = 90;
@@ -60,8 +61,9 @@ public class QuoteReferenceResolver {
      * 只对「单一角色名」类主题生效（含空格、标点或过长的组合主题不按角色页面硬猜）。
      */
     public String referenceBlock(String catCode, String theme) {
-        String base = WIKI_BASE.get(catCode == null ? "" : catCode.trim());
-        if (base == null) return "无";
+        Wiki wiki = WIKIS.get(catCode == null ? "" : catCode.trim());
+        if (wiki == null) return "无";
+        String base = wiki.base();
         String core = normalizeTheme(theme);
         if (core.isEmpty()) return "无";
         String cacheKey = base + "|" + core;
@@ -92,6 +94,25 @@ public class QuoteReferenceResolver {
         }
         cache.put(cacheKey, new Cached(block, System.currentTimeMillis()));
         return block;
+    }
+
+    /**
+     * 在已登记的作品维基中查找主题角色实际所属的分类 code（用于主题与目标分类不匹配时给出明确提示）；
+     * 未登记或查无此角色返回空串。结果同样走 6 小时缓存。
+     */
+    public String detectWorkCategory(String theme) {
+        String core = normalizeTheme(theme);
+        if (core.isEmpty()) return "";
+        for (String catCode : WIKIS.keySet()) {
+            if (!"无".equals(referenceBlock(catCode, core))) return catCode;
+        }
+        return "";
+    }
+
+    /** 已登记分类对应的作品官方名称；未登记返回空串。 */
+    public String workLabel(String catCode) {
+        Wiki w = WIKIS.get(catCode == null ? "" : catCode.trim());
+        return w == null ? "" : w.workLabel();
     }
 
     private static String normalizeTheme(String theme) {

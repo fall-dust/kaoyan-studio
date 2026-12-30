@@ -50,5 +50,8 @@ class QuoteReferenceResolverTest {
         assertEquals("无", resolver.referenceBlock("real", "玛薇卡"));
         assertEquals("无", resolver.referenceBlock("yuanshen", ""));
         assertEquals("无", resolver.referenceBlock("yuanshen", "玛薇卡 原神"));
+        assertEquals("原神", resolver.workLabel("yuanshen"));
+        assertEquals("", resolver.workLabel("wangzhe"));
+        assertEquals("", resolver.detectWorkCategory("  "));
     }
 }
