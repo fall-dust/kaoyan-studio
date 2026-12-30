@@ -42,7 +42,7 @@ function emptyForm() {
     analysisMd: '',
     sourceNote: '',
     tagIds: [] as number[],
-    bankIds: [] as number[],
+    bankId: null as number | null,
     metaText: '{}',
     modulesText: '{}',
     figuresText: '[]',
@@ -90,12 +90,12 @@ async function initForm() {
     f.analysisMd = q.analysisMd || ''
     f.sourceNote = q.sourceNote || ''
     f.tagIds = (q.tags || []).map(t => t.id)
-    f.bankIds = (q.bankRefs || []).map(b => b.id)
+    f.bankId = q.bankRefs && q.bankRefs.length ? q.bankRefs[0].id : null
     f.metaText = JSON.stringify(q.meta ?? {}, null, 2)
     f.modulesText = JSON.stringify(q.modules ?? {}, null, 2)
     f.figuresText = JSON.stringify(q.figures ?? [], null, 2)
   } else if (props.defaultBankId) {
-    f.bankIds = [props.defaultBankId]
+    f.bankId = props.defaultBankId
   }
   form.value = f
 }
@@ -147,7 +147,10 @@ function buildOptionPayload(): any[] {
   })
   return out
 }
-const bankOptions = computed(() => groupBankOptions(banks.value, bankGroups.value))
+const bankOptions = computed(() => groupBankOptions(
+  banks.value.filter((b: any) => b.scopeType === 'USER' && b.kind !== 'WRONG'),
+  bankGroups.value,
+))
 const groupedTagOptions = computed(() => {
   const map: Record<string, { label: string; options: any[] }> = {}
   for (const cat of categories.value) map[cat.id] = { label: cat.name, options: [] }
@@ -197,14 +200,14 @@ async function save() {
       modules,
       figures,
       tagIds: form.value.tagIds,
-      bankIds: form.value.bankIds,
+      bankIds: form.value.bankId ? [form.value.bankId] : [],
     }
     if (props.question?.id) {
       await questionApi.update(props.question.id, payload)
       message.success('题目已保存，版本号已递增')
     } else {
       const created: any = await questionApi.create(payload)
-      message.success('新题目已创建并加入所选题库')
+      message.success(form.value.bankId ? '新题目已创建并加入所选题库' : '新题目已创建，暂归「未分库」')
     }
     emit('update:show', false)
     emit('saved')
@@ -299,15 +302,14 @@ async function save() {
             <NFormItem label="标签（我的标签，同类标签同色）">
               <NSelect v-model:value="form.tagIds" multiple filterable clearable :options="groupedTagOptions" placeholder="选择我的标签（在「标签管理」中新建自己的标签）" />
             </NFormItem>
-            <NFormItem label="加入哪些普通题库（一题可多库；不选则归「未分库」）">
+            <NFormItem label="所属普通题库（单选；不选则归「未分库」）">
               <NSelect
-                v-model:value="form.bankIds"
-                multiple
+                v-model:value="form.bankId"
+                clearable
                 filterable
                 :filter="bankOptionFilter"
-                :max-tag-count="'responsive'"
                 :options="bankOptions"
-                placeholder="可多选多个题库同时挂载；错题状态由作答/错题池决定，不在此处勾选"
+                placeholder="搜索并选择一个所属普通题库；错题状态由作答/错题池决定，不在此处勾选"
               />
             </NFormItem>
             <NFormItem label="原卷出处备注（仅作次级小字备注，不作为分类）">

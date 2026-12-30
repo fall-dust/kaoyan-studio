@@ -472,9 +472,8 @@ let pickSeq = 0
 
 const pickBankOptions = computed(() =>
   groupBankOptions(
-    pickBanks.value.filter(b => (b as any).kind !== 'WRONG'),
+    pickBanks.value.filter(b => (b as any).kind !== 'WRONG' && (b as any).scopeType === 'USER'),
     pickBankGroups.value,
-    { labelOf: (b: any) => `${b.name}${b.scopeType === 'SYSTEM' ? '（公共）' : ''}` },
   )
 )
 const selectedList = computed(() => Array.from(selectedMap.value.values()))
@@ -970,7 +969,7 @@ onMounted(() => {
                 用包内答案/解析/满分更新有差异的本地私有题（<b>{{ importPlan.updateableBodyDiffCount }}</b> 题可更新）
               </NCheckbox>
               <div class="muted-text" style="margin-top:2px">
-                共 {{ importPlan.bodyDiffCount }} 道复用题与包内答案/解析/满分不同<template v-if="importPlan.bodyDiffCount > importPlan.updateableBodyDiffCount">；其余 {{ importPlan.bodyDiffCount - importPlan.updateableBodyDiffCount }} 题涉及公共题不可原地改，保持本地</template>。题干与本地标签均不动。
+                共 {{ importPlan.bodyDiffCount }} 道复用题与包内答案/解析/满分不同<template v-if="importPlan.bodyDiffCount > importPlan.updateableBodyDiffCount">；其余 {{ importPlan.bodyDiffCount - importPlan.updateableBodyDiffCount }} 题不可原地更新，保持本地</template>。题干与本地标签均不动。
               </div>
             </div>
           </NAlert>

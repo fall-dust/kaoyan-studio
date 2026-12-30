@@ -820,7 +820,7 @@ async function onSubsystemsReorder(next: any[]) {
         <div class="ud-stat-grid">
           <div class="ud-stat" title="来自学习时长日志累计"><b>{{ fmtDuration(statOf(detailUser).studySeconds) }}</b><span>累计学习时长</span></div>
           <div class="ud-stat" title="首刷与研习批次数合计"><b>{{ statOf(detailUser).sessionCount || 0 }}</b><span>研习批次</span></div>
-          <div class="ud-stat" title="归属该用户的个人私有题目，不含公共题库"><b>{{ statOf(detailUser).questionCount || 0 }}</b><span>个人私有题</span></div>
+          <div class="ud-stat" title="归属该用户的个人私有题目"><b>{{ statOf(detailUser).questionCount || 0 }}</b><span>个人私有题</span></div>
           <div class="ud-stat" title="不含系统自动初始化的错题本"><b>{{ statOf(detailUser).customBankCount || 0 }}</b><span>自建题库</span></div>
           <div class="ud-stat"><b>{{ statOf(detailUser).noteCount || 0 }}</b><span>个人笔记</span></div>
           <div class="ud-stat"><b>{{ statOf(detailUser).aiChatCount || 0 }}</b><span>AI 会话</span></div>

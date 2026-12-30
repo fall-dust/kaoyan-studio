@@ -1,16 +1,16 @@
 # 数据库初始化脚本（db/init）
 
-面向**全新空库**的一键初始化文件。`../migration/` 下的 62 个 `V*.sql` 是项目演进历史（含依赖旧系统遗留数据的语句），空库请勿直接让 Flyway 从 V1 开始跑。
+面向**全新空库**的一键初始化文件。`../migration/` 下的 63 个 `V*.sql` 是项目演进历史（含依赖旧系统遗留数据的语句），空库请勿直接让 Flyway 从 V1 开始跑。
 
 | 文件 | 内容 | 是否可重复执行 |
 | --- | --- | --- |
-| `01-schema.sql` | **V73 基线结构快照**：61 张 `studio_*` 业务表 + `studio_flyway_schema_history`（含 `BASELINE 73` 记录）。不含任何业务数据、账号、密钥；`AUTO_INCREMENT` 计数器已剔除 | 否（仅用于空库） |
+| `01-schema.sql` | **V74 基线结构快照**：61 张 `studio_*` 业务表 + `studio_flyway_schema_history`（含 `BASELINE 74` 记录）。不含任何业务数据、账号、密钥；`AUTO_INCREMENT` 计数器已剔除 | 否（仅用于空库） |
 | `02-seed.sql` | 4 个角色（ADMIN / LEARNER / OWNER 三个业务内置角色 + 受保护的系统角色 GATE）、11 项权限（`code/grp/label/descr/detail` 五列，含 Markdown 能力说明）、25 条角色-权限关系 | 是（`INSERT IGNORE`） |
 
 ## 与迁移链的关系
 
-- `01-schema.sql` 末尾写入 `studio_flyway_schema_history` 的 `BASELINE 73` 记录，后端启动时 Flyway 只继续执行 **V74 及以后**的迁移，不会重跑 V1..V73。
-- 迁移文件共 62 个（V1..V73），其中 V10–V20 是历史上合并后删除的空号，不影响基线跳过逻辑。
+- `01-schema.sql` 末尾写入 `studio_flyway_schema_history` 的 `BASELINE 74` 记录，后端启动时 Flyway 只继续执行 **V75 及以后**的迁移，不会重跑 V1..V74。
+- 迁移文件共 63 个（V1..V74），其中 V10–V20 是历史上合并后删除的空号，不影响基线跳过逻辑。
 - 基线版本号必须与「已应用的最新迁移版本」一致；两者不一致时，空库会重复执行已有迁移或漏掉结构。
 
 ## 初始化步骤
@@ -29,7 +29,7 @@ SOURCE backend/src/main/resources/db/init/02-seed.sql;
 
 3. 设置环境变量 `KAOYAN_OWNER_PASSWORD`（8–64 位且同时包含字母与数字）后启动后端。首次启动会自动：
 
-- 识别基线 73，跳过 V1..V73，仅执行未来新增的 V74+；
+- 识别基线 74，跳过 V1..V74，仅执行未来新增的 V75+；
 - 用 `KAOYAN_OWNER_PASSWORD` 创建 `owner` 账号并绑定 `OWNER` 角色（已存在 `owner` 时不覆盖既有密码）；
 - 播种默认子系统/菜单、AI 提示词模板、每日一句真实语录库等运行期基础数据。
 
@@ -37,12 +37,17 @@ SOURCE backend/src/main/resources/db/init/02-seed.sql;
 
 ## 维护约定（强制）
 
-1. **任何表结构迁移落地后同步快照**：新增 `V73__xxx.sql` 之类的迁移并应用后，必须重新从生产库导出 `01-schema.sql`，并把末尾 `INSERT INTO studio_flyway_schema_history` 里的 `version` 改成该迁移版本号；`README`、`docs/architecture.md`、根 `README.md` 中涉及表数/迁移数/baseline 的描述一并更新。纯数据迁移虽不改结构，也必须把 baseline 号推进到该版本（本文件「最近一次同步」记录即按此执行）。
+1. **任何表结构迁移落地后同步快照**：新增 `V75__xxx.sql` 之类的迁移并应用后，必须重新从生产库导出 `01-schema.sql`，并把末尾 `INSERT INTO studio_flyway_schema_history` 里的 `version` 改成该迁移版本号；`README`、`docs/architecture.md`、根 `README.md` 中涉及表数/迁移数/baseline 的描述一并更新。纯数据迁移虽不改结构，也必须把 baseline 号推进到该版本（本文件「最近一次同步」记录即按此执行）。
 2. **快照只含结构**：导出用 `mysqldump --no-data`，并剔除 `AUTO_INCREMENT=n`；不要带数据、账号、密钥或上传文件。
 3. **种子保持幂等**：`02-seed.sql` 全部用 `INSERT IGNORE`，重复执行不报错；权限字典文案的唯一权威是迁移（V66 起）+ 本种子双写，由 `PermissionSemanticCatalogTest` 锁定一致。
 4. **改了初始化文件要实测**：空库导入 → 结构与生产库逐表逐列逐索引对比 → 启动后端 → `/api/health` 与 owner 登录通过。
 
-## 最近一次同步（2026-12-30，V72 → V73）
+## 最近一次同步（2026-12-30，V73 → V74）
+
+- 快照基线从 **V73** 更新为 **V74**：V74（`V74__privatize_questions_and_single_bank.sql`）完成题目彻底私有化与一题一库——原 `SYSTEM` 公共题按所在 USER 私有题库归属人转为该用户私有题（无库归属的兜底归 owner/最早账号），解除 `SYSTEM` 题库历史成员关系，同题多库按最早记录去重；`studio_question.scope_type` 默认值改为 `USER`；`studio_bank_item` 新增 `UNIQUE KEY uk_bank_item_question (question_id)` 作为一题一库数据库兜底。快照 `01-schema.sql` 同步默认值、唯一索引与 `BASELINE 74` 记录。
+- 实测：13307 独立沙箱克隆生产库演练 V74 后 1791 题全部为 USER（owner 1697、user2 47、u_mxzx3q0dxs 47），SYSTEM=0；`studio_bank_item` 1744 行且 `question_id` 去重后仍 1744、唯一索引建立成功；生产备份在 `运行数据/kaoyan-studio/backups/一题一库与题目私有化-20261230-205601/kaoyan-full.sql`，生产上线后 Flyway V74 `success=1`、计数与克隆演练一致；`V64FlywayMigrationTest` 覆盖空库导入本快照 + Flyway 不再追加记录。
+
+## 上一次同步（2026-12-30，V72 → V73）
 
 - 快照基线从 **V72** 更新为 **V73**：V73（`V73__retire_wrong_bank_kind_and_unify_wrong_center.sql`）删除 `kind='WRONG'` 的错题库壳及其 `bank_item`/`view_source` 关联行（错题池 `studio_wrong_pool_item` 与全部题目本体保留）、把 `studio_bank.kind` 注释改为普通容器口径、公共菜单 `view_key='drill'` 标题统一为「错题」。快照 `01-schema.sql` 同步了 `kind` 列注释与 `BASELINE 73` 记录。
 

@@ -204,8 +204,8 @@ class ReferenceIntegrityMySqlTest {
     @SuppressWarnings("unchecked")
     void questionDeleteClearsOtherUsersNotesOnlyWhenTheyLoseEveryLink() {
         String otherUid = "rno" + suffix;
-        long qPublic = insertSystemQuestion("pub");
-        long qAlive = insertSystemQuestion("alive");
+        long qPublic = insertQuestion("pub", uid);
+        long qAlive = insertQuestion("alive", uid);
         long otherOnly = insertNote(otherUid, "他人只挂被删题", "他人正文");
         jdbc.update("INSERT INTO studio_note_question(note_id, question_id, sort_order) VALUES(?,?,10)", otherOnly, qPublic);
         long otherKeep = insertNote(otherUid, "他人还挂存活题", "他人正文2");
@@ -459,7 +459,6 @@ class ReferenceIntegrityMySqlTest {
         long q1 = insertQuestion("own1", ownerOnlyUid);
         long q2 = insertQuestion("own2", ownerOnlyUid);
         long otherQ = insertQuestion("otherOwn", "rno" + suffix);
-        long sysQ = insertSystemQuestion("sysOwn");
 
         // 仅本人的私有题（无 content:write）现在也可直接彻底删除；孤儿笔记默认随删，撤回完整恢复
         long noteOnly = insertNote(ownerOnlyUid, "私有题孤儿笔记", "私有笔记正文");
@@ -499,13 +498,10 @@ class ReferenceIntegrityMySqlTest {
         undoService.undo(b2);
         assertEquals(2, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=? ORDER BY id", noteShared));
 
-        // 他人私有题与公共 SYSTEM 题对仅 library:own 用户仍拒绝（403）
+        // 题目彻底私有化：他人的私有题对仅 library:own 用户仍拒绝（403）
         BizException e1 = assertThrows(BizException.class,
                 () -> undoService.preview("QUESTION_DELETE", Map.of("questionIds", List.of(otherQ))));
         assertEquals(403, e1.getCode());
-        BizException e2 = assertThrows(BizException.class,
-                () -> undoService.preview("QUESTION_DELETE", Map.of("questionIds", List.of(sysQ))));
-        assertEquals(403, e2.getCode());
     }
 
     @Test
@@ -514,65 +510,75 @@ class ReferenceIntegrityMySqlTest {
         loginWithPerms(uid, List.of("study:self", "content:read", "library:own"));
         long bankA = insertBank("ba", uid);
         long bankB = insertBank("bb", uid);
-        long qOnlyA = insertQuestion("onlyA", uid);
-        long qInBoth = insertQuestion("inBoth", uid);
+        long qA1 = insertQuestion("onlyA1", uid);
+        long qA2 = insertQuestion("onlyA2", uid);
+        long qInB = insertQuestion("inB", uid);
 
-        jdbc.update("INSERT INTO studio_bank_item(bank_id, question_id) VALUES(?,?)", bankA, qOnlyA);
-        jdbc.update("INSERT INTO studio_bank_item(bank_id, question_id) VALUES(?,?)", bankA, qInBoth);
-        jdbc.update("INSERT INTO studio_bank_item(bank_id, question_id) VALUES(?,?)", bankB, qInBoth);
+        // V74 一题一库：每道题只属于一个普通题库
+        jdbc.update("INSERT INTO studio_bank_item(bank_id, question_id) VALUES(?,?)", bankA, qA1);
+        jdbc.update("INSERT INTO studio_bank_item(bank_id, question_id) VALUES(?,?)", bankA, qA2);
+        jdbc.update("INSERT INTO studio_bank_item(bank_id, question_id) VALUES(?,?)", bankB, qInB);
 
         long noteOnlyA = insertNote(uid, "只在A的题笔记", "笔记A正文");
-        jdbc.update("INSERT INTO studio_note_question(note_id, question_id) VALUES(?,?)", noteOnlyA, qOnlyA);
-        long noteInBoth = insertNote(uid, "跨库题笔记", "跨库笔记正文");
-        jdbc.update("INSERT INTO studio_note_question(note_id, question_id) VALUES(?,?)", noteInBoth, qInBoth);
+        jdbc.update("INSERT INTO studio_note_question(note_id, question_id) VALUES(?,?)", noteOnlyA, qA1);
+        long noteCross = insertNote(uid, "跨库题笔记", "跨库笔记正文");
+        jdbc.update("INSERT INTO studio_note_question(note_id, question_id, sort_order) VALUES(?,?,10)", noteCross, qA1);
+        jdbc.update("INSERT INTO studio_note_question(note_id, question_id, sort_order) VALUES(?,?,20)", noteCross, qInB);
 
-        poolService.manualIn(uid, List.of(qOnlyA, qInBoth));
-        assertTrue(poolService.isInPool(uid, qOnlyA));
+        poolService.manualIn(uid, List.of(qA1, qA2));
+        assertTrue(poolService.isInPool(uid, qA1));
 
-        // 1) 默认：只删库壳，题目与笔记全留；qOnlyA 落入「未分库题目」，仍在其它库的 qInBoth 不算未分库
+        // 1) 默认：只删库壳，题目与笔记全留；A 库两道题落入「未分库题目」，B 库的 qInB 不算未分库
         Map<String, Object> prevKeep = undoService.preview("BANK_DELETE", Map.of("ids", List.of(bankA)));
         assertEquals(0, ((Number) ((Map<String, Object>) prevKeep.get("impact")).get("questionCount")).intValue());
-        assertEquals(1, ((Number) ((Map<String, Object>) prevKeep.get("impact")).get("unassignedQuestionCount")).intValue());
+        assertEquals(2, ((Number) ((Map<String, Object>) prevKeep.get("impact")).get("unassignedQuestionCount")).intValue());
         String keepBatch = String.valueOf(prevKeep.get("batchCode"));
         batchCodes.add(keepBatch);
         undoService.execute(keepBatch);
 
         assertEquals(0, count("SELECT COUNT(*) FROM studio_bank WHERE id=?", bankA));
-        assertEquals(2, count("SELECT COUNT(*) FROM studio_question WHERE id IN (?,?)", qOnlyA, qInBoth));
+        assertEquals(3, count("SELECT COUNT(*) FROM studio_question WHERE id IN (?,?,?)", qA1, qA2, qInB));
         assertEquals(1, count("SELECT COUNT(*) FROM studio_note WHERE id=?", noteOnlyA));
-        assertTrue(bankService.resolveMemberIds(-1L, uid).contains(qOnlyA), "删库后孤儿私有题必须能在 -1 未分库视图看到");
-        assertFalse(bankService.resolveMemberIds(-1L, uid).contains(qInBoth), "仍挂在其它普通库的题不属于未分库");
-        assertEquals(1, bankService.countUnassignedPrivate(uid));
-        assertTrue(poolService.isInPool(uid, qOnlyA), "删库不影响错题池成员");
+        assertTrue(bankService.resolveMemberIds(-1L, uid).contains(qA1), "删库后孤儿私有题必须能在 -1 未分库视图看到");
+        assertTrue(bankService.resolveMemberIds(-1L, uid).contains(qA2));
+        assertFalse(bankService.resolveMemberIds(-1L, uid).contains(qInB), "仍挂在其它普通库的题不属于未分库");
+        assertEquals(2, bankService.countUnassignedPrivate(uid));
+        assertTrue(poolService.isInPool(uid, qA1), "删库不影响错题池成员");
 
         undoService.undo(keepBatch);
         assertEquals(1, count("SELECT COUNT(*) FROM studio_bank WHERE id=?", bankA));
-        assertTrue(bankService.resolveMemberIds(bankA, uid).contains(qOnlyA));
-        assertFalse(bankService.resolveMemberIds(-1L, uid).contains(qOnlyA));
+        assertTrue(bankService.resolveMemberIds(bankA, uid).contains(qA1));
+        assertTrue(bankService.resolveMemberIds(bankA, uid).contains(qA2));
+        assertFalse(bankService.resolveMemberIds(-1L, uid).contains(qA1));
 
-        // 2) purgeOrphanQuestions=true：只彻底删除「仅属 A」的 qOnlyA 及其孤儿笔记与池记录，跨库共有的 qInBoth 完全不动
+        // 2) purgeOrphanQuestions=true：彻底删除仅属 A 的 qA1/qA2 及其孤儿笔记与池记录；B 库的 qInB 与跨库笔记完全不动
         Map<String, Object> prevPurge = undoService.preview("BANK_DELETE", Map.of("ids", List.of(bankA), "purgeOrphanQuestions", true));
-        assertEquals(1, ((Number) ((Map<String, Object>) prevPurge.get("impact")).get("questionCount")).intValue());
-        assertEquals(1, ((Number) ((Map<String, Object>) prevPurge.get("impact")).get("noteCount")).intValue());
+        assertEquals(2, ((Number) ((Map<String, Object>) prevPurge.get("impact")).get("questionCount")).intValue());
+        assertEquals(1, ((Number) ((Map<String, Object>) prevPurge.get("impact")).get("noteCount")).intValue(),
+                "只挂在被连删题上的 noteOnlyA 计入彻底删除；还挂 qInB 的 noteCross 保留");
         String purgeBatch = String.valueOf(prevPurge.get("batchCode"));
         batchCodes.add(purgeBatch);
         undoService.execute(purgeBatch);
 
         assertEquals(0, count("SELECT COUNT(*) FROM studio_bank WHERE id=?", bankA));
-        assertEquals(0, count("SELECT COUNT(*) FROM studio_question WHERE id=?", qOnlyA), "仅属 A 的私有题须被连删");
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_question WHERE id=?", qA1), "仅属 A 的私有题须被连删");
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_question WHERE id=?", qA2));
         assertEquals(0, count("SELECT COUNT(*) FROM studio_note WHERE id=?", noteOnlyA));
-        assertFalse(poolService.isInPool(uid, qOnlyA), "被连删题的错题池行须一并清除");
-        assertEquals(1, count("SELECT COUNT(*) FROM studio_question WHERE id=?", qInBoth), "还挂在 B 库的题绝不能连删");
-        assertEquals(1, count("SELECT COUNT(*) FROM studio_bank_item WHERE bank_id=? AND question_id=?", bankB, qInBoth));
-        assertEquals(1, count("SELECT COUNT(*) FROM studio_note WHERE id=?", noteInBoth));
-        assertTrue(poolService.isInPool(uid, qInBoth));
+        assertFalse(poolService.isInPool(uid, qA1), "被连删题的错题池行须一并清除");
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_question WHERE id=?", qInB), "B 库题目绝不能连删");
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_bank_item WHERE bank_id=? AND question_id=?", bankB, qInB));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_note WHERE id=?", noteCross));
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=? AND question_id=?", noteCross, qA1));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=? AND question_id=?", noteCross, qInB));
 
         undoService.undo(purgeBatch);
         assertEquals(1, count("SELECT COUNT(*) FROM studio_bank WHERE id=?", bankA));
         assertEquals(2, count("SELECT COUNT(*) FROM studio_bank_item WHERE bank_id=?", bankA));
-        assertEquals(1, count("SELECT COUNT(*) FROM studio_question WHERE id=?", qOnlyA));
-        assertEquals(1, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=? AND question_id=?", noteOnlyA, qOnlyA));
-        assertTrue(poolService.isInPool(uid, qOnlyA), "撤回须连同错题池记录一并还原");
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_question WHERE id=?", qA1));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_question WHERE id=?", qA2));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=? AND question_id=?", noteOnlyA, qA1));
+        assertEquals(2, count("SELECT COUNT(*) FROM studio_note_question WHERE note_id=?", noteCross));
+        assertTrue(poolService.isInPool(uid, qA1), "撤回须连同错题池记录一并还原");
     }
 
     @Test
@@ -639,15 +645,6 @@ class ReferenceIntegrityMySqlTest {
         String code = "QRI" + suffix + tag;
         jdbc.update("INSERT INTO studio_question(qid, q_type, stem_md, answer_md, subject_code, max_score, scope_type, uid, created_by) " +
                         "VALUES(?, 'choice', ?, 'A', '408', 2, 'USER', ?, ?)", code, "测试题干-" + tag, owner, owner);
-        long id = jdbc.queryForObject("SELECT id FROM studio_question WHERE qid=?", Long.class, code);
-        qids.add(id);
-        return id;
-    }
-
-    private long insertSystemQuestion(String tag) {
-        String code = "QRI" + suffix + tag;
-        jdbc.update("INSERT INTO studio_question(qid, q_type, stem_md, answer_md, subject_code, max_score, scope_type, created_by) " +
-                        "VALUES(?, 'choice', ?, 'A', '408', 2, 'SYSTEM', ?)", code, "测试题干-" + tag, uid);
         long id = jdbc.queryForObject("SELECT id FROM studio_question WHERE qid=?", Long.class, code);
         qids.add(id);
         return id;

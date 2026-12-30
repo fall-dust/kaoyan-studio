@@ -4,12 +4,11 @@ import { NModal, NForm, NFormItem, NSelect, NAlert, NSpace, NButton, useMessage 
 import { bankApi } from '@/api'
 import { useDanger } from '@/composables/useDanger'
 import { groupBankOptions, bankOptionFilter } from '@/utils/bankOptions'
-import { useAuthStore } from '@/stores/auth'
 
 /**
  * 通用「移至题库」选择弹窗：题库管理与题目详情抽屉共用同一套组件与撤回通道。
- * - 目标题库：所有可写普通题库（不限于错题库；错题库由错题状态自动维护，不作为移动目标）。
- * - 支持指定固定来源库（BANK_MOVE）、从全部私有库移出（BANK_MOVE 不带 sourceBankId）或仅加入目标库（BANK_ITEM_ADD）。
+ * - 题目彻底私有化 + 一题一库：一道题只属于一个普通题库，换库即先从原库移出、再加入目标库（统一走 BANK_MOVE）。
+ * - 目标题库：本人全部可写普通私有题库（错题库由错题状态自动维护，不作为移动目标）。
  */
 const props = withDefaults(defineProps<{
   show: boolean
@@ -28,10 +27,7 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
-const auth = useAuthStore()
 const { dangerConfirm } = useDanger()
-const canWriteSystem = computed(() => auth.hasPerm('content:write'))
-function canEditBank(b: any): boolean { return !!b && (b.scopeType === 'USER' || canWriteSystem.value) }
 
 const banks = ref<any[]>([])
 const loadingBanks = ref(false)
@@ -41,16 +37,12 @@ const sourceChoice = ref<number | string | null>(null)
 watch(() => props.show, async (v) => {
   if (!v) return
   targetBankId.value = null
-  sourceChoice.value = props.defaultSourceBankId ?? (props.lockSource ? null : 'ADD_ONLY')
+  sourceChoice.value = props.defaultSourceBankId ?? (props.lockSource ? null : 'ALL_USER')
   loadingBanks.value = true
   try {
     const res: any = await bankApi.list()
     banks.value = res?.banks || []
     bankGroups.value = res?.groups || []
-    if (!props.lockSource && props.defaultSourceBankId == null) {
-      // 普通题库是多对多容器：默认「保留原库、只加入目标库」，不再默认从来源库移除
-      sourceChoice.value = 'ADD_ONLY'
-    }
   } catch {
     banks.value = []
   } finally {
@@ -70,24 +62,22 @@ const sourceOptions = computed(() => {
   const opts: any[] = []
   for (const qb of props.questionBanks || []) {
     const b = banks.value.find((x: any) => Number(x.id) === Number(qb.id))
-    if (canEditBank(b)) opts.push({ label: `从「${qb.name}」移出`, value: Number(qb.id) })
+    if (b && b.scopeType === 'USER') opts.push({ label: `从「${qb.name}」移出`, value: Number(qb.id) })
   }
-  opts.push({ label: '从我的全部私有题库移出（保留公共题库归属）', value: 'ALL_USER' })
-  opts.push({ label: '仅加入目标题库，不移出其它题库（共享保留）', value: 'ADD_ONLY' })
+  opts.push({ label: '从原所属题库移出（一题一库；当前未分库则直接加入）', value: 'ALL_USER' })
   return opts
 })
 
 const bankGroups = ref<any[]>([])
 const targetOptions = computed(() => groupBankOptions(
-  banks.value.filter(b => b.kind !== 'WRONG' && canEditBank(b) && Number(b.id) !== Number(currentSourceBankId.value)),
+  banks.value.filter(b => b.kind !== 'WRONG' && b.scopeType === 'USER' && Number(b.id) !== Number(currentSourceBankId.value)),
   bankGroups.value,
-  { labelOf: b => `${b.name}（${b.scopeType === 'SYSTEM' ? '公共题库' : '我的题库'}）` },
+  { labelOf: b => `${b.name}（我的题库）` },
 ))
 
 const sourceSummary = computed(() => {
   if (props.lockSource || typeof sourceChoice.value === 'number') return `从「${sourceBankObj.value?.name || '当前题库'}」移出`
-  if (sourceChoice.value === 'ALL_USER') return '从我的全部私有题库移出（公共题库归属保留）'
-  return '不移出其它题库（共享加入）'
+  return '从原所属题库移出（若当前未分库则直接加入）'
 })
 
 function submit() {
@@ -102,19 +92,11 @@ function submit() {
   const targetName = targetBankObj.value?.name || '目标题库'
   const count = ids.length
   emit('update:show', false)
-
-  if (sourceChoice.value === 'ADD_ONLY' && !props.lockSource) {
-    dangerConfirm('BANK_ITEM_ADD', { bankId: targetId, questionIds: ids }, {
-      title: `把 ${count} 道题加入题库「${targetName}」（保留原题库归属）？`,
-      onDone: () => { emit('saved') },
-    })
-    return
-  }
   const srcId = props.lockSource
     ? (props.defaultSourceBankId != null ? Number(props.defaultSourceBankId) : null)
     : (typeof sourceChoice.value === 'number' ? sourceChoice.value : null)
   dangerConfirm('BANK_MOVE', { targetBankId: targetId, sourceBankId: srcId, questionIds: ids }, {
-    title: `把 ${count} 道题移至题库「${targetName}」？`,
+    title: `把 ${count} 道题移至题库「${targetName}」？（一题一库，原题库归属会被替换）`,
     onDone: () => { emit('saved') },
   })
 }
@@ -136,7 +118,7 @@ function submit() {
       <NFormItem v-else label="来源 / 移出方式">
         <NSelect v-model:value="sourceChoice" :options="sourceOptions" />
       </NFormItem>
-      <NFormItem label="目标题库（任意可写普通题库）">
+      <NFormItem label="目标题库（我的私有题库）">
         <NSelect
           v-model:value="targetBankId"
           :options="targetOptions"
@@ -148,10 +130,10 @@ function submit() {
         />
       </NFormItem>
       <NAlert v-if="!loadingBanks && !targetOptions.length" type="warning" :bordered="false" title="暂无可移入的目标题库">
-        错题库由错题状态自动维护，不作为移动目标；公共题库需有题库管理权限才可写入。可先在「题库管理」新建一个自己的题库。
+        错题库由错题状态自动维护，不作为移动目标。可先在「题库管理」新建一个自己的题库。
       </NAlert>
       <NAlert v-else type="info" :bordered="false">
-        将{{ sourceSummary }}，并加入「{{ targetBankObj?.name || '目标题库' }}」。只调整题库成员归属，题目本体、作答记录、标签与星标均不受影响，完成后可点击页面右上角顶栏的「撤回」图标（带数量角标）一键撤销。
+        将{{ sourceSummary }}，并加入「{{ targetBankObj?.name || '目标题库' }}」。题目彻底私有化且一题只能属于一个普通题库：只调整所属题库，题目本体、作答记录、标签与星标均不受影响；完成后可点击页面右上角顶栏的「撤回」图标（带数量角标）一键撤销。
       </NAlert>
     </NForm>
     <template #footer>

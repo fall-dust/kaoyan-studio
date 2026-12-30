@@ -107,7 +107,7 @@ private final QuestionUserMetaMapper metaMapper;
         bankArgs.add(uid != null ? uid : "");
         bankArgs.addAll(Arrays.asList(ids.toArray()));
         for (Map<String, Object> b : jdbc.queryForList(
-                "SELECT bi.question_id AS qid, b.id AS id, b.name AS name, b.kind AS kind FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE b.kind<>'WRONG' AND (b.scope_type='SYSTEM' OR (b.scope_type='USER' AND b.uid=?)) AND bi.question_id IN " + in,
+                "SELECT bi.question_id AS qid, b.id AS id, b.name AS name, b.kind AS kind FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE b.kind<>'WRONG' AND b.scope_type='USER' AND b.uid=? AND bi.question_id IN " + in,
                 bankArgs.toArray())) {
             Map<String, Object> ref = new LinkedHashMap<>();
             ref.put("id", b.get("id"));
@@ -269,15 +269,14 @@ private final QuestionUserMetaMapper metaMapper;
             if (baseIds.isEmpty()) return List.of();
             q.in(Question::getId, baseIds);
         }
-        if (!guard.canManageContent()) {
-            OwnershipGuard.SqlCondition rc = guard.readableQuestionsCondition("studio_question");
-            // 未登录/会话失效时可读条件恒假（1=0）：直接返回空结果，
-            // 不能把无 {0} 占位符的片段交给 Wrapper.apply（会抛 sql not contains: "{0}" 变成 500）
-            if (rc.matchesNothing()) return List.of();
-            // 注意：rc.sql() 是 JDBC ? 占位符，直接传 Wrapper.apply 会报 sql not contains: "{0}"，须先转换
-            OwnershipGuard.MpApply mp = rc.toMpApply();
-            q.apply("studio_question.id IN (SELECT id FROM studio_question WHERE " + mp.sql() + ")", mp.args());
-        }
+        // 题目彻底私有化：一律叠加本人私有题可读条件（内容管理员同样不跨用户读题）
+        OwnershipGuard.SqlCondition rc = guard.readableQuestionsCondition("studio_question");
+        // 未登录/会话失效时可读条件恒假（1=0）：直接返回空结果，
+        // 不能把无 {0} 占位符的片段交给 Wrapper.apply（会抛 sql not contains: "{0}" 变成 500）
+        if (rc.matchesNothing()) return List.of();
+        // 注意：rc.sql() 是 JDBC ? 占位符，直接传 Wrapper.apply 会报 sql not contains: "{0}"，须先转换
+        OwnershipGuard.MpApply mp = rc.toMpApply();
+        q.apply("studio_question.id IN (SELECT id FROM studio_question WHERE " + mp.sql() + ")", mp.args());
         q.orderByAsc(Question::getQid);
         return filter(enrich(questionMapper.selectList(q), true), keyword, qType, tagId, starred, inPool);
     }
@@ -324,7 +323,7 @@ private final QuestionUserMetaMapper metaMapper;
             m.put("poolInfo", poolService.poolInfo(uid, id));
         }
         String viewerUid = CurrentUser.uidOrNull();
-        m.put("mountedViews", jdbc.queryForList("SELECT DISTINCT v.id, v.view_key AS viewKey, v.name FROM studio_view_def v JOIN studio_view_item vi ON vi.view_id=v.id WHERE vi.question_id=? AND (v.scope_type='SYSTEM' OR (v.scope_type='USER' AND v.uid=?)) ORDER BY v.id", id, viewerUid == null ? "" : viewerUid));
+        m.put("mountedViews", jdbc.queryForList("SELECT DISTINCT v.id, v.view_key AS viewKey, v.name FROM studio_view_def v JOIN studio_view_item vi ON vi.view_id=v.id WHERE vi.question_id=? AND v.scope_type='USER' AND v.uid=? ORDER BY v.id", id, viewerUid == null ? "" : viewerUid));
         m.put("allFields", true);
         return m;
     }
@@ -364,7 +363,13 @@ private final QuestionUserMetaMapper metaMapper;
         }
         if (body.getMaxScore() == null) body.setMaxScore("choice".equals(body.getQType()) || "fill".equals(body.getQType()) ? new BigDecimal("2") : new BigDecimal("10"));
         String uid = CurrentUser.uidOrNull();
-        boolean sysWriter = guard.canManageContent();
+        if (uid == null || uid.isBlank()) throw new BizException(401, "请先登录");
+        // 一题一库：一道题全局只属于一个普通题库，保存时最多只能选择 1 个目标题库（不选=未分库）
+        List<Long> selectedBankIds = bankIds == null ? null
+                : bankIds.stream().filter(Objects::nonNull).distinct().toList();
+        if (selectedBankIds != null && selectedBankIds.size() > 1) {
+            throw new BizException(400, "一题只能属于一个普通题库，请只选择一个所属题库（如需换库请使用「移至题库」）");
+        }
 
 // 科目代码：显式传值必须是「我的科目」；未传时按推断回落到我的已有科目（不会写入未登记代码）
         if (isInsert) {
@@ -388,20 +393,10 @@ private final QuestionUserMetaMapper metaMapper;
         String resolvedSubjectCode = body.getSubjectCode();
 
         if (isInsert) {
-            if (sysWriter) {
-                if (body.getScopeType() == null || body.getScopeType().isBlank()) body.setScopeType("SYSTEM");
-                if (!"USER".equals(body.getScopeType())) body.setUid(null);
-                else if (body.getUid() == null) body.setUid(uid);
-                if (body.getQid() == null || body.getQid().isBlank()) {
-                    body.setQid("q-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10));
-                }
-                Long exists = questionMapper.selectCount(new LambdaQueryWrapper<Question>().eq(Question::getQid, body.getQid()));
-                if (exists > 0) throw new BizException("题目编号 " + body.getQid() + " 已存在，请换一个编号");
-            } else {
-                body.setScopeType("USER");
-                body.setUid(uid);
-                body.setQid(privateQid(uid, body.getQid() == null ? "" : body.getQid().trim()));
-            }
+            // V74 起题目彻底私有化：任何账号新建的题都是归属本人的 USER 私有题，不再产生 SYSTEM 公共题
+            body.setScopeType("USER");
+            body.setUid(uid);
+            body.setQid(privateQid(uid, body.getQid() == null ? "" : body.getQid().trim()));
             body.setQrev(1L);
             body.setCreatedBy(uid);
             questionMapper.insert(body);
@@ -410,7 +405,7 @@ private final QuestionUserMetaMapper metaMapper;
             if (questionMapper.selectCount(new LambdaQueryWrapper<Question>().eq(Question::getQid, body.getQid()).ne(Question::getId, body.getId())) > 0) {
                 throw new BizException("题目编号 " + body.getQid() + " 与其他题目重复");
             }
-            body.setScopeType(old.getScopeType());
+            body.setScopeType("USER");
             body.setUid(old.getUid());
             body.setQrev((old.getQrev() == null ? 1L : old.getQrev()) + 1);
             body.setCreatedBy(old.getCreatedBy());
@@ -420,10 +415,9 @@ private final QuestionUserMetaMapper metaMapper;
         }
 
         if (tagIds != null) tagService.replaceForQuestion(body.getId(), tagIds);
-        if (bankIds != null) {
-            for (Long bid : new HashSet<>(bankIds)) {
-                if (bid != null) bankService.addMembers(bid, List.of(body.getId()));
-            }
+        if (selectedBankIds != null) {
+            // 单选语义：传了 bankIds 即以该题的唯一归属替换原归属（空数组=移出为「未分库」）
+            bankService.replaceMembership(body.getId(), selectedBankIds.isEmpty() ? null : selectedBankIds.get(0));
         }
         return body;
     }

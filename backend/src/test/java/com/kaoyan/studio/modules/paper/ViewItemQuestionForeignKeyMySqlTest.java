@@ -28,6 +28,7 @@ class ViewItemQuestionForeignKeyMySqlTest {
     @Autowired private UndoService undoService;
 
     private final String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+    private final String ownerUid = "vfku" + suffix;
     private final String qidPattern = "QVFK" + suffix + "%";
     private final String viewKeyPattern = "vfk-" + suffix + "-%";
     private final List<String> batchCodes = new ArrayList<>();
@@ -107,14 +108,14 @@ class ViewItemQuestionForeignKeyMySqlTest {
 
     private long insertQuestion(String tag) {
         String qid = "QVFK" + suffix + tag;
-        jdbc.update("INSERT INTO studio_question(qid, q_type, stem_md, answer_md, subject_code, max_score, scope_type, created_by) " +
-                        "VALUES(?, 'choice', '外键测试题干', 'A', '408', 2, 'SYSTEM', 'fk-test')", qid);
+        jdbc.update("INSERT INTO studio_question(qid, q_type, stem_md, answer_md, subject_code, max_score, scope_type, uid, created_by) " +
+                        "VALUES(?, 'choice', '外键测试题干', 'A', '408', 2, 'USER', ?, ?)", qid, ownerUid, ownerUid);
         return jdbc.queryForObject("SELECT id FROM studio_question WHERE qid=?", Long.class, qid);
     }
 
     private long insertView(String tag, String name) {
         String viewKey = "vfk-" + suffix + "-" + tag;
-        jdbc.update("INSERT INTO studio_view_def(view_key, name, scope_type) VALUES(?, ?, 'SYSTEM')", viewKey, name);
+        jdbc.update("INSERT INTO studio_view_def(view_key, name, scope_type, uid) VALUES(?, ?, 'USER', ?)", viewKey, name, ownerUid);
         return jdbc.queryForObject("SELECT id FROM studio_view_def WHERE view_key=?", Long.class, viewKey);
     }
 
@@ -124,7 +125,7 @@ class ViewItemQuestionForeignKeyMySqlTest {
     }
 
     private void asAdmin() {
-        String uid = "vfku" + suffix;
+        String uid = ownerUid;
         StudioPrincipal principal = new StudioPrincipal(uid, "fk-test-admin", uid, "", true,
                 List.of("study:self", "content:read", "content:write", "system:admin"));
         SecurityContextHolder.getContext().setAuthentication(

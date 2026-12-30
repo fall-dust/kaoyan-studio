@@ -222,7 +222,7 @@ onMounted(() => { loadSubjects() })
       <p style="margin:0 0 8px">确定删除科目 <b>「{{ pendingDelete?.name }}」</b>（{{ pendingDelete?.code }}）吗？</p>
       <p class="muted" style="font-size:12px; margin:0">该科目当前没有你的本地题目或本人空间引用。删除后不可恢复，需要你手动重新创建。</p>
       <p v-if="pendingDelete?.otherSpaceRefs?.length" class="muted" style="font-size:12px; margin:8px 0 0; line-height:1.6">
-        注：以下公共/共享空间也引用了此科目代码（{{ pendingDelete.otherSpaceRefs.join('、') }}），删除你的科目不会影响这些空间与公共题。
+        注：以下公共/共享空间也引用了此科目代码（{{ pendingDelete.otherSpaceRefs.join('、') }}），删除你的科目不会影响这些空间与已挂号题目。
       </p>
       <template #footer>
         <NSpace justify="end">

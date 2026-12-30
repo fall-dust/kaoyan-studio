@@ -192,51 +192,54 @@ class SharingClosedLoopMySqlTest {
         List<Long> cLocalIds = (List<Long>) impCNoTags.get("localQuestionIds");
         assertEquals(0, count("SELECT COUNT(*) FROM studio_question_tag WHERE uid=? AND question_id IN (?,?)", uidC, cLocalIds.get(0), cLocalIds.get(1)));
 
-        // C 分两次勾选引入（先第1项再第2项）到同一目标库：逐项幂等，不同题目不串用
+        // C 分两次勾选引入（先第1项再第2项）到同一目标库：一题一库下新建库不复用其它库的本地题，目标库内幂等
         as(uidC, false);
         long itemId0 = ((Number) items.get(0).get("itemId")).longValue();
         long itemId1 = ((Number) items.get(1).get("itemId")).longValue();
         Map<String, Object> cFirst = packs.importPack(packUid, Map.of("targetMode", "NEW_BANK", "bankName", "C的引入库", "itemIds", List.of(itemId0)));
         long bankC = ((Number) cFirst.get("localBankId")).longValue();
-        // 默认开启跨题库防重：itemId0 已被 C 引入过，即使换新建题库也直接复用原本地副本，不重复建题
-        assertEquals(0, cFirst.get("createdCount"));
-        assertEquals(1, cFirst.get("reusedCount"));
-        assertEquals(cLocalIds.get(0), jdbc.queryForObject("SELECT question_id FROM studio_bank_item WHERE bank_id=? LIMIT 1", Long.class, bankC));
+        // 一题一库：itemId0 已在 C无标签引入 库，新建题库时不再跨库复用/挪出，改为新建本地副本
+        assertEquals(1, cFirst.get("createdCount"));
+        assertEquals(0, cFirst.get("reusedCount"));
+        long cCopy0InBankC = jdbc.queryForObject("SELECT question_id FROM studio_bank_item WHERE bank_id=? LIMIT 1", Long.class, bankC);
+        assertNotEquals(cLocalIds.get(0), cCopy0InBankC, "NEW_BANK 新建副本，不得把原库题目挪过来");
         Map<String, Object> cSecond = packs.importPack(packUid, Map.of("targetMode", "EXISTING_BANK", "bankId", bankC, "itemIds", List.of(itemId0, itemId1)));
-        assertEquals(0, cSecond.get("createdCount"), "itemId1 此前在 C无标签引入 库已建过本地题，跨库默认复用");
-        assertEquals(2, cSecond.get("reusedCount"));
-        assertEquals(2, count("SELECT COUNT(*) FROM studio_bank_item WHERE bank_id=?", bankC), "C的引入库应装入复用的两道题");
-        assertEquals(2, count("SELECT COUNT(*) FROM studio_question WHERE uid=? AND scope_type='USER'", uidC), "C 跨库重复引入后总本地题数仍为 2，未膨胀");
+        assertEquals(1, cSecond.get("createdCount"), "itemId1 仅在 C无标签引入 库，目标库 bankC 内没有，应新建副本");
+        assertEquals(1, cSecond.get("reusedCount"), "itemId0 已在 bankC 内，直接复用");
+        assertEquals(2, count("SELECT COUNT(*) FROM studio_bank_item WHERE bank_id=?", bankC), "C的引入库应装入两道题");
+        assertEquals(4, count("SELECT COUNT(*) FROM studio_question WHERE uid=? AND scope_type='USER'", uidC), "C 本地题数：原两题 + bankC 内两道新建副本");
+        List<Long> cBankCIds = jdbc.queryForList("SELECT question_id FROM studio_bank_item WHERE bank_id=? ORDER BY id", Long.class, bankC);
 
-        // 显式 dedupe=false 时允许强制再复制一份新题；预览接口与实际引入一致
+        // 一题一库下 NEW_BANK 永远新建副本；换库预览接口与实际引入一致
         as(uidB, false);
         Map<String, Object> crossBankPreview = packs.previewImport(packUid, Map.of("targetMode", "NEW_BANK", "bankName", "B第二库"));
-        assertEquals(0, crossBankPreview.get("createCount"), "B 已引入过整包，换库预览新建数应为 0");
-        assertEquals(2, crossBankPreview.get("reuseCount"), "B 换库预览应全部复用已有本地副本");
+        assertEquals(2, crossBankPreview.get("createCount"), "B 换新库预览应全部新建副本，不得跨库复用 bankB 内题目");
+        assertEquals(0, crossBankPreview.get("reuseCount"), "目标新库为空，无库内复用");
         long totalBeforeB2 = count("SELECT COUNT(*) FROM studio_question WHERE uid=?", uidB);
         Map<String, Object> bCrossBank = packs.importPack(packUid, Map.of("targetMode", "NEW_BANK", "bankName", "B第二库"));
-        assertEquals(0, bCrossBank.get("createdCount"));
-        assertEquals(2, bCrossBank.get("reusedCount"));
-        assertEquals(totalBeforeB2, count("SELECT COUNT(*) FROM studio_question WHERE uid=?", uidB), "跨库默认复用不得新建重复本地题");
+        assertEquals(2, bCrossBank.get("createdCount"));
+        assertEquals(0, bCrossBank.get("reusedCount"));
+        assertEquals(totalBeforeB2 + 2, count("SELECT COUNT(*) FROM studio_question WHERE uid=?", uidB), "跨库导入新建副本");
         Map<String, Object> bForceCopy = packs.importPack(packUid, Map.of("targetMode", "EXISTING_BANK", "bankId", bankB, "dedupe", false));
-        assertEquals(2, bForceCopy.get("createdCount"), "显式关闭去重时才允许强制新建副本");
+        assertEquals(2, bForceCopy.get("createdCount"), "显式关闭去重时在目标库内强制新建副本");
         Map<String, Object> emptyPreview = packs.previewImport(packUid, Map.of("targetMode", "NEW_BANK", "itemIds", List.of()));
         assertEquals(0, emptyPreview.get("selectedCount"));
 
-        // 跨包同内容去重（含带图题图片被复制到不同 packUid 目录的场景）：C 原封不动引入过两题，
-        // A 把同样两题另发一个新包后，C 引入新包应全部按内容指纹复用，不新建本地题
+        // 跨包同内容去重（含带图题图片被复制到不同 packUid 目录的场景）：C 的 bankC 内已有同内容题，
+        // A 把同样两题另发一个新包后，C 向同一目标库 bankC 引入新包应全部按内容指纹复用库内题，不新建本地题
         as(uidA, false);
         Map<String, Object> pub2 = new LinkedHashMap<>();
         pub2.put("title", "同题补发新包"); pub2.put("questionIds", List.of(q1, q2)); pub2.put("confirmPublic", true);
         Map<String, Object> pack2 = packs.publish(pub2);
         as(uidC, false);
-        Map<String, Object> preview2 = packs.previewImport(String.valueOf(pack2.get("packUid")), Map.of("targetMode", "NEW_BANK"));
+        Map<String, Object> preview2 = packs.previewImport(String.valueOf(pack2.get("packUid")), Map.of("targetMode", "EXISTING_BANK", "bankId", bankC));
         assertEquals(0, preview2.get("createCount"));
-        assertEquals(2, preview2.get("reusedSimilarCount"), "不同包（含不同共享目录题图）里的同内容题应识别为本地同内容复用");
-        Map<String, Object> imp2 = packs.importPack(String.valueOf(pack2.get("packUid")), Map.of("targetMode", "NEW_BANK", "bankName", "C跨包同题库"));
+        assertEquals(2, preview2.get("reusedSimilarCount"), "不同包（含不同共享目录题图）里的同内容题应识别为目标库内已有同内容复用");
+        Map<String, Object> imp2 = packs.importPack(String.valueOf(pack2.get("packUid")), Map.of("targetMode", "EXISTING_BANK", "bankId", bankC));
         assertEquals(0, imp2.get("createdCount"));
         assertEquals(2, imp2.get("reusedSimilarCount"));
-        assertEquals(List.of(cLocalIds.get(0), cLocalIds.get(1)), imp2.get("localQuestionIds"));
+        assertEquals(new HashSet<>(cBankCIds), new HashSet<>((List<Long>) imp2.get("localQuestionIds")));
+        assertEquals(4, count("SELECT COUNT(*) FROM studio_question WHERE uid=?", uidC), "复用库内题后 C 本地题数不变");
 
         // 已删除题库的残留题本体（仍留有 studio_question 行、供撤回恢复用，但已不属于任何现存题库）不算「本地已有题」
         as(uidC, false);
@@ -449,55 +452,65 @@ class SharingClosedLoopMySqlTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void importDedupeReusesSystemQuestionAlreadyInUserBank() {
+    void importSingleBankRuleCopiesIntoNewBankAndReusesOnlyTargetBank() {
         subjectDictService.seedDefaultsForUser(uidA);
+        subjectDictService.seedDefaultsForUser(uidB);
+        subjectDictService.seedDefaultsForUser(uidC);
         as(uidA, false);
-        Map<String, Object> sysRow = jdbc.queryForList("SELECT id, stem_md FROM studio_question WHERE scope_type='SYSTEM' AND stem_md NOT LIKE '%/uploads/%' ORDER BY id LIMIT 1").get(0);
-        long sysQid = ((Number) sysRow.get("id")).longValue();
-
-        jdbc.update("INSERT INTO studio_bank(name, code, kind, scope_type, uid, builtin) VALUES(?, ?, 'CUSTOM', 'USER', ?, 0)",
-                "本人系统题源库" + suffix, "sb" + suffix, uidA);
-        long sourceBankId = jdbc.queryForObject("SELECT id FROM studio_bank WHERE code=?", Long.class, "sb" + suffix);
-        jdbc.update("INSERT INTO studio_bank_item(bank_id, question_id, sort_order, created_by) VALUES(?, ?, 1, ?)", sourceBankId, sysQid, uidA);
+        long qA = createLocalQuestion(uidA, "一题一库引入规则测试题" + suffix, "A", "408", null);
 
         Map<String, Object> req = new LinkedHashMap<>();
-        req.put("title", "本人系统题复用测试" + suffix);
-        req.put("questionIds", List.of(sysQid));
+        req.put("title", "一题一库引入测试" + suffix);
+        req.put("questionIds", List.of(qA));
         req.put("confirmPublic", true);
         String packUid = String.valueOf(packs.publish(req).get("packUid"));
 
-        Map<String, Object> plan = packs.previewImport(packUid, Map.of("targetMode", "NEW_BANK", "dedupe", true));
-        assertEquals(0, ((Number) plan.get("createCount")).intValue(), "本人名下题库已收录的 SYSTEM 原题不应再提示复制新建");
-        assertEquals(1, ((Number) plan.get("reuseCount")).intValue());
-        assertEquals(sysQid, ((Map<String, Object>) ((List<?>) plan.get("itemActions")).get(0)).get("existingQuestionId"));
-
-        Map<String, Object> imp = packs.importPack(packUid, Map.of("targetMode", "NEW_BANK"));
-        assertEquals(0, ((Number) imp.get("createdCount")).intValue());
-        assertEquals(1, ((Number) imp.get("reusedCount")).intValue());
-        long targetBankId = ((Number) imp.get("localBankId")).longValue();
-        assertEquals(1, count("SELECT COUNT(*) FROM studio_bank_item WHERE bank_id=? AND question_id=?", targetBankId, sysQid));
-        assertEquals(0, count("SELECT COUNT(*) FROM studio_question WHERE scope_type='USER' AND uid=?", uidA), "不应额外生成 USER 副本题行");
-
-        // 复用 SYSTEM 公共题的引入同样算「已引入」：已引入标记、我的引入、隐藏已引入同一口径
-        Map<String, Object> d = packs.detail(packUid);
-        assertEquals(Boolean.TRUE, d.get("imported"), "复用的 SYSTEM 题仍在本人的现存题库里，应算已引入");
-        List<Map<String, Object>> myImports = (List<Map<String, Object>>) d.get("myImports");
-        assertEquals(1, myImports.size());
-        assertEquals(1, ((Number) myImports.get(0).get("copiedCount")).intValue());
-        String packTitle = "本人系统题复用测试" + suffix;
-        Map<String, Object> shown = packs.market(packTitle, null, null, false, "latest", 1, 20);
-        assertEquals(1, ((Number) shown.get("total")).intValue());
-        assertEquals(0, ((Number) packs.market(packTitle, null, null, true, "latest", 1, 20).get("total")).intValue(),
-                "只看未引入的：复用 SYSTEM 题的引入也要隐藏该包");
-
-        // 另一位用户没引入过：照常显示，且被隐藏已引入过滤掉的是「引入者」而不是所有人
+        // 首次 NEW_BANK：新建副本进入新库
         as(uidB, false);
+        Map<String, Object> imp1 = packs.importPack(packUid, Map.of("targetMode", "NEW_BANK", "bankName", "B基础库"));
+        assertEquals(1, imp1.get("createdCount"));
+        assertEquals(0, imp1.get("reusedCount"));
+        long bankB1 = ((Number) imp1.get("localBankId")).longValue();
+        long copy1 = ((List<Long>) imp1.get("localQuestionIds")).get(0);
+
+        // 一题一库：NEW_BANK 永远新建副本，即便本地其它库已有同内容题也不跨库复用/移动
+        Map<String, Object> previewNew = packs.previewImport(packUid, Map.of("targetMode", "NEW_BANK", "bankName", "B第二库"));
+        assertEquals(1, previewNew.get("createCount"));
+        assertEquals(0, previewNew.get("reuseCount"));
+        Map<String, Object> impNew = packs.importPack(packUid, Map.of("targetMode", "NEW_BANK", "bankName", "B第二库"));
+        assertEquals(1, impNew.get("createdCount"));
+        assertEquals(0, impNew.get("reusedCount"));
+        long bankB2 = ((Number) impNew.get("localBankId")).longValue();
+        long copy2 = ((List<Long>) impNew.get("localQuestionIds")).get(0);
+        assertNotEquals(copy1, copy2);
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_bank_item WHERE bank_id=? AND question_id=?", bankB1, copy1));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_bank_item WHERE bank_id=? AND question_id=?", bankB2, copy2));
+        assertEquals(2, count("SELECT COUNT(*) FROM studio_question WHERE scope_type='USER' AND uid=?", uidB));
+
+        // 向已有目标库引入：仅复用目标库内本人私有题
+        Map<String, Object> impExisting = packs.importPack(packUid, Map.of("targetMode", "EXISTING_BANK", "bankId", bankB1));
+        assertEquals(0, impExisting.get("createdCount"));
+        assertEquals(1, impExisting.get("reusedCount"));
+        assertEquals(List.of(copy1), impExisting.get("localQuestionIds"));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_bank_item WHERE bank_id=? AND question_id=?", bankB1, copy1));
+
+        // 引入状态口径：库内仍有副本即已引入
+        Map<String, Object> d = packs.detail(packUid);
+        assertEquals(Boolean.TRUE, d.get("imported"));
+        assertFalse(((List<?>) d.get("myImports")).isEmpty());
+        String packTitle = "一题一库引入测试" + suffix;
+        assertEquals(1, ((Number) packs.market(packTitle, null, null, false, "latest", 1, 20).get("total")).intValue());
+        assertEquals(0, ((Number) packs.market(packTitle, null, null, true, "latest", 1, 20).get("total")).intValue(),
+                "只看未引入的：已引入的包应隐藏");
+
+        // 另一位用户没引入过：照常显示，已引入过滤只作用于引入者
+        as(uidC, false);
         assertEquals(Boolean.FALSE, packs.detail(packUid).get("imported"));
         assertEquals(1, ((Number) packs.market(packTitle, null, null, true, "latest", 1, 20).get("total")).intValue());
 
-        // 本人两个题库里都不再包含该 SYSTEM 题后，才不再算已引入
-        as(uidA, false);
-        jdbc.update("DELETE FROM studio_bank_item WHERE question_id=? AND bank_id IN (?,?)", sysQid, sourceBankId, targetBankId);
+        // 本人两个题库都不再包含该包本地副本后，重新算未引入
+        as(uidB, false);
+        jdbc.update("DELETE FROM studio_bank_item WHERE question_id IN (?,?)", copy1, copy2);
         Map<String, Object> after = packs.detail(packUid);
         assertEquals(Boolean.FALSE, after.get("imported"));
         assertEquals(List.of(), after.get("myImports"));
@@ -593,9 +606,9 @@ class SharingClosedLoopMySqlTest {
         p2Req.put("confirmPublic", true);
         String p2Uid = String.valueOf(packs.publish(p2Req).get("packUid"));
 
-        // 预览：跨包按内容指纹全部复用，能补齐出处的复用题=2，答案差异=2 且可更新=2，新增待补标签挂接数=2（旧标签已在本地不算增量）
+        // 预览：向已有 bankB1 引入时按内容指纹全部复用库内题，能补齐出处的复用题=2，答案差异=2 且可更新=2，新增待补标签挂接数=2（旧标签已在本地不算增量）
         as(uidB, false);
-        Map<String, Object> pv = packs.previewImport(p2Uid, Map.of("targetMode", "NEW_BANK", "syncTags", true));
+        Map<String, Object> pv = packs.previewImport(p2Uid, Map.of("targetMode", "EXISTING_BANK", "bankId", bankB1, "syncTags", true));
         assertEquals(0, pv.get("createCount"));
         assertEquals(2, pv.get("reuseCount"));
         assertEquals(2, pv.get("reuseSourceFillCount"));
@@ -606,8 +619,8 @@ class SharingClosedLoopMySqlTest {
         assertEquals(6, acts.get(0).get("sourceFillCount"), "b1 六个出处字段全空均可补");
         assertEquals(4, acts.get(1).get("sourceFillCount"), "b2 仅板块/分部/小问/出处备注四列空可补，教材和章节已有值不覆盖");
 
-        // 默认引入（不勾答案更新，勾标签同步）：补空出处 + 标签并集，但答案解析满分保持本地原样
-        Map<String, Object> imp2 = packs.importPack(p2Uid, Map.of("targetMode", "NEW_BANK", "bankName", "B次包默认库", "syncTags", true));
+        // 默认引入（不勾答案更新，勾标签同步）：向 bankB1 引入，补空出处 + 标签并集，但答案解析满分保持本地原样
+        Map<String, Object> imp2 = packs.importPack(p2Uid, Map.of("targetMode", "EXISTING_BANK", "bankId", bankB1, "syncTags", true));
         assertEquals(0, imp2.get("createdCount"));
         assertEquals(2, imp2.get("reusedCount"));
         assertEquals(2, imp2.get("sourceFilledCount"));
@@ -634,7 +647,7 @@ class SharingClosedLoopMySqlTest {
         assertEquals(Set.of("乙旧标签", "乙新标签"), new HashSet<>(jdbc.queryForList("SELECT t.name FROM studio_question_tag qt JOIN studio_tag t ON t.id=qt.tag_id AND t.uid=qt.uid WHERE qt.uid=? AND qt.question_id=?", String.class, uidB, b2)));
 
         // 显式勾选 updateBodyDiff=true 再次引入：答案/解析/满分与模块快照更新，题干与标签并集保持不变
-        Map<String, Object> imp3 = packs.importPack(p2Uid, Map.of("targetMode", "NEW_BANK", "bankName", "B次包更新答案库", "updateBodyDiff", true, "syncTags", true));
+        Map<String, Object> imp3 = packs.importPack(p2Uid, Map.of("targetMode", "EXISTING_BANK", "bankId", bankB1, "updateBodyDiff", true, "syncTags", true));
         assertEquals(2, imp3.get("reusedCount"));
         assertEquals(2, imp3.get("bodyUpdatedCount"));
         Map<String, Object> b1After = jdbc.queryForMap("SELECT stem_md AS stem, answer_md AS ans, analysis_md AS ana, max_score AS ms FROM studio_question WHERE id=?", b1);
@@ -645,39 +658,27 @@ class SharingClosedLoopMySqlTest {
         assertEquals(10, ((BigDecimal) jdbc.queryForObject("SELECT max_score FROM studio_question WHERE id=?", BigDecimal.class, b2)).intValue());
         assertEquals("B自己的教材", jdbc.queryForObject("SELECT book_name FROM studio_question WHERE id=?", String.class, b2));
 
-        // SYSTEM 公共题安全边界：即使勾选 updateBodyDiff=true 也不原地改写公共题行；按用户 uid 补挂标签允许
-        as(uidA, true);
-        Question sysQ = new Question();
-        sysQ.setQType("choice"); sysQ.setStemMd("公共题复用保护" + suffix); sysQ.setOpts(List.of("A. 甲", "B. 乙"));
-        sysQ.setAnswerMd("B"); sysQ.setAnalysisMd("公共新版解析"); sysQ.setMaxScore(new BigDecimal("6"));
-        sysQ.setBookName("公共题包内出处"); sysQ.setQid("SYS-REUSE-" + suffix);
-        sysQ.setSubjectCode("408"); sysQ.setSubjectCodeProvided(true);
-        long sysId = questionService.saveQuestion(sysQ, null, null).getId();
-        jdbc.update("UPDATE studio_question SET scope_type='SYSTEM', uid=NULL WHERE id=?", sysId);
-        long sysTag = tagService.mapOrCreateMyTag(uidA, "公共题包标签", "共享考点", "#336699").tagId();
-        tagService.attachTagLink(uidA, sysId, sysTag);
-        Map<String, Object> p3Req = new LinkedHashMap<>();
-        p3Req.put("title", "公共题复用保护包"); p3Req.put("questionIds", List.of(sysId));
-        p3Req.put("optionalFields", List.of("bookName")); p3Req.put("confirmPublic", true);
-        String p3Uid = String.valueOf(packs.publish(p3Req).get("packUid"));
-
-        // 模拟 B 题库里收录的 SYSTEM 题本地行比包快照旧（且 book_name 为空）
-        jdbc.update("UPDATE studio_question SET book_name=NULL, answer_md='A', analysis_md='本地公共旧解析', max_score=2 WHERE id=?", sysId);
+        // 一题一库：向新建题库引入 p2 时不得跨库复用/挪动 bankB1 内的 b1/b2，改为新建两道本地副本，原库题目保持不变
         as(uidB, false);
-        jdbc.update("INSERT INTO studio_bank_item(bank_id, question_id, sort_order, created_by) VALUES(?,?,90,?)", bankB1, sysId, uidB);
-        Map<String, Object> pvSys = packs.previewImport(p3Uid, Map.of("targetMode", "NEW_BANK", "updateBodyDiff", true));
-        assertEquals(1, pvSys.get("reuseCount"));
-        assertEquals(0, pvSys.get("updateableBodyDiffCount"), "SYSTEM 题不计入可原地更新数");
-        assertEquals(1, pvSys.get("bodyDiffCount"));
-        Map<String, Object> impSys = packs.importPack(p3Uid, Map.of("targetMode", "NEW_BANK", "bankName", "B复用公共题库", "updateBodyDiff", true, "syncTags", true));
-        assertEquals(0, impSys.get("sourceFilledCount"));
-        assertEquals(0, impSys.get("bodyUpdatedCount"));
-        Map<String, Object> sysAfter = jdbc.queryForMap("SELECT book_name AS book, answer_md AS ans, analysis_md AS ana, max_score AS ms FROM studio_question WHERE id=?", sysId);
-        assertEquals(null, sysAfter.get("book"), "SYSTEM 题出处不被写回");
-        assertEquals("A", sysAfter.get("ans"), "SYSTEM 公共题答案不被原地改写");
-        assertEquals("本地公共旧解析", sysAfter.get("ana"));
-        assertEquals(0, ((BigDecimal) sysAfter.get("ms")).compareTo(new BigDecimal("2")));
-        assertEquals(1, count("SELECT COUNT(*) FROM studio_question_tag qt JOIN studio_tag t ON t.id=qt.tag_id WHERE qt.uid=? AND qt.question_id=? AND t.name=?", uidB, sysId, "公共题包标签"), "按接收者 uid 补挂标签到公共题是安全的个人级关系");
+        Map<String, Object> pvOther = packs.previewImport(p2Uid, Map.of("targetMode", "NEW_BANK", "bankName", "B第二库"));
+        assertEquals(2, pvOther.get("createCount"));
+        assertEquals(0, pvOther.get("reuseCount"));
+        Map<String, Object> impOther = packs.importPack(p2Uid, Map.of("targetMode", "NEW_BANK", "bankName", "B第二库", "syncTags", true));
+        assertEquals(2, impOther.get("createdCount"));
+        assertEquals(0, impOther.get("reusedCount"));
+        long bankB2 = ((Number) impOther.get("localBankId")).longValue();
+        List<Long> otherIds = (List<Long>) impOther.get("localQuestionIds");
+        assertFalse(otherIds.contains(b1));
+        assertFalse(otherIds.contains(b2));
+        assertEquals(2, count("SELECT COUNT(*) FROM studio_bank_item WHERE bank_id=?", bankB2));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_bank_item WHERE bank_id=? AND question_id=?", bankB1, b1));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_bank_item WHERE bank_id=? AND question_id=?", bankB1, b2));
+        assertEquals(4, count("SELECT COUNT(*) FROM studio_question WHERE uid=? AND scope_type='USER'", uidB));
+        assertEquals(5, ((BigDecimal) jdbc.queryForObject("SELECT max_score FROM studio_question WHERE id=?", BigDecimal.class, b1)).intValue(),
+                "原库 b1 题目不因他库副本引入被改动");
+        assertEquals("B自己的教材", jdbc.queryForObject("SELECT book_name FROM studio_question WHERE id=?", String.class, b2));
+        assertEquals("新版教材", jdbc.queryForObject("SELECT book_name FROM studio_question WHERE id=?", String.class, otherIds.get(1)),
+                "新建副本按包快照落库");
     }
 
     @Test

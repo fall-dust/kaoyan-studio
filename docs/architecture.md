@@ -25,10 +25,10 @@
 ## 2. 核心架构原则与铁律落点
 1. **单一真相源**：后端只读写 `kaoyan_studio` 关系表，彻底废除 `Vfs` / `documents` / `state_entry` 文档-KV 镜像与内存 Map 双写。纯 UI 临时筛选状态存浏览器 `localStorage`。
 2. **题库与视图彻底解耦、不按子系统隔离**：
-   - 题库只有 `bank` 一张表，3 种 `kind`：`WRONG`（全库唯一全局错题库）、`PAPER`（试卷同名库，名=试卷名）、`CUSTOM`（用户自建库）。**无 `subject` 隔离列**。
+   - 题库只有 `bank` 一张表，现行 `kind` 为 `PAPER`（试卷同名库，名=试卷名）和 `CUSTOM`（用户自建库），V73 已退役全局 `WRONG` 错题库壳。**无 `subject` 隔离列**。
    - 自定义分类 = `bank_group` **展示层收纳分组**（用户自定义名字、颜色、排序、折叠，可拖拽归组），只决定左侧列表怎么摆，不作数据或权限隔离。
-   - 归属只由 `bank_item(bank_id, question_id, sort_order)` 决定（联合唯一键，取消归属即删行+写 `undo_batch` 快照可回撤）；`question` 表不存 `paper_id` 归属外键，原卷出处仅作 `source_note` 小字备注。
-   - 全局错题库成员 = `question_user_meta`（`in_pool=1 AND pool_manual_out=0`）∪ 错题库 `bank_item` 手动补入成员。
+   - **题目彻底私有化（V74）**：所有题目一律为 `scope_type='USER'` 且归属 `uid` 用户本人，取消 `SYSTEM` 公共题与管理员跨用户读/改题特权；一题只能属于一个普通题库（`bank_item.question_id` 全局唯一，`bank_item(bank_id, question_id, sort_order)` 只保留一条归属记录），不归属任何题库即为「未分库」；换库走「移至题库」替换归属，取消归属即删行并写 `undo_batch` 快照可回撤；`question` 表不存 `paper_id` 归属外键，原卷出处仅作 `source_note` 小字备注。
+   - 错题池完全独立于题库：成员只认 `wrong_pool_item` 状态表（判错入池、手动移出留痕），不再写 `bank_item` 镜像，也不存在「错题库」这个容器。
    - 视图题目来源 = `view_bank`（挂载整库，跟随库成员）∪ `view_question`（跨库任选手动直挂题），按 `sort_order` 排序。
 3. **题卡与 Markdown**：题干/答案/解析/备注统一 Markdown 字段（内嵌原卷 HTML/SVG 标签原样保留以复刻阴影代码框、小问悬挂、复杂图示）；多图 `figures_json` 数组支持任意张 SVG/图片及自定义位置。`card_module` 固定模块 `is_fixed=1` 不可删，`card_module_field` 每内置槽恰好 1 个 `fallback=1`（Service 事务强校验）；改任一模块时后端校验联动字段。
 4. **首刷与二刷严格分表**：首刷判卷档案在 `answer_record`；二刷/复现/重做只写 `practice_attempt`（含多图传图 `images_json` 与 AI 复核 `ai_review_json`），**绝不回写首刷档案**。复现四态独立在 `drill_state`（仅 `UNSEEN`/`OK`/`WRONG`/`SKIP`）。每轮收口必须每题 `OK/WRONG` 或显式 `SKIP`，跳过可回撤。标签走 `tag_category`/`tag`/`question_tag` 关系表（同类同色、只显示标签名）。
@@ -71,7 +71,7 @@
 - 旧 48 张表不增删改、不重命名；旧系统 `8788` 继续运行至最终切换。迁移工具重跑前只清理 `studio_*` 业务表（绝不动 `studio_flyway_schema_history` 与旧表）。
 - 正式切换验收完成且用户确认后，旧表可统一归档；新表可选择保留 `studio_` 前缀或一次性去前缀。
 - **2026-12-29 终态**：旧系统已退役删除；V61 已清除 `kaoyan` 库内全部 33 张旧表（含旧 `flyway_schema_history`）与 4 张零引用 `z_archive_*` 表。当时保留的 `z_archive_studio_view_bank` / `z_archive_studio_view_question` 已于 **V69 一并删除**（复核确认无任何运行期读取方，历史撤回快照靠 `SnapshotStore.restore` 跳过未知表）。旧表数据清理前全量备份在 `数据备份/专项留档/遗留表清理-20261229/`，V69 删除的 5 张表备份在 `运行数据/kaoyan-studio/backups/表清理-20261230/`。
-- **全新空库初始化**：`backend/src/main/resources/db/init/01-schema.sql`（**V73 基线结构快照**，61 张业务表 + Flyway `BASELINE 73` 记录）与 `02-seed.sql`（内置角色、11 项权限及 25 条角色-权限矩阵）；`V1..V73` 迁移基于旧系统数据演进，空库不要直接从 V1 执行，后续结构变更继续追加 `V74+`。每次新增迁移落地后必须重新导出该快照并同步 baseline 版本号（约定见 `db/init/README.md`）。
+- **全新空库初始化**：`backend/src/main/resources/db/init/01-schema.sql`（**V74 基线结构快照**，61 张业务表 + Flyway `BASELINE 74` 记录）与 `02-seed.sql`（内置角色、11 项权限及 25 条角色-权限矩阵）；`V1..V74` 迁移基于旧系统数据演进，空库不要直接从 V1 执行，后续结构变更继续追加 `V75+`。每次新增迁移落地后必须重新导出该快照并同步 baseline 版本号（约定见 `db/init/README.md`）。
 
 ## 5. 端口与切换策略
 - 新后端开发/验收端口 **8789**（旧 8788 全程不动）；前端 Vite 开发端口 **5188** 代理 `/api` 到 8789。

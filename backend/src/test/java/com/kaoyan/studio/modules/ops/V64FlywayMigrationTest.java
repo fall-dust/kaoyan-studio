@@ -65,11 +65,11 @@ class V64FlywayMigrationTest {
     }
 
     @Test
-    void freshInitBaseline73PlusFlywayAndV64BackfillIdempotent() throws Exception {
+    void freshInitBaseline74PlusFlywayAndV64BackfillIdempotent() throws Exception {
         String db = "bg_sandbox_v64";
         createDb(db);
         try {
-            // 路径 1：全新空库导入 V73 基线 01-schema.sql（已含 V62/V63/V64 的终态结构），
+            // 路径 1：全新空库导入 V74 基线 01-schema.sql（已含 V62/V63/V64 与 V74 的终态结构），
             // Flyway 必须只认这条 BASELINE 记录、不再重跑任何历史迁移
             importBaseline(db);
             flyway(db).migrate();
@@ -86,8 +86,18 @@ class V64FlywayMigrationTest {
                         baselineVersion = rs.getString("version");
                     }
                 }
-                assertEquals(1, rows, "V73 基线之上不应再追加任何迁移记录（否则说明基线版本号与最新迁移不一致）");
-                assertEquals("73", baselineVersion, "基线记录版本必须等于最新迁移版本 73");
+                assertEquals(1, rows, "V74 基线之上不应再追加任何迁移记录（否则说明基线版本号与最新迁移不一致）");
+                assertEquals("74", baselineVersion, "基线记录版本必须等于最新迁移版本 74");
+
+                ResultSet ukBi = st.executeQuery("SELECT COUNT(*) FROM information_schema.STATISTICS "
+                        + "WHERE TABLE_SCHEMA='" + db + "' AND TABLE_NAME='studio_bank_item' "
+                        + "AND INDEX_NAME='uk_bank_item_question' AND NON_UNIQUE=0");
+                assertTrue(ukBi.next() && ukBi.getInt(1) == 1,
+                        "基线内必须已有 uk_bank_item_question 唯一索引（一题一库数据库兜底）");
+                ResultSet qScopeDefault = st.executeQuery("SELECT COLUMN_DEFAULT FROM information_schema.COLUMNS "
+                        + "WHERE TABLE_SCHEMA='" + db + "' AND TABLE_NAME='studio_question' AND COLUMN_NAME='scope_type'");
+                assertTrue(qScopeDefault.next() && "USER".equals(qScopeDefault.getString(1)),
+                        "基线内题目 scope_type 默认值应为 USER（题目彻底私有化）");
 
                 // V64 的结构已随基线落库：后台任务状态表、生成列唯一索引、精讲 run 外键规则
                 ResultSet gen = st.executeQuery("SELECT EXTRA FROM information_schema.COLUMNS "
@@ -172,7 +182,8 @@ class V64FlywayMigrationTest {
                 st.execute("INSERT INTO studio_bank(id, code, name, kind, scope_type, uid) VALUES "
                         + "(92001, 'w1', '错题库', 'WRONG', 'USER', 'u_v73'),"
                         + "(92002, 'n1', '普通库', 'CUSTOM', 'USER', 'u_v73')");
-                st.execute("INSERT INTO studio_bank_item(bank_id, question_id) VALUES (92001,91001),(92001,91002),(92002,91002)");
+                // V74 起一题一库：同一道题不能同时挂在两个题库（数据库唯一索引兜底）
+                st.execute("INSERT INTO studio_bank_item(bank_id, question_id) VALUES (92001,91001),(92002,91002)");
                 st.execute("INSERT INTO studio_wrong_pool_item(uid, question_id, status, source) VALUES ('u_v73',91001,'IN','DRILL')");
                 st.execute("INSERT INTO studio_view_source(view_id, bank_id) VALUES (93001, 92001)");
                 st.execute("INSERT INTO studio_menu_node(subsystem_id, scope_type, title, short_label, view_key, node_type, sort_order) VALUES "

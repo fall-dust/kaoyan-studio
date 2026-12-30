@@ -27,8 +27,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * 共享边界真实 MySQL 验证（默认跳过，KAOYAN_RUN_DB_TESTS=true 时运行）：
- * 1) 私有 USER 题不因挂载进公共库而跨用户可读；
- * 2) 挂载进本人视图的 SYSTEM 题在移出来源库后仍可读；
+ * 1) 私有 USER 题不因挂载进平台题库而跨用户可读（题目 V74 起彻底私有化）；
+ * 2) 挂载进本人视图的本人私有题在移出来源库后仍可读；
  * 3) 共享包发布强制 confirmPublic 与字段白名单、缺图拒绝发布并清理已复制文件、不可读题不能越权发布。
  */
 @SpringBootTest
@@ -112,20 +112,21 @@ class ShareReadinessBoundaryMySqlTest {
     }
 
     @Test
-    void viewMountedSystemQuestionSurvivesSourceRemovalAndBrokenSourceIsSkipped() {
-        long sysQ = insertSystemQuestion("viewq", "408");
-        long sysBank = insertBank("src-sysbank", "SYSTEM", null);
-        jdbc.update("INSERT INTO studio_bank_item(bank_id, question_id, sort_order) VALUES(?,?,10)", sysBank, sysQ);
+    void viewMountedPrivateQuestionSurvivesSourceRemovalAndBrokenSourceIsSkipped() {
+        subjectDictService.seedDefaultsForUser(uidA);
+        asUser(uidA, false);
+        long q = createPrivateQuestionAsA();
+        long privBank = insertBank("src-privbank", "USER", uidA);
+        jdbc.update("INSERT INTO studio_bank_item(bank_id, question_id, sort_order) VALUES(?,?,10)", privBank, q);
 
         jdbc.update("INSERT INTO studio_view_def(view_key, name, scope_type, uid) VALUES(?,?, 'USER', ?)", prefix + "v1", "快照测试视图", uidA);
         Long viewId = jdbc.queryForObject("SELECT id FROM studio_view_def WHERE view_key=?", Long.class, prefix + "v1");
-        jdbc.update("INSERT INTO studio_view_item(view_id, question_id, sort_order) VALUES(?,?,10)", viewId, sysQ);
-        jdbc.update("INSERT INTO studio_view_source(view_id, bank_id) VALUES(?,?)", viewId, sysBank);
+        jdbc.update("INSERT INTO studio_view_item(view_id, question_id, sort_order) VALUES(?,?,10)", viewId, q);
+        jdbc.update("INSERT INTO studio_view_source(view_id, bank_id) VALUES(?,?)", viewId, privBank);
 
-        asUser(uidA, false);
-        assertTrue(guard.filterReadableIds(List.of(sysQ)).contains(sysQ));
-        jdbc.update("DELETE FROM studio_bank WHERE id=?", sysBank);
-        assertTrue(guard.filterReadableIds(List.of(sysQ)).contains(sysQ));
+        assertTrue(guard.filterReadableIds(List.of(q)).contains(q));
+        jdbc.update("DELETE FROM studio_bank WHERE id=?", privBank);
+        assertTrue(guard.filterReadableIds(List.of(q)).contains(q));
         assertEquals(1, viewService.listItems(viewId).size());
 
         long bPrivBank = insertBank("b-priv-for-src", "USER", uidB);
@@ -196,13 +197,6 @@ class ShareReadinessBoundaryMySqlTest {
         q.setAnswerMd("A"); q.setSubjectCode("408"); q.setSubjectCodeProvided(true);
         q.setMeta(Map.of("notes", "A的私有批注")); q.setMaxScore(new BigDecimal("2"));
         return questionService.saveQuestion(q, null, null).getId();
-    }
-
-    private long insertSystemQuestion(String tag, String subjectCode) {
-        String qid = "Q" + prefix + tag;
-        jdbc.update("INSERT INTO studio_question(qid, q_type, stem_md, answer_md, subject_code, max_score, scope_type, created_by) VALUES(?,?,?, 'A', ?, 2, 'SYSTEM', ?)",
-                qid, "choice", "SYSTEM-" + tag + "-" + suffix, subjectCode, adminUid);
-        return jdbc.queryForObject("SELECT id FROM studio_question WHERE qid=?", Long.class, qid);
     }
 
     private long insertBank(String codeTag, String scope, String uid) {

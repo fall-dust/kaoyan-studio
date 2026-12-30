@@ -37,7 +37,7 @@ import java.util.regex.Pattern;
  * 统一共享包：市场里只有共享包。一次发布 = 一个不可变包（标题、简介、包级标签、任意 1..N 道题）。
  * 引入 = 复制：默认开启防重（本包历史已引入项跨目标题库复用 + 题干/选项内容指纹相同的本地题复用），
  * 复用时只把已有本地题加入目标题库，不重复建题；本人本地私有题额外「只补不改」：补空出处字段、标签按并集补挂，
- * 答案/解析/满分有差异时仅在显式勾选后更新（SYSTEM 公共题永不原地改写）；去重关闭或为本地没有的新题时复制为本地 USER 题。
+ * 答案/解析/满分有差异时仅在显式勾选后更新；引入复用仅限「目标题库内」的本人私有题（一题一库），其它题库的同内容题不复用也不移动，改为复制为本地副本。
  * 撤回只停止新引入与公开访问，不影响已复制题目。
  * 包的基本信息（标题、简介、包级标签）是展示元数据，作者可随时修改；题目快照本身不可变。
  * 撤回后允许原样重新上架（同一份不可变快照恢复公开）；想改题目内容只能以旧包为底新建新包（新 packUid）。
@@ -210,12 +210,10 @@ public class SharePackService {
         return out;
     }
 
-    // 引入项仍有效：引入指向的题仍存在于引入者本人的任一现存题库中。
-    // 同时覆盖两种题本体：本人 USER 私有题（引入时复制新建或复用了自己的私有题），以及引入时复用的 SYSTEM 公共题
-    // （SYSTEM 题 uid 为空、归属不算个人，只要被加进本人题库就算本地已有；不能再用 q.uid=i.uid 把它排除掉）。
+    // 引入项仍有效：引入指向的题仍是引入者本人的 USER 私有题，且仍挂在本人任一现存题库中（题目已全部私有化，无 SYSTEM 公共题）。
     private static final String LIVE_IMPORT_ITEM_SQL =
             "EXISTS (SELECT 1 FROM studio_question q JOIN studio_bank_item bi ON bi.question_id=q.id JOIN studio_bank b ON b.id=bi.bank_id " +
-                    "WHERE q.id=ii.question_id AND b.uid=i.uid AND ((q.scope_type='USER' AND q.uid=i.uid) OR q.scope_type='SYSTEM'))";
+                    "WHERE q.id=ii.question_id AND q.scope_type='USER' AND q.uid=i.uid AND b.uid=i.uid)";
 
     /** 是否存在仍指向“引入者本人现存题库中题目”的有效引入；隐藏已引入、已引入标记、我的引入、复用对应同一口径。 */
     private boolean hasLiveImport(String uid, long packId) {
@@ -509,7 +507,7 @@ public class SharePackService {
         Long importId = jdbc.queryForObject("SELECT id FROM studio_share_pack_import WHERE uid=? AND pack_id=? AND local_bank_id=? FOR UPDATE",
                 Long.class, uid, packId, targetBankId);
 
-        Map<Long, ItemPlan> plans = planImport(uid, packId, selected, dedupe);
+        Map<Long, ItemPlan> plans = planImport(uid, packId, selected, dedupe, targetBankId);
         Map<Long, Long> mapRowByItem = new HashMap<>();
         for (Map<String, Object> m : jdbc.queryForList("SELECT id, pack_item_id FROM studio_share_pack_import_item WHERE import_id=?", importId)) {
             mapRowByItem.put(((Number) m.get("pack_item_id")).longValue(), ((Number) m.get("id")).longValue());
@@ -531,7 +529,7 @@ public class SharePackService {
             Long mapRowId = mapRowByItem.get(itemId);
             try {
                 if (plan != null && plan.existingLocalId != null) {
-                    // 本地已有该题：加入目标题库并记录映射，不重复建题、不改题干/科目；仅对本人 USER 私有题「只补不改」
+                    // 本地已有该题（且就在目标题库内，一题一库）：记录映射，不重复建题、不改题干/科目；仅对本人 USER 私有题「只补不改」
                     Long reuseQid = plan.existingLocalId;
                     bankService.addMembers(targetBankId, List.of(reuseQid));
                     if (mapRowId == null) {
@@ -604,7 +602,7 @@ public class SharePackService {
     private static class ItemPlan {
         final String action; // CREATE / REUSE_IMPORTED（本包此前已引入过）/ REUSE_CONTENT（本地已有同内容题）
         final Long existingLocalId;
-        final boolean ownedUserQuestion; // 本人 USER 私有题：可补空出处与按勾选更新答案解析；SYSTEM 公共题只读
+        final boolean ownedUserQuestion; // 本人 USER 私有题（题目已全部私有化）：可补空出处与按勾选更新答案解析
         final Map<String, String> sourceFill; // 本地为空、包内非空的出处字段 → 待补值
         final List<String> bodyDiffFields; // answer / analysis / score 中包内非空且与本地不同的项
         final int missingTagCount; // 包内标签中尚未挂到该本地题上的个数（并集补挂增量）
@@ -635,11 +633,18 @@ public class SharePackService {
         List<Map<String, Object>> selected = explicitEmpty ? List.of() : resolveSelectedItems(allItems, body.get("itemIds"));
         boolean dedupe = body.get("dedupe") == null || toBool(body.get("dedupe"));
         boolean syncTags = body.get("syncTags") == null || toBool(body.get("syncTags"));
-        Map<Long, ItemPlan> plans = planImport(uid, packId, selected, dedupe);
+        // 一题一库：仅当目标是本人的已有题库时才可能复用该库内的本地题；新建题库（尚未创建）等同空库，全部新建副本
+        Long previewTargetBankId = null;
+        if ("EXISTING_BANK".equals(String.valueOf(body.get("targetMode"))) && body.get("bankId") instanceof Number bn) {
+            List<Long> ownBank = jdbc.queryForList("SELECT id FROM studio_bank WHERE id=? AND scope_type='USER' AND uid=?",
+                    Long.class, bn.longValue(), uid);
+            if (!ownBank.isEmpty()) previewTargetBankId = ownBank.get(0);
+        }
+        Map<Long, ItemPlan> plans = planImport(uid, packId, selected, dedupe, previewTargetBankId);
 
         Set<Long> inTargetBank = new HashSet<>();
-        if ("EXISTING_BANK".equals(String.valueOf(body.get("targetMode"))) && body.get("bankId") instanceof Number bn) {
-            inTargetBank.addAll(jdbc.queryForList("SELECT question_id FROM studio_bank_item WHERE bank_id=?", Long.class, bn.longValue()));
+        if (previewTargetBankId != null) {
+            inTargetBank.addAll(jdbc.queryForList("SELECT question_id FROM studio_bank_item WHERE bank_id=?", Long.class, previewTargetBankId));
         }
 
         int createCount = 0;
@@ -717,27 +722,29 @@ public class SharePackService {
         return selected;
     }
 
-    private Map<Long, ItemPlan> planImport(String uid, long packId, List<Map<String, Object>> selected, boolean dedupe) {
+    private Map<Long, ItemPlan> planImport(String uid, long packId, List<Map<String, Object>> selected, boolean dedupe, Long targetBankId) {
         Map<Long, Long> priorByItem = new LinkedHashMap<>();
         Map<String, List<Long>> localIdsByHash = new HashMap<>();
         Map<Long, Map<String, Object>> localRowById = new HashMap<>();
-        if (dedupe) {
-            // 一级依据：当前用户此前从同一个包引入过的项（不限目标题库、私有题与复用的 SYSTEM 公共题都算，优先精确对应到同一本地已有题）
+        // 一题一库：只有「目标题库内」的本地题才能被复用（复用=不改变其归属）；其它题库的同内容题不移动，按新题复制到目标库
+        if (dedupe && targetBankId != null) {
+            // 一级依据：当前用户此前从同一个包引入过、且该题当前就在目标题库内的项
             for (Map<String, Object> r : jdbc.queryForList(
                     "SELECT ii.pack_item_id, ii.question_id FROM studio_share_pack_import i " +
                             "JOIN studio_share_pack_import_item ii ON ii.import_id=i.id " +
-                            "WHERE i.uid=? AND i.pack_id=? AND " + LIVE_IMPORT_ITEM_SQL + " ORDER BY ii.id",
-                    uid, packId)) {
+                            "WHERE i.uid=? AND i.pack_id=? AND " + LIVE_IMPORT_ITEM_SQL +
+                            " AND EXISTS (SELECT 1 FROM studio_bank_item tbi WHERE tbi.question_id=ii.question_id AND tbi.bank_id=?) ORDER BY ii.id",
+                    uid, packId, targetBankId)) {
                 priorByItem.put(((Number) r.get("pack_item_id")).longValue(), ((Number) r.get("question_id")).longValue());
             }
-            // 二级依据：本人本地已有题的内容指纹——既包括本人现存题库里的 USER 私有题，也包括本人名下题库已收录的 SYSTEM 题
+            // 二级依据：目标题库内本人 USER 私有题的内容指纹
             // 同时取出本体与出处列，供「只补空、差异提示」计算使用
             for (Map<String, Object> lr : jdbc.queryForList(
                     "SELECT q.id, q.scope_type, q.uid, q.q_type, q.stem_md, CAST(q.opts_json AS CHAR) AS opts_json, " +
                             "q.book_name, q.chapter_name, q.section, q.part, q.sub_no, q.source_note, " +
-                            "q.answer_md, q.analysis_md, q.max_score FROM studio_question q WHERE "
-                            + "((q.scope_type='USER' AND q.uid=? AND EXISTS (SELECT 1 FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE bi.question_id=q.id AND b.uid=?)) OR (q.scope_type='SYSTEM' AND EXISTS (SELECT 1 FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE bi.question_id=q.id AND b.uid=?))) ORDER BY q.id",
-                    uid, uid, uid)) {
+                            "q.answer_md, q.analysis_md, q.max_score FROM studio_question q WHERE q.scope_type='USER' AND q.uid=? " +
+                            "AND EXISTS (SELECT 1 FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE bi.question_id=q.id AND b.id=? AND b.uid=?) ORDER BY q.id",
+                    uid, targetBankId, uid)) {
                 String h = contentHashOf(String.valueOf(lr.get("q_type") == null ? "" : lr.get("q_type")), lr.get("stem_md"), parseJsonSafe(lr.get("opts_json")));
                 localIdsByHash.computeIfAbsent(h, k -> new ArrayList<>()).add(((Number) lr.get("id")).longValue());
                 localRowById.put(((Number) lr.get("id")).longValue(), lr);
@@ -855,7 +862,7 @@ public class SharePackService {
         return s.length() > max ? s.substring(0, max) : s;
     }
 
-    /** 复用补空出处：SQL 层再次限定列当前为空才写入，不碰本地已有值，也不碰 SYSTEM 题。 */
+    /** 复用补空出处：SQL 层再次限定列当前为空才写入，不碰本地已有值；限定本人 USER 私有题。 */
     private int applyReuseSourceFill(String uid, long qid, Map<String, String> sourceFill) {
         if (sourceFill.isEmpty()) return 0;
         List<String> sets = new ArrayList<>();

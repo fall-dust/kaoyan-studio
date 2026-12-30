@@ -83,7 +83,7 @@ public class UndoService {
                 impact.put("memberCount", qids.size());
                 String addBrief = briefQuestions(qids, 2, 14);
                 summary = "向题库「" + bankName(bankId) + "」加入 " + qids.size() + " 道题" + (addBrief.isEmpty() ? "" : "：" + addBrief);
-                warning = "以共享方式加入（原题库仍保留同一题目），可在 30 分钟内点击右上角顶栏的「撤回」图标移回。";
+                warning = "一题只能属于一个普通题库：仅「未分库」题目可直接加入；已属于其它题库的题请改用「移至题库」。可在 30 分钟内点击右上角顶栏的「撤回」图标还原。";
             }
             case "POOL_SET" -> {
                 List<Long> qids = toLongList(payload.get("questionIds"));
@@ -118,7 +118,7 @@ public class UndoService {
                 summary = "从题库「" + bankName + "」移出 " + qids.size() + " 道题" + (rmBrief.isEmpty() ? "" : "：" + rmBrief);
                 warning = isWrong
                         ? "移出错题库会把对应错题标记为「手动移出」，不再计入错题池；后续可在错题页恢复。题目本体与首刷成绩保留。"
-                        : "只解除当前题库与题目的挂载关系，不会删除题目本体与关联笔记，也不影响其他题库中的同一道题。" +
+                        : "只解除当前题库与题目的归属关系（一题只属于一个普通题库），不会删除题目本体与关联笔记；题目进入「未分库题目」。" +
                         (willUnassign.isEmpty() ? "" : "其中 " + willUnassign.size() + " 道私有题在移出后将不属于任何普通题库，会保留在左侧「未分库题目」中。");
             }
             case "BANK_MOVE" -> {
@@ -129,7 +129,7 @@ public class UndoService {
                 impact.put("questionCount", qids.size());
                 String mvBrief = briefQuestions(qids, 2, 14);
                 summary = "将 " + qids.size() + " 道题跨库移动到「" + bankName(targetBankId) + "」" + (mvBrief.isEmpty() ? "" : "：" + mvBrief);
-                warning = "题目会先从当前库移出，再追加到目标库末尾；若需要保留在原库请改用「加入目标库」（复制）。";
+                warning = "题目会先从原题库移出，再追加到目标题库末尾（一题只能属于一个题库，换库不保留原库归属）；可在 30 分钟内撤回。";
             }
             case "QUESTION_DELETE" -> {
                 List<Long> qids = toLongList(payload.get("questionIds"));
@@ -376,7 +376,7 @@ public class UndoService {
                 if (sourceBankId != null) {
                     applyRemoveMembers(sourceBankId, qids, uid, deleted, updatedBefore, inserted);
                 } else {
-                    // 未指定来源库时只从本人私有 USER 库移出，绝不动 SYSTEM 公共库或其他用户私有库
+                    // 未指定来源库时只从本人 USER 私有库移出（题目全部私有化，不存在公共库或其他用户私有库归属）
                     List<Object> args = append(qids, targetBankId);
                     args.add(uid);
                     List<Map<String, Object>> existing = jdbc.queryForList("SELECT bi.* FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE bi.question_id IN (" + placeholders(qids.size()) + ") AND bi.bank_id <> ? AND b.scope_type='USER' AND b.uid=?", args.toArray());
@@ -686,6 +686,8 @@ public class UndoService {
                            Map<String, List<Map<String, Object>>> updatedBefore,
                            Map<String, List<Map<String, Object>>> inserted) {
         guard.assertQuestionsBankCompatible(targetBankId, qids);
+        // 一题一库兜底：已属于其它题库的题不得被直接追加（BANK_MOVE 已在执行前移出旧库，此处不会误拦）
+        guard.assertQuestionsSingleBank(targetBankId, qids);
         if (isWrongBank(targetBankId)) snapshotPoolBefore(uid, qids, updatedBefore, inserted);
         Integer maxOrder = jdbc.queryForObject("SELECT COALESCE(MAX(sort_order),0) FROM studio_bank_item WHERE bank_id=?", Integer.class, targetBankId);
         int order = maxOrder == null ? 0 : maxOrder;
@@ -1058,6 +1060,7 @@ public class UndoService {
                     List<Long> qids = toLongList(payload.get("questionIds"));
                     guard.assertQuestionsReadable(qids);
                     guard.assertQuestionsBankCompatible(requiredLong(payload, "bankId"), qids);
+                    guard.assertQuestionsSingleBank(requiredLong(payload, "bankId"), qids);
                 }
                 return;
             }
@@ -1095,8 +1098,7 @@ public class UndoService {
                 return;
             }
             case "QUESTION_DELETE" -> {
-                // 题目完全私有化后，所有者（library:own）有权彻底删除本人 USER 私有题；
-                // SYSTEM 公共题与他人的 USER 题由 assertQuestionWritable 严格拦截（与题库可写契约一致）。
+                // 题目彻底私有化后，所有题目均为归属人本人的 USER 私有题；他人的题由 assertQuestionWritable 统一拦截。
                 if (!hasContainerPerm()) throw new BizException(403, "当前账号缺少题库管理权限（library:own），无法删除题目");
                 List<Long> qids = toLongList(payload.get("questionIds"));
                 if (qids.isEmpty()) throw new BizException(400, "请先指定要删除的题目");

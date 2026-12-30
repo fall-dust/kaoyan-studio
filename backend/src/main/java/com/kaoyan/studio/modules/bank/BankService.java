@@ -262,19 +262,45 @@ public class BankService {
         guard.assertBankWritable(bankId);
         guard.assertQuestionsReadable(questionIds);
         guard.assertQuestionsBankCompatible(bankId, questionIds);
-        String uid = CurrentUser.uidOrNull();
         if (questionIds == null) return;
+        // 一题一库：题目已属于其它题库时拒绝并入（同库已存在则幂等跳过）
+        guard.assertQuestionsSingleBank(bankId, questionIds);
+        String uid = CurrentUser.uidOrNull();
         Integer maxOrder = jdbc.queryForObject("SELECT COALESCE(MAX(sort_order),0) FROM studio_bank_item WHERE bank_id=?", Integer.class, bankId);
         int order = maxOrder == null ? 0 : maxOrder;
         List<Long> added = new ArrayList<>();
         for (Long qid : new LinkedHashSet<>(questionIds)) {
+            if (qid == null) continue;
             Integer exists = jdbc.queryForObject("SELECT COUNT(*) FROM studio_bank_item WHERE bank_id=? AND question_id=?", Integer.class, bankId, qid);
             if (exists != null && exists > 0) continue;
             order += 10;
-            jdbc.update("INSERT INTO studio_bank_item(bank_id, question_id, sort_order, created_by) VALUES(?,?,?,?)", bankId, qid, order, uid);
+            try {
+                jdbc.update("INSERT INTO studio_bank_item(bank_id, question_id, sort_order, created_by) VALUES(?,?,?,?)", bankId, qid, order, uid);
+            } catch (DuplicateKeyException e) {
+                throw new BizException(409, "题目已属于题库，一题只能属于一个题库；请使用「移至题库」换库");
+            }
             added.add(qid);
         }
         // 普通题库只维护 bank_item 成员关系，不再联动改错题池（即使历史残留 WRONG 壳也不联动）
+    }
+
+    /**
+     * 一题一库：把题目归属替换为唯一的普通题库；targetBankId 为 null 表示移出到「未分库题目」。
+     * 用于题目编辑弹窗的单选改库，保证原库归属被一并清除，不会出现一题挂多库。
+     */
+    @Transactional
+    public void replaceMembership(Long questionId, Long targetBankId) {
+        guard.assertQuestionsReadable(List.of(questionId));
+        if (targetBankId == null) {
+            jdbc.update("DELETE FROM studio_bank_item WHERE question_id=?", questionId);
+            return;
+        }
+        guard.assertBankWritable(targetBankId);
+        guard.assertQuestionsBankCompatible(targetBankId, List.of(questionId));
+        List<Long> cur = jdbc.queryForList("SELECT bank_id FROM studio_bank_item WHERE question_id=?", Long.class, questionId);
+        if (cur.size() == 1 && cur.get(0).longValue() == targetBankId.longValue()) return;
+        jdbc.update("DELETE FROM studio_bank_item WHERE question_id=?", questionId);
+        addMembers(targetBankId, List.of(questionId));
     }
 
     /** 虚拟入口：本人未归入任何普通题库的私有题（-1） */

@@ -92,8 +92,8 @@ class AnswerHistorySessionAttemptMySqlTest {
     // ---------------- helpers ----------------
 
     private void seed() {
-        jdbc.update("INSERT INTO studio_question(id, qid, q_type, max_score, stem_md, answer_md, scope_type, qrev) VALUES(?,?,?,?,?,?,?,?)",
-                qid, "ah-" + suffix, "choice", 2, "研习作答历史测试题干", "C", "SYSTEM", 1);
+        jdbc.update("INSERT INTO studio_question(id, qid, q_type, max_score, stem_md, answer_md, scope_type, uid, created_by, qrev) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                qid, "ah-" + suffix, "choice", 2, "研习作答历史测试题干", "C", "USER", uid, uid, 1);
         jdbc.update("INSERT INTO studio_study_session(id, uid, title, kind, status, sealed, round_no, total_score, max_score, graded_count, item_count) " +
                 "VALUES(?,?,?,?,?,?,?,?,?,?,?)", sid, uid, "研习作答历史测试批次", "STUDY", "IN_PROGRESS", 0, 1, 0, 0, 0, 1);
         jdbc.update("INSERT INTO studio_study_session_item(session_id, question_id, seq_no, label, max_score, q_type, answer_md, stem_md, user_answer, is_ok) " +

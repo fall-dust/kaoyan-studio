@@ -40,7 +40,7 @@ const shortcuts = computed(() => {
   const q = spaceScope.value ? { scope: spaceScope.value } : {}
   const sp = activeSub.value?.code && !spaceScope.value ? { space: activeSub.value.code } : {}
   const list = [
-    { label: '题库管理工作台', desc: '公共题库浏览与我的私有题库、分组管理', icon: 'Database', to: { path: '/bank-admin', query: q } },
+    { label: '题库管理工作台', desc: '题库、分组与我的私有题目管理', icon: 'Database', to: { path: '/bank-admin', query: q } },
     { label: '视图研习', desc: '打开题集视图，跨库组合题单与首刷/研习批次作答', icon: 'BookOpen', to: { path: '/views', query: { ...q, ...sp } } },
     { label: '视图管理', desc: '管理视图题单、拖拽调序与挂载菜单', icon: 'Layers', to: { path: '/views', query: q } },
     { label: '错题复现', desc: '四态复现、图片作答与 AI 复核', icon: 'RotateCcw', to: { path: '/drill', query: q } },

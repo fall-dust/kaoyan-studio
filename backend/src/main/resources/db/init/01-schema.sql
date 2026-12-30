@@ -1,11 +1,11 @@
 -- ============================================================================
 -- 考研书斋（kaoyan-studio）数据库基线结构快照  [01-schema.sql]
 -- ----------------------------------------------------------------------------
--- 对应 Flyway 版本：V73（由生产库 61 张 studio_* 业务表 + studio_flyway_schema_history 导出；V70/V71/V72/V73 为数据/注释收敛迁移）
+-- 对应 Flyway 版本：V74（由生产库 61 张 studio_* 业务表 + studio_flyway_schema_history 导出；V70/V71/V72/V73 为数据/注释收敛迁移；V74 为题目彻底私有化 + 一题一库唯一索引迁移）
 -- 用途：全新空库首次建表（一键导入），替代从 V1 起逐版执行历史迁移脚本。
 -- 说明：
---   1. 本文件末尾写入 Flyway baseline 记录（version = 73），
---      后端启动时 Flyway 会跳过 V1..V73，后续新增的 V74+ 迁移仍会正常执行。
+--   1. 本文件末尾写入 Flyway baseline 记录（version = 74），
+--      后端启动时 Flyway 会跳过 V1..V74，后续新增的 V75+ 迁移仍会正常执行。
 --   2. 仅包含表结构，不包含任何业务数据、账号、密钥或上传文件；
 --      自增计数器（AUTO_INCREMENT=n）已剔除，避免空库带上生产库的行数痕迹；
 --      系统角色/权限种子见同目录 02-seed.sql；owner 账号由后端首次启动按
@@ -215,6 +215,7 @@ CREATE TABLE `studio_bank_item` (
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_bank_q` (`bank_id`,`question_id`),
+  UNIQUE KEY `uk_bank_item_question` (`question_id`),
   KEY `fk_bi_q` (`question_id`),
   CONSTRAINT `fk_bi_bank` FOREIGN KEY (`bank_id`) REFERENCES `studio_bank` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_bi_q` FOREIGN KEY (`question_id`) REFERENCES `studio_question` (`id`) ON DELETE CASCADE
@@ -618,7 +619,7 @@ CREATE TABLE `studio_question` (
   `modules_json` json DEFAULT NULL COMMENT '题卡自定义模块值',
   `meta_json` json DEFAULT NULL COMMENT '非核心元数据收纳(yd/kpnote/pages等)',
   `source_note` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT '' COMMENT '原卷出处次级小字备注，不作分类',
-  `scope_type` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'SYSTEM',
+  `scope_type` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'USER',
   `uid` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `qrev` bigint NOT NULL DEFAULT '1',
   `created_by` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
@@ -1230,4 +1231,4 @@ CREATE TABLE `studio_flyway_schema_history` (
 INSERT INTO `studio_flyway_schema_history`
   (`installed_rank`, `version`, `description`, `type`, `script`, `checksum`, `installed_by`, `installed_on`, `execution_time`, `success`)
 VALUES
-  (1, '73', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);
+  (1, '74', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);

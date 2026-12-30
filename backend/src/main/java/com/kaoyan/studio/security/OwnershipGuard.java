@@ -17,8 +17,9 @@ import java.util.Objects;
 
 /**
  * 多用户资产归属守卫（Phase 1）：
- * - scope_type = SYSTEM：平台公共资源，所有登录用户可读，仅具备 content:write / system:admin 的账号可写；
- * - scope_type = USER：用户私有资源，仅归属人 uid 可读，归属人（需 library:own 或 content:write）可写。
+ * - scope_type = SYSTEM：平台公共容器资源（菜单/视图等），所有登录用户可读，仅具备 content:write / system:admin 的账号可写；
+ * - scope_type = USER：用户私有资源，仅归属人 uid 可读，归属人（需 library:own 或 content:write）可写；
+ * - 题目自 V74 起彻底私有化：全部题目均为归属人本人的 USER 私有题，不存在公共题，也不存在管理员跨用户读题/改题特权。
  */
 @Component
 public class OwnershipGuard {
@@ -132,20 +133,15 @@ public class OwnershipGuard {
 
     // ==================== 题目（私有题归属隔离） ====================
 
-    /** 题目可读：内容管理员全量；本人题目始终可读；公共 SYSTEM 题需位于本人可访问的库/视图或错题池中；他人 USER 私有题不因挂载而扩散。 */
+    /** 题目可读：仅归属人本人的 USER 私有题可读；管理员不享有跨用户读题特权（题目彻底私有化）。 */
     public void assertQuestionReadable(long questionId) {
-        if (canManageContent()) return;
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT id, uid, scope_type FROM studio_question WHERE id=?", questionId);
         if (rows.isEmpty()) throw new BizException(404, "题目不存在：" + questionId);
-        SqlCondition cond = readableQuestionsCondition("studio_question");
-        List<Object> args = new ArrayList<>();
-        args.add(questionId);
-        args.addAll(cond.args());
-        Integer cnt = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM studio_question WHERE id=? AND " + cond.sql(),
-                Integer.class, args.toArray());
-        if (cnt != null && cnt > 0) return;
-        throw new BizException(403, "无权访问该私有题目");
+        Map<String, Object> r = rows.get(0);
+        String uid = CurrentUser.uidOrNull();
+        if (uid != null && !uid.isBlank() && USER.equals(String.valueOf(r.get("scope_type")))
+                && Objects.equals(String.valueOf(r.get("uid")), uid)) return;
+        throw new BizException(403, "无权访问他人的私有题目");
     }
 
     /** 参数化 SQL 条件片段：sql 中 ? 占位符与 args 严格按顺序一一对应；@Language("SQL") 供 IDE 识别语法，@Untainted 声明文本无外部污点字面量供污点分析放行。 */
@@ -188,8 +184,7 @@ public class OwnershipGuard {
 
     /**
      * 统一题目可读 SQL 条件（uid 全部走 ? 绑定参数，绝不拼入 SQL 文本；表别名仅允许字母数字下划线标识符）：
-     * 内容管理员全量；普通用户为「本人题目 + 位于可读题库/视图或本人错题池中的 SYSTEM 公共题」，不裸认 q.scope_type='SYSTEM'。
-     * 铁律：他人 USER 私有题绝不能因为被挂入 SYSTEM 库、他人 USER 库或公共视图而绕过发布白名单向陌生人开放。
+     * 题目彻底私有化后，一律只返回「本人 uid 的 USER 私有题」；管理员同样不例外，他人题绝不因挂载到任何容器而扩散。
      */
     @Untainted
     @Language("SQL")
@@ -197,30 +192,27 @@ public class OwnershipGuard {
         if (alias == null || !alias.matches("[A-Za-z_][A-Za-z0-9_]*")) {
             throw new IllegalArgumentException("非法表别名：" + alias);
         }
-        if (canManageContent()) return new SqlCondition("1=1", List.of());
         String uid = CurrentUser.uidOrNull();
         if (uid == null || uid.isBlank()) return new SqlCondition("1=0", List.of());
-        String sql = "(" + alias + ".uid=?"
-                + " OR (" + alias + ".scope_type='SYSTEM' AND ("
-                + alias + ".id IN (SELECT bi.question_id FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id "
-                + "WHERE b.scope_type='SYSTEM' OR (b.scope_type='USER' AND b.uid=?))"
-                + " OR " + alias + ".id IN (SELECT pi.question_id FROM studio_wrong_pool_item pi WHERE pi.uid=? AND pi.status='IN')"
-                + " OR " + alias + ".id IN (SELECT vi.question_id FROM studio_view_item vi JOIN studio_view_def v ON v.id=vi.view_id "
-                + "WHERE v.scope_type='SYSTEM' OR (v.scope_type='USER' AND v.uid=?))"
-                + ")))";
-        return new SqlCondition(sql, List.of(uid, uid, uid, uid));
+        String sql = "(" + alias + ".scope_type='USER' AND " + alias + ".uid=?)";
+        return new SqlCondition(sql, List.of(uid));
     }
 
     /**
-     * 题目加入题库的归属一致性兜底（对内容管理员同样生效，防管理操作误把私有题塞进公共容器）：
-     * 1) 任何 USER 私有题不能挂入 SYSTEM 公共库（否则绕过发布投影与白名单）；
-     * 2) 在跨用户共享未开放前，他人 USER 私有题不能挂入本人 USER 库。
+     * 题目加入题库的归属一致性兜底（对所有账号同样生效）：
+     * 题目彻底私有化后，只有本人 USER 私有题可挂入本人的 USER 私有题库；公共 SYSTEM 题库不接收任何题目，他人题也不得挂入。
      */
     public void assertQuestionsBankCompatible(long bankId, java.util.Collection<Long> questionIds) {
         if (questionIds == null || questionIds.isEmpty()) return;
         Map<String, Object> bank = bankRow(bankId);
-        boolean sysBank = isSystem(bank);
+        if (isSystem(bank)) {
+            throw new BizException(403, "题目已全部私有化，公共题库不再挂载题目；请使用自己的私有题库");
+        }
         String bankUid = bank.get("uid") == null ? null : String.valueOf(bank.get("uid"));
+        String uid = requireUid();
+        if (bankUid == null || !bankUid.equals(uid)) {
+            throw new BizException(403, "只能把题目挂入本人的私有题库");
+        }
         List<Long> ids = questionIds.stream().filter(Objects::nonNull).distinct().toList();
         if (ids.isEmpty()) return;
         String in = "(" + String.join(",", ids.stream().map(x -> "?").toList()) + ")";
@@ -228,30 +220,47 @@ public class OwnershipGuard {
                 "SELECT id, uid, scope_type FROM studio_question WHERE id IN " + in, ids.toArray());
         if (rows.size() < ids.size()) throw new BizException(404, "部分题目不存在或已被删除");
         for (Map<String, Object> q : rows) {
-            if (!USER.equals(String.valueOf(q.get("scope_type")))) continue;
+            String qScope = String.valueOf(q.get("scope_type"));
             String qUid = q.get("uid") == null ? null : String.valueOf(q.get("uid"));
-            if (sysBank) {
-                throw new BizException(403, "用户私有题不能挂入公共题库（会绕开发布白名单向公共库读者扩散），请先将题目转为平台公共题或等待正式发布共享功能");
+            if (!USER.equals(qScope)) {
+                throw new BizException(403, "公共题已下线：请先把题目转为本人私有题");
             }
-            if (bankUid == null || !bankUid.equals(qUid)) {
-                throw new BizException(403, "不能直接挂载其他用户的私有题；请通过共享发布包引入为本人本地副本");
+            if (!bankUid.equals(qUid)) {
+                throw new BizException(403, "不能挂载其他人的私有题；请通过共享发布包引入为本人本地副本");
             }
         }
     }
 
+    /** 一题一库：除目标题库外，所选题目不能已经属于其它普通题库（同库已存在视为幂等）。 */
+    public void assertQuestionsSingleBank(long bankId, java.util.Collection<Long> questionIds) {
+        if (questionIds == null || questionIds.isEmpty()) return;
+        List<Long> ids = questionIds.stream().filter(Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) return;
+        List<Object> args = new ArrayList<>(ids);
+        args.add(bankId);
+        String in = "(" + String.join(",", ids.stream().map(x -> "?").toList()) + ")";
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT bi.question_id AS qid, b.name AS bank_name FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id " +
+                        "WHERE bi.question_id IN " + in + " AND bi.bank_id<>? ORDER BY bi.id LIMIT 1", args.toArray());
+        if (!rows.isEmpty()) {
+            Map<String, Object> r = rows.get(0);
+            throw new BizException(409, "题目已属于题库「" + r.get("bank_name") + "」，一题只能属于一个题库；请使用「移至题库」换库");
+        }
+    }
+
     public void assertQuestionsReadable(java.util.Collection<Long> questionIds) {
-        if (questionIds == null || questionIds.isEmpty() || canManageContent()) return;
+        if (questionIds == null || questionIds.isEmpty()) return;
         for (Long qid : new java.util.LinkedHashSet<>(questionIds)) {
             if (qid != null) assertQuestionReadable(qid);
         }
     }
 
-    /** 批量过滤不可读题目 id（内容管理员原样返回） */
+    /** 批量过滤不可读题目 id（只保留本人 USER 私有题） */
     public java.util.Set<Long> filterReadableIds(java.util.List<Long> ids) {
         if (ids == null || ids.isEmpty()) return java.util.Set.of();
-        if (canManageContent()) return new java.util.LinkedHashSet<>(ids);
         String in = "(" + String.join(",", ids.stream().map(x -> "?").toList()) + ")";
         SqlCondition cond = readableQuestionsCondition("studio_question");
+        if (cond.matchesNothing()) return java.util.Set.of();
         List<Object> args = new ArrayList<>(ids);
         args.addAll(cond.args());
         return new java.util.HashSet<>(jdbc.queryForList(
@@ -259,21 +268,18 @@ public class OwnershipGuard {
                 args.toArray()).stream().map(r -> ((Number) r.get("id")).longValue()).toList());
     }
 
-    /** 题目可写：SYSTEM 题仅内容管理员；USER 私有题仅归属本人（需 library:own 或 content:write）。 */
+    /** 题目可写：仅题目归属人本人（需 library:own 或 content:write）；不存在公共题或管理员跨用户改题特权。 */
     public void assertQuestionWritable(long questionId) {
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT id, scope_type, uid FROM studio_question WHERE id=?", questionId);
         if (rows.isEmpty()) throw new BizException(404, "题目不存在：" + questionId);
         Map<String, Object> r = rows.get(0);
-        if (isSystem(r)) {
-            if (!canManageSystem()) throw new BizException(403, "公共题目仅内容管理员可修改");
-            return;
-        }
         String uid = requireUid();
-        if (canUseLibrary() && Objects.equals(String.valueOf(r.get("uid")), uid)) return;
+        if (canUseLibrary() && USER.equals(String.valueOf(r.get("scope_type")))
+                && Objects.equals(String.valueOf(r.get("uid")), uid)) return;
         throw new BizException(403, "只能修改本人的私有题目");
     }
 
-    /** 内容管理员可管理全局公共题（content:write 或 system:admin） */
+    /** 内容管理员可管理公共容器（content:write 或 system:admin）；注意：不适用于题目读写，题目已彻底私有化 */
     public boolean canManageContent() {
         return canManageSystem();
     }

@@ -93,7 +93,6 @@ const editingQuestion = ref<QuestionItem | null>(null)
 const detailId = ref<number | null>(null)
 const showDetail = ref(false)
 const showPicker = ref(false)
-const pickerMode = ref<'copy' | 'move'>('copy')
 const showGroupModal = ref(false)
 const groupForm = ref<{ id?: number; name: string; color: string }>({ name: '', color: '#224d48' })
 const showBankModal = ref(false)
@@ -106,10 +105,9 @@ const mountTargetViewId = ref<number | null>(null)
 const mountQuestionIds = ref<number[]>([])
 
 const currentBank = computed(() => banks.value.find(b => b.id === selectedBankId.value) || null)
-// 与后端 OwnershipGuard.assertQuestionWritable 一致：私有题本人可彻底删除；SYSTEM 公共题仅内容管理员
+// 与后端 OwnershipGuard.assertQuestionWritable 一致：题目彻底私有化，只有归属人本人可读写、可彻底删除
 const deletableCheckedIds = computed(() =>
   checkedIds.value.filter(id => {
-    if (canWriteSystem.value) return true
     const q: any = questions.value.find((x: any) => Number(x.id) === Number(id))
     return !!q && q.scopeType === 'USER' && q.uid === auth.user?.uid
   }),
@@ -444,21 +442,16 @@ function openDetail(q: QuestionItem) {
   showDetail.value = true
 }
 
-function openPicker(mode: 'copy' | 'move') {
-  pickerMode.value = mode
+function openPicker() {
   showPicker.value = true
 }
 
 async function onPickQuestions(ids: number[], sourceBankId?: number) {
   if (!selectedBankId.value) return
-  if (pickerMode.value === 'copy') {
-    await undoApi.executeDirect('BANK_ITEM_ADD', { bankId: selectedBankId.value, questionIds: ids })
-    await appStore.refreshUndo()
-    message.success(`已把 ${ids.length} 道题加入当前题库（原题库仍保留，可在右上角点击「撤回」图标还原）`)
-    await loadBanks()
-    await loadQuestions()
-  } else if (sourceBankId) {
-    dangerConfirm('BANK_MOVE', { targetBankId: selectedBankId.value, questionIds: ids, sourceBankId }, { title: '从来源库移动这些题目到当前题库？' })
+  if (sourceBankId) {
+    dangerConfirm('BANK_MOVE', { targetBankId: selectedBankId.value, questionIds: ids, sourceBankId }, {
+      title: '从来源库移动这些题目到当前题库？（一题一库，原题库归属会被替换）',
+    })
   } else {
     message.warning('请先指定来源题库')
   }
@@ -474,12 +467,11 @@ function removeFromBank(qIds: number[]) {
 
 function deleteQuestions(qIds: number[]) {
   const deletable = qIds.filter(id => {
-    if (canWriteSystem.value) return true
     const q: any = questions.value.find((x: any) => Number(x.id) === Number(id))
     return !!q && q.scopeType === 'USER' && q.uid === auth.user?.uid
   })
-  if (!deletable.length) { message.warning('公共题目仅内容管理员可彻底删除；你创建的私有题可直接删除'); return }
-  if (deletable.length < qIds.length) message.info('所选包含他人或公共题目，本次只对其中你的私有题发起彻底删除')
+  if (!deletable.length) { message.warning('题目已彻底私有化，只能彻底删除本人的私有题目'); return }
+  if (deletable.length < qIds.length) message.info('所选包含他人题目，本次只对其中你的私有题发起彻底删除')
   dangerConfirm('QUESTION_DELETE', { questionIds: deletable }, {
     title: `彻底删除 ${deletable.length} 道题目？`,
     option: {
@@ -588,16 +580,16 @@ const viewOptions = computed(() => buildViewGroupOptions(
                   {{ selectedBankId === VIRTUAL_UNASSIGNED ? '未归入任何普通题库' : '跨库汇总' }}
                 </NTag>
                 <NTag v-else size="small" :bordered="false" :type="currentBank.scopeType === 'USER' ? 'success' : 'info'">
-                  {{ currentBank.scopeType === 'USER' ? '我的私有题库' : '公共共享题库' }}
+                  {{ currentBank.scopeType === 'USER' ? '我的私有题库' : '平台题库' }}
                 </NTag>
                 <span class="muted">共 {{ questions.length }} 道题</span>
               </div>
               <div class="muted" style="font-size:12.5px; margin-top:4px">
                 {{ currentBank
-                  ? (currentBank.descr || '普通题库只是题目的容器：同一道题可挂在多个普通题库；删库或移出不会抹掉题目与笔记。')
+                  ? (currentBank.descr || '普通题库是题目的唯一归属容器：一道题只属于一个普通题库；删库或移出不会抹掉题目与笔记。')
                   : selectedBankId === VIRTUAL_UNASSIGNED
-                    ? '这里的私有题目前不属于任何一个普通题库（如从库移出或删库后保留的题），题目与笔记都会保留；点「编辑」即可加入多个普通题库。'
-                    : '汇总你有权查看的全部题目（含未分库题）。一道题可同时属于多个普通题库；错题是作答状态，统一在左侧「错题」菜单管理。' }}
+                    ? '这里的私有题目前不属于任何一个普通题库（如从库移出或删库后保留的题），题目与笔记都会保留；点「编辑」即可选择一个所属普通题库。'
+                    : '汇总你当前账号的全部私有题目（含未分库题）。一道题只属于一个普通题库；错题是作答状态，统一在左侧「错题」菜单管理。' }}
               </div>
             </div>
             <NSpace>
@@ -613,15 +605,12 @@ const viewOptions = computed(() => buildViewGroupOptions(
             </NSpace>
           </div>
 
-          <div v-if="currentBank && (canWriteSystem || canEditBank(currentBank))" class="bank-actions-row">
+          <div v-if="currentBank && canEditBank(currentBank)" class="bank-actions-row">
             <NSpace>
               <NButton v-if="canEditBank(currentBank)" type="primary" size="small" data-testid="bank-create-question" @click="openNewQuestion">
                 <template #icon><AppIcon name="Plus" :size="14" /></template>新建题目到此库
               </NButton>
-              <NButton v-if="canEditBank(currentBank)" size="small" secondary @click="openPicker('copy')">
-                <template #icon><AppIcon name="Copy" :size="14" /></template>跨库选题加入（复制共享）
-              </NButton>
-              <NButton v-if="canEditBank(currentBank)" size="small" secondary type="warning" @click="openPicker('move')">
+              <NButton v-if="canEditBank(currentBank)" size="small" secondary type="warning" @click="openPicker">
                 <template #icon><AppIcon name="FolderInput" :size="14" /></template>跨库移入
               </NButton>
             </NSpace>
@@ -722,15 +711,15 @@ const viewOptions = computed(() => buildViewGroupOptions(
               </div>
               <div class="q-ops">
                 <NButton size="tiny" secondary type="primary" @click="openDetail(q)">详情</NButton>
-                <NButton v-if="canWriteSystem || (q.scopeType === 'USER' && q.uid === auth.user?.uid)" size="tiny" @click="openEditQuestion(q)">编辑</NButton>
+                <NButton v-if="q.scopeType === 'USER' && q.uid === auth.user?.uid" size="tiny" @click="openEditQuestion(q)">编辑</NButton>
                 <FavoriteButton :question-id="Number(q.id)" :starred="!!q.myMeta?.starred" variant="tiny" @changed="() => loadQuestions()" />
                 <NButton v-if="currentBank && canEditBank(currentBank)" size="tiny" quaternary type="info" title="移至其它题库：从当前库移出并加入所选目标库（可撤回）" @click="openMoveToBank([q.id])">移至题库</NButton>
                 <NButton v-if="currentBank && canEditBank(currentBank)" size="tiny" quaternary type="warning" @click="removeFromBank([q.id])">移出库</NButton>
-                <NButton v-if="canWriteSystem || (q.scopeType === 'USER' && q.uid === auth.user?.uid)" size="tiny" quaternary type="error" title="彻底删除这道私有题（删除后关联笔记按弹窗选项处理，可在右上角撤回）" @click="deleteQuestions([q.id])">删除</NButton>
+                <NButton v-if="q.scopeType === 'USER' && q.uid === auth.user?.uid" size="tiny" quaternary type="error" title="彻底删除这道私有题（删除后关联笔记按弹窗选项处理，可在右上角撤回）" @click="deleteQuestions([q.id])">删除</NButton>
               </div>
             </div>
           </div>
-          <AppEmpty v-else-if="!listLoading" :description="subject ? `当前题库在「${subjectLabel(subject)}」科目下暂无匹配题目，可切换或清空科目筛选` : '当前题库暂无匹配题目，可点击上方「新建题目到此库」或「跨库选题加入」'" style="padding:40px 0" />
+          <AppEmpty v-else-if="!listLoading" :description="subject ? `当前题库在「${subjectLabel(subject)}」科目下暂无匹配题目，可切换或清空科目筛选` : '当前题库暂无匹配题目，可点击上方「新建题目到此库」或「跨库移入」'" style="padding:40px 0" />
         </NSpin>
 
         <div style="display:flex; justify-content:flex-end; margin-top:16px">
@@ -749,7 +738,7 @@ const viewOptions = computed(() => buildViewGroupOptions(
     <MoveQuestionToBankModal v-model:show="showMoveModal" :question-ids="moveQuestionIds" :default-source-bank-id="currentBank ? currentBank.id : null" :lock-source="!!currentBank" @saved="checkedIds = []; loadBanks(); loadQuestions()" />
 
     <!-- 跨题库选题 -->
-    <CrossBankPickerModal v-model:show="showPicker" :title="pickerMode === 'copy' ? '跨题库任选题目加入本库（共享题目对象）' : '跨题库选择题移动到本库'" :exclude-bank-id="selectedBankId" :single-source-bank="pickerMode === 'move'" @pick="onPickQuestions" />
+    <CrossBankPickerModal v-model:show="showPicker" title="跨题库选择题移动到本库（一题一库，原库归属会被替换）" :exclude-bank-id="selectedBankId" :single-source-bank="true" @pick="onPickQuestions" />
 
     <!-- 题库编辑/新建弹窗 -->
     <NModal v-model:show="showBankModal" preset="card" :title="bankForm.id ? '题库设置' : '新建题库'" style="width: min(520px, 92vw)" :bordered="false">

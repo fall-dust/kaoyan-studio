@@ -35,21 +35,20 @@ class OwnershipGuardSqlConditionTest {
 
         assertFalse(cond.sql().contains(maliciousUid), "uid 不允许拼入 SQL 字符串");
         assertFalse(cond.sql().contains("OR '1'='1'"), "注入载荷不得出现在 SQL 文本中");
-        assertEquals(4, cond.sql().chars().filter(c -> c == '?').count(), "必须有 4 个 ? 占位符");
-        assertEquals(List.of(maliciousUid, maliciousUid, maliciousUid, maliciousUid), cond.args());
+        assertEquals(1, cond.sql().chars().filter(c -> c == '?').count(), "题目彻底私有化后只需绑定 1 个 uid 占位符");
+        assertEquals(List.of(maliciousUid), cond.args());
 
-        // 权限铁律不变：本人题可读；SYSTEM 题需满足可读库 / 错题池在池 / 可读视图之一；他人 USER 题不因挂载扩散
-        assertTrue(cond.sql().startsWith("(q.uid=? OR (q.scope_type='SYSTEM' AND ("));
-        assertTrue(cond.sql().contains("studio_wrong_pool_item pi WHERE pi.uid=? AND pi.status='IN'"));
-        assertFalse(cond.sql().contains("OR q.scope_type='SYSTEM')"), "不能裸认 scope_type='SYSTEM' 全表开放");
+        // 题目彻底私有化（V74）：只返回本人 uid 的 USER 私有题，不存在公共题或管理员跨用户分支
+        assertEquals("(q.scope_type='USER' AND q.uid=?)", cond.sql());
     }
 
     @Test
-    void contentAdminAndAnonymousHaveNoPlaceholderBranches() {
-        loginAs("admin01", List.of("content:write"));
+    void contentAdminAndAnonymousHaveNoPrivilegeBranches() {
+        // 内容管理员/系统管理员同样没有跨用户读题特权：题目已彻底私有化
+        loginAs("admin01", List.of("content:write", "system:admin"));
         OwnershipGuard.SqlCondition adminCond = guard.readableQuestionsCondition("q");
-        assertEquals("1=1", adminCond.sql());
-        assertTrue(adminCond.args().isEmpty());
+        assertEquals("(q.scope_type='USER' AND q.uid=?)", adminCond.sql());
+        assertEquals(List.of("admin01"), adminCond.args());
 
         SecurityContextHolder.clearContext();
         OwnershipGuard.SqlCondition anonCond = guard.readableQuestionsCondition("q");
@@ -88,8 +87,8 @@ class OwnershipGuardSqlConditionTest {
         OwnershipGuard.MpApply mp = cond.toMpApply();
 
         assertEquals(0, mp.sql().chars().filter(c -> c == '?').count(), "MP 片段不能残留 ? 占位符");
-        for (int i = 0; i < 4; i++) assertTrue(mp.sql().contains("{" + i + "}"), "缺少索引占位符 {" + i + "}");
-        assertEquals(4, mp.args().length);
+        assertTrue(mp.sql().contains("{0}"), "缺少索引占位符 {0}");
+        assertEquals(1, mp.args().length);
 
         // 直接走线上报错的 AbstractWrapper.getSqlSegment() 路径，验证 MP 不再抛 sql not contains: "{0}"
         com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<com.kaoyan.studio.modules.bank.entity.Question> qw =
@@ -97,7 +96,7 @@ class OwnershipGuardSqlConditionTest {
         qw.apply("studio_question.id IN (SELECT id FROM studio_question WHERE " + mp.sql() + ")", mp.args());
         String segment = qw.getSqlSegment();
         assertTrue(segment.contains("studio_question.id IN"), "生成的 SQL 片段应包含权限子查询");
-        assertEquals(4, qw.getParamNameValuePairs().size(), "4 个 uid 参数应全部进入 MP 参数绑定表");
+        assertEquals(1, qw.getParamNameValuePairs().size(), "uid 参数应进入 MP 参数绑定表");
     }
 
     @Test
@@ -114,7 +113,7 @@ class OwnershipGuardSqlConditionTest {
         // 片段里没有任何 {0} 占位符——正因如此不能交给 Wrapper.apply（生产日志里 GET /api/questions 的 500 即由此触发）
         assertFalse(nothing.toMpApply().sql().contains("{"));
 
-        // 管理员的 1=1 与带参数的真实条件都不能被误判成恒假
+        // 手工构造的 1=1 与带参数的真实条件都不能被误判成恒假
         assertFalse(new OwnershipGuard.SqlCondition("1=1", List.of()).matchesNothing());
         loginAs("user2_uid", List.of("library:own"));
         assertFalse(guard.readableQuestionsCondition("studio_question").matchesNothing());

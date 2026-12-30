@@ -28,7 +28,7 @@ export function groupBankOptions(
   const sortedGroups = [...(groups || [])].sort(
     (a, b) => Number(a.sortOrder || 0) - Number(b.sortOrder || 0) || Number(a.id) - Number(b.id),
   )
-  const scopeText = (b: any) => (b.scopeType === 'SYSTEM' ? '公共题库' : '我的题库')
+  const scopeText = (b: any) => (b.scopeType === 'SYSTEM' ? '平台题库' : '我的题库')
   const toLeaf = (b: any, groupName: string) => {
     const label = labelOf(b)
     const searchText = [label, b.name, groupName, scopeText(b)].filter(Boolean).join(' ')
