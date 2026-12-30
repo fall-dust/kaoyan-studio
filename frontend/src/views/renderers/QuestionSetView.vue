@@ -1818,6 +1818,7 @@ onBeforeUnmount(() => {
 @media (min-width: 1520px) {
   .qs-cards.cols-2 :deep(.aq-split) { grid-template-columns: minmax(0, 1fr); }
   .qs-cards.cols-2 :deep(.aq-stem-col) { border-right: none; border-bottom: 1px dashed var(--border-soft); }
+  .qs-cards.cols-2 :deep(.aq-stem-col), .qs-cards.cols-2 :deep(.aq-mod-col) { height: auto; max-height: var(--aq-col-h); }
 }
 .qs-compact .qs-head { padding-top: 12px; }
 .qs-compact .qs-filter { padding: 6px 12px; margin-bottom: 8px; }

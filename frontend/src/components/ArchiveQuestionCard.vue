@@ -589,6 +589,7 @@ function onHeaderClick() { emit('toggle') }
         <!-- 左列：题干与原卷选项 -->
         <section class="aq-stem-col">
           <div class="aq-col-title">原卷题干 <span class="aq-qid-note">{{ item.qid }}</span></div>
+          <div class="aq-stem-scroll">
           <div v-if="drillContext && canAnswer && drillDraft" class="aq-reanswer-bar">
             正在重新作答：作答区已暂时清空并回到未复现外观（不显示正确答案与旧判卷内容），提交前四态保持「{{ drillHeldStateLabel }}」不变；点「提交判分」后才会写入新作答记录并更新四态。
           </div>
@@ -618,7 +619,9 @@ function onHeaderClick() { emit('toggle') }
               </div>
             </div>
           </div>
+          </div>
 
+          <div class="aq-answer-foot">
           <!-- 填空 / 解答题文本作答（选择题无选项时兜底填字母） -->
           <div v-if="!drillIsChoice || !opts.length" style="margin-top:12px" @dragover.prevent @drop="onAnswerAreaDrop" @paste="onAnswerAreaPaste">
             <NInput
@@ -654,6 +657,7 @@ function onHeaderClick() { emit('toggle') }
               {{ answerImages.length && !drillIsChoice ? 'AI 看图判本题' : (!drillIsChoice && item.qType !== 'fill' ? 'AI 判本题' : '判本题') }}
             </NButton>
             <NButton v-if="!cardBlind" size="tiny" quaternary @click.stop="emit('open-detail', item.id)">题目档案</NButton>
+          </div>
           </div>
         </section>
 
@@ -937,9 +941,12 @@ function onHeaderClick() { emit('toggle') }
 .aq-head-ops { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 
 .aq-loading { padding: 24px; }
-.aq-split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 0; align-items: start; }
-@media (max-width: 1180px) { .aq-split { grid-template-columns: minmax(0, 1fr); } .aq-mod-col { border-left: none !important; border-top: 1px solid var(--border-soft); } }
-.aq-stem-col { padding: 18px 22px; border-right: 1px dashed var(--border-soft); min-width: 0; }
+.aq-split { --aq-col-h: min(42vh, 380px); display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 0; align-items: stretch; }
+@media (max-width: 1180px) { .aq-split { grid-template-columns: minmax(0, 1fr); } .aq-mod-col { border-left: none !important; border-top: 1px solid var(--border-soft); } .aq-stem-col, .aq-mod-col { height: auto; max-height: var(--aq-col-h); } }
+.aq-stem-col { box-sizing: border-box; display: flex; flex-direction: column; height: var(--aq-col-h); min-height: 0; padding: 14px 18px; border-right: 1px dashed var(--border-soft); min-width: 0; }
+.aq-stem-col > .aq-col-title { flex-shrink: 0; }
+.aq-stem-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior-y: auto; padding-right: 4px; }
+.aq-answer-foot { flex-shrink: 0; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--border-soft); }
 .aq-col-title { font-size: 12.5px; font-weight: 700; color: var(--brand); margin-bottom: 10px; display: flex; justify-content: space-between; }
 .aq-stem-md { padding-bottom: 8px; }
 
@@ -973,8 +980,8 @@ function onHeaderClick() { emit('toggle') }
 .aq-stem-ops { display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 
 /* 右列双区胶囊标签 */
-.aq-mod-col { min-width: 0; border-left: 0; }
-.qmodtabs-wrap { padding: 12px 18px 8px; background: var(--paper-card); border-bottom: 1px solid var(--border-soft); display: flex; flex-direction: column; gap: 6px; }
+.aq-mod-col { box-sizing: border-box; display: flex; flex-direction: column; height: var(--aq-col-h); min-height: 0; min-width: 0; border-left: 0; }
+.qmodtabs-wrap { flex-shrink: 0; padding: 12px 18px 8px; background: var(--paper-card); border-bottom: 1px solid var(--border-soft); display: flex; flex-direction: column; gap: 6px; }
 .qmodtabs-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-bottom: 2px; }
 .mod-grp-lab { font-size: 10.5px; color: var(--ink-muted); background: var(--paper-bg-soft); padding: 2px 7px; border-radius: 4px; flex-shrink: 0; letter-spacing: .5px; }
 .qmod-tab {
@@ -1003,8 +1010,8 @@ function onHeaderClick() { emit('toggle') }
 @keyframes aqDotPulse { 0%,100% { box-shadow: 0 0 0 1px var(--st-mine-border), 0 0 3px var(--st-mine-border); opacity: .75; } 50% { box-shadow: 0 0 0 3px var(--st-mine-border), 0 0 10px var(--st-mine-text); opacity: 1; } }
 @keyframes aqPillPulse { 0%,100% { opacity: .78; } 50% { opacity: 1; } }
 
-.aq-pane-body { padding: 16px 20px; max-height: min(58vh, 520px); overflow-y: auto; overscroll-behavior-y: auto; }
-.aq-pane-body.is-tutor { max-height: min(54vh, 500px); padding-top: 10px; }
+.aq-pane-body { box-sizing: border-box; flex: 1 1 auto; min-height: 0; padding: 14px 20px; overflow-y: auto; overscroll-behavior-y: auto; }
+.aq-pane-body.is-tutor { padding-top: 10px; }
 .judge-top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; background: var(--paper-bg); border-radius: 10px; margin-bottom: 12px; }
 .jt-score { display: flex; align-items: baseline; gap: 6px; }
 .jt-lab { font-size: 12px; color: var(--ink-muted); margin-right: 6px; }
