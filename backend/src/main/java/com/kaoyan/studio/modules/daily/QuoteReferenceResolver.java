@@ -39,6 +39,7 @@ public class QuoteReferenceResolver {
     private static final int MAX_LINES = 90;
     private static final int MAX_BLOCK_CHARS = 7000;
     private static final long CACHE_TTL_MS = 6L * 60 * 60 * 1000;
+    private static final long MISS_TTL_MS = 10L * 60 * 1000;
 
     private static final Pattern TYPE_LINE = Pattern.compile("^\\|\\s*语音类型\\s*=\\s*(.+)$");
     private static final Pattern CONTENT_LINE = Pattern.compile("^\\|\\s*语音内容\\s*=\\s*(.+)$");
@@ -48,6 +49,7 @@ public class QuoteReferenceResolver {
     private static final Pattern TEMPLATE_CALL = Pattern.compile("\\{\\{[^{}]*\\}\\}");
 
     private record Cached(String block, long at) {}
+    private record VoicePage(String pageTitle, String canonicalName, List<String> lines) {}
 
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(4))
@@ -68,25 +70,25 @@ public class QuoteReferenceResolver {
         if (core.isEmpty()) return "无";
         String cacheKey = base + "|" + core;
         Cached hit = cache.get(cacheKey);
-        if (hit != null && System.currentTimeMillis() - hit.at() < CACHE_TTL_MS) return hit.block();
+        if (hit != null) {
+            long ttl = "无".equals(hit.block()) ? MISS_TTL_MS : CACHE_TTL_MS;
+            if (System.currentTimeMillis() - hit.at() < ttl) return hit.block();
+        }
         String block = "无";
         try {
-            String page = findVoicePage(base, core);
+            VoicePage page = findVoicePage(base, core);
             if (page != null) {
-                String wikitext = fetchWikitext(base, page);
-                List<String> lines = extractLines(wikitext);
-                if (!lines.isEmpty()) {
-                    StringBuilder sb = new StringBuilder();
-                    sb.append("（来源：").append(base).append("/").append(page)
-                            .append(" 角色语音页；以下均为该角色中文原台词，text 必须逐字取自本清单）\n");
-                    int added = 0;
-                    for (String line : lines) {
-                        if (added >= MAX_LINES || sb.length() + line.length() > MAX_BLOCK_CHARS) break;
-                        added++;
-                        sb.append(added).append(". ").append(line).append('\n');
-                    }
-                    block = sb.toString().trim();
+                StringBuilder sb = new StringBuilder();
+                sb.append("（来源：").append(wiki.workLabel()).append(" BWIKI 角色语音页「").append(page.pageTitle())
+                        .append("」；角色规范名：").append(page.canonicalName())
+                        .append("；以下均为该角色中文原台词，text 必须逐字取自本清单）\n");
+                int added = 0;
+                for (String line : page.lines()) {
+                    if (added >= MAX_LINES || sb.length() + line.length() > MAX_BLOCK_CHARS) break;
+                    added++;
+                    sb.append(added).append(". ").append(line).append('\n');
                 }
+                block = sb.toString().trim();
             }
         } catch (Exception e) {
             LOG.warn("每日一句角色语音参考检索失败（category={}, theme={}）：{}", catCode, theme, e.getMessage());
@@ -124,17 +126,48 @@ public class QuoteReferenceResolver {
         return t;
     }
 
-    private String findVoicePage(String base, String core) throws Exception {
+    private VoicePage findVoicePage(String base, String core) throws Exception {
         String target = core + "语音";
-        String url = base + "/api.php?action=query&list=search&format=json&formatversion=2&srlimit=10&srsearch="
-                + URLEncoder.encode(target, StandardCharsets.UTF_8);
-        JsonNode arr = getJson(url).path("query").path("search");
-        if (!arr.isArray()) return null;
-        for (JsonNode n : arr) {
-            String title = n.path("title").asText("").trim();
-            if (target.equals(title) || target.equals(title.replace(' ', '_'))) return title;
+        List<String> titles = searchTitles(base, target, 10);
+        for (String title : titles) {
+            if (target.equals(title) || target.equals(title.replace(' ', '_'))) {
+                List<String> lines = extractLines(fetchWikitext(base, title));
+                if (!lines.isEmpty()) return new VoicePage(title, core, lines);
+            }
+        }
+        // 容错：用户写了同音错字/别称（如「哥伦比亚」→「哥伦比娅」）时，用角色名本身再搜一次，尝试候选条目的「<标题>语音」子页
+        int tried = 0;
+        for (String title : searchTitles(base, core, 8)) {
+            if (tried >= 3 || !isPlainCharacterTitle(title)) continue;
+            tried++;
+            String candidate = title + "语音";
+            List<String> lines = extractLines(fetchWikitext(base, candidate));
+            if (!lines.isEmpty()) return new VoicePage(candidate, title, lines);
         }
         return null;
+    }
+
+    private List<String> searchTitles(String base, String query, int limit) throws Exception {
+        String url = base + "/api.php?action=query&list=search&format=json&formatversion=2&srlimit=" + limit + "&srsearch="
+                + URLEncoder.encode(query, StandardCharsets.UTF_8);
+        JsonNode arr = getJson(url).path("query").path("search");
+        List<String> out = new ArrayList<>();
+        if (arr.isArray()) {
+            for (JsonNode n : arr) {
+                String title = n.path("title").asText("").trim();
+                if (!title.isEmpty()) out.add(title);
+            }
+        }
+        return out;
+    }
+
+    private static boolean isPlainCharacterTitle(String t) {
+        if (t == null || t.isBlank() || t.length() > 12) return false;
+        if (t.endsWith("语音") || t.endsWith("攻略") || t.endsWith("家园")) return false;
+        for (String bad : List.of("/", "：", ":", "·", "卡牌", "糖雕", "贺卡", "送给")) {
+            if (t.contains(bad)) return false;
+        }
+        return true;
     }
 
     private String fetchWikitext(String base, String page) throws Exception {
@@ -146,8 +179,9 @@ public class QuoteReferenceResolver {
     private JsonNode getJson(String url) throws Exception {
         HttpRequest req = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(6))
-                .header("User-Agent", "KaoyanStudio/1.0 (daily quote reference)")
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
                 .header("Accept", "application/json")
+                .header("Accept-Language", "zh-CN,zh;q=0.9")
                 .GET().build();
         HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         if (resp.statusCode() != 200) throw new IllegalStateException("HTTP " + resp.statusCode());
