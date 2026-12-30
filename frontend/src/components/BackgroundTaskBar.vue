@@ -49,11 +49,11 @@ async function cancelTask(task: any) {
         <div v-for="task in appStore.bgTasks" :key="task.key" class="bg-task-card">
           <div class="bg-task-row">
             <span class="bg-task-title" :title="task.title">{{ task.title }}</span>
-            <span class="bg-task-count">{{ task.total ? `${task.done}/${task.total}` : '运行中' }}</span>
+            <span class="bg-task-count">{{ task.total ? `${task.done}/${task.total}` : (Number(task.percent) > 0 ? `${Math.round(Number(task.percent))}%` : '运行中') }}</span>
           </div>
           <div v-if="task.subtitle" class="bg-task-sub" :title="task.subtitle">{{ task.subtitle }}</div>
           <NProgress
-            v-if="task.total > 0"
+            v-if="task.total > 0 || Number(task.percent) > 0"
             :percentage="Number(task.percent) || 0"
             :show-indicator="false"
             :height="6"

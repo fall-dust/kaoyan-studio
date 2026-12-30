@@ -180,6 +180,36 @@ public class DailyController {
         return ApiResult.ok(dailyService.previewGen(body, strTargetScope(body)));
     }
 
+    /** 启动后台 AI 候选句生成：关闭标签页/刷新不影响后台生成，结果按用户保留可恢复。 */
+    @PostMapping("/gen/jobs")
+    @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
+    public ApiResult<Map<String, Object>> startGenJob(@RequestBody Map<String, Object> body) {
+        return ApiResult.ok(dailyService.startGenJob(body, strTargetScope(body)));
+    }
+
+    /** 最近一次 AI 候选句生成任务（含运行进度或生成结果），用于关闭标签页后恢复。 */
+    @GetMapping("/gen/jobs/latest")
+    @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
+    public ApiResult<Map<String, Object>> latestGenJob() {
+        return ApiResult.ok(dailyService.latestGenJob());
+    }
+
+    /** 采纳候选后回写任务结果状态，重开页面仍能正确显示已采纳/已存在。 */
+    @PostMapping("/gen/jobs/latest/adopted")
+    @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
+    public ApiResult<Void> patchGenJob(@RequestBody(required = false) Map<String, Object> body) {
+        dailyService.patchLatestGenJob(body == null ? Map.of() : body);
+        return ApiResult.ok();
+    }
+
+    /** 关闭/清除最近一次已结束的生成任务（不影响运行中任务与已入库句子）。 */
+    @DeleteMapping("/gen/jobs/latest")
+    @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
+    public ApiResult<Void> clearGenJob() {
+        dailyService.clearLatestGenJob();
+        return ApiResult.ok();
+    }
+
     @PostMapping("/parse/preview")
     @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
     public ApiResult<Map<String, Object>> previewParse(@RequestBody Map<String, Object> body) {

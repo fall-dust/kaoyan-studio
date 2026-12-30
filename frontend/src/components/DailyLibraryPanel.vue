@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import {
   NDrawer, NDrawerContent, NTabs, NTabPane, NCard, NButton, NInput, NInputNumber, NSelect, NSwitch,
   NSpace, NTag, NTooltip, NModal, NForm, NFormItem, NGrid, NGridItem, NCheckbox, NCheckboxGroup, NPagination, NEmpty,
@@ -682,7 +682,106 @@ function similarBrief(s: any) {
   return `#${s.id} · ${kind} ${s.similarity}% · ${snippet}${String(s.text || '').length > 26 ? '…' : ''}`
 }
 
+let applyingGenJobSnapshot = false
+let genPollTimer: any = null
+let genNotifiedJobId = ''
+const genJobId = ref('')
+
+function stopGenPolling() {
+  if (genPollTimer) { clearTimeout(genPollTimer); genPollTimer = null }
+}
+
+function genJobDetailText(job: any) {
+  return String(job?.detail || 'AI 正在后台生成候选句…')
+}
+
+function applyGenJobSnapshot(job: any) {
+  if (!job) return
+  const status = String(job.status || '')
+  if (status === 'RUNNING') {
+    genLoading.value = true
+    genJobId.value = String(job.jobId || '')
+    genNote.value = genJobDetailText(job)
+    return
+  }
+  if (status === 'SUCCESS') {
+    stopGenPolling()
+    genLoading.value = false
+    genJobId.value = String(job.jobId || '')
+    const p = job.params || {}
+    applyingGenJobSnapshot = true
+    if (p.targetScope === 'public' && canWrite.value) genTargetScope.value = 'public'
+    else if (p.targetScope === 'mine') genTargetScope.value = 'mine'
+    if (p.categoryCode) genForm.categoryCode = String(p.categoryCode)
+    if (p.count) genForm.count = Number(p.count)
+    genForm.theme = String(p.theme || '')
+    const r = job.result || {}
+    const items = Array.isArray(r.items) ? r.items : []
+    genCandidates.value = items.map((it: any) => ({
+      ...it,
+      _origText: it._origText || String(it.text || ''),
+      checked: it.adopted || it.exists ? false : (it.checked !== undefined ? !!it.checked : true),
+      adopted: !!it.adopted,
+    }))
+    const want = Number(p.count || genForm.count || 0)
+    const cnt = Number(r.count ?? items.length)
+    if (want > 0 && cnt < want) {
+      genNote.value = `本次只找到 ${cnt} 条确信符合要求且准确的候选（请求 ${want} 条）；宁缺毋滥，不会用其他角色/作品或仿写句子凑数。`
+    } else {
+      genNote.value = ''
+    }
+    const jid = String(job.jobId || '')
+    if (jid !== genNotifiedJobId) {
+      genNotifiedJobId = jid
+      if (visible.value) message.success(`生成 ${cnt} 条候选（尚未入库），确认并编辑后点「采纳所选」`)
+    }
+    nextTick(() => { applyingGenJobSnapshot = false })
+    return
+  }
+  if (status === 'FAILED') {
+    stopGenPolling()
+    genLoading.value = false
+    genJobId.value = ''
+    genNote.value = String(job.error || 'AI 生成失败，请稍后重试')
+    if (visible.value) message.error(genNote.value)
+    dailyApi.clearGenJob().catch(() => {})
+  }
+}
+
+function startGenPolling() {
+  if (genPollTimer) return
+  const tick = async () => {
+    genPollTimer = null
+    try {
+      const job: any = await dailyApi.latestGenJob()
+      if (!job) {
+        if (genLoading.value) {
+          genLoading.value = false
+          genNote.value = '后台任务状态已丢失，请重新生成'
+        }
+        return
+      }
+      applyGenJobSnapshot(job)
+      if (genLoading.value && job.status === 'RUNNING') genPollTimer = setTimeout(tick, 1000)
+    } catch {
+      if (genLoading.value) genPollTimer = setTimeout(tick, 2500)
+    }
+  }
+  genPollTimer = setTimeout(tick, 600)
+}
+
+async function restoreLatestGenJob() {
+  if (genLoading.value || genCandidates.value.length) return
+  try {
+    const job: any = await dailyApi.latestGenJob()
+    if (!job) return
+    applyGenJobSnapshot(job)
+    if (job.status === 'RUNNING') startGenPolling()
+  } catch { /* 拦截器静默；恢复失败不阻塞页面 */ }
+}
+
 watch(genTargetScope, () => {
+  if (applyingGenJobSnapshot) return
   genCandidates.value = []
   genNote.value = ''
   parseCandidates.value = []
@@ -692,17 +791,18 @@ async function runGenPreview() {
   if (!genForm.categoryCode) { message.warning('请选择目标分类'); return }
   if (genLoading.value) return
   genLoading.value = true
-  genNote.value = ''
+  genNote.value = '已提交后台生成任务，正在准备生成…'
+  genCandidates.value = []
   try {
-    const r: any = await dailyApi.genPreview({
+    const job: any = await dailyApi.startGenJob({
       categoryCode: genForm.categoryCode, count: genForm.count, theme: genForm.theme.trim() || undefined, targetScope: genTargetScope.value,
     })
-    genCandidates.value = (r.items || []).map((it: any) => ({ ...it, checked: !it.exists, adopted: false }))
-    if (r.count < genForm.count) {
-      genNote.value = `本次只找到 ${r.count} 条确信符合要求且准确的候选（请求 ${genForm.count} 条）；宁缺毋滥，不会用其他角色/作品或仿写句子凑数。`
-    }
-    message.success(`生成 ${r.count} 条候选（尚未入库），确认并编辑后点「采纳所选」`)
-  } catch {} finally { genLoading.value = false }
+    if (job) applyGenJobSnapshot(job)
+    if (genLoading.value) startGenPolling()
+  } catch {
+    genLoading.value = false
+    genNote.value = ''
+  }
 }
 
 function toggleAllGen(v: boolean) {
@@ -734,6 +834,11 @@ async function adoptGen() {
       if (n > 0) { savedCount.set(k, n - 1); c.adopted = true }
       else { c.exists = true }
     })
+    dailyApi.patchGenJob({
+      updates: chosen.map(c => ({
+        origText: c._origText || c.text, text: c.text, adopted: !!c.adopted, exists: !!c.exists,
+      })),
+    }).catch(() => {})
     await refreshLists(true)
     const toPublic = genTargetScope.value === 'public'
     const ids: number[] = (r.items || []).map((it: any) => it.id).filter(Boolean)
@@ -838,6 +943,7 @@ watch(() => props.show, (v) => {
       genForm.categoryCode = genCatOptions.value[0]?.value
     }
     if (!parseCatCode.value) parseCatCode.value = categories.value[0]?.code
+    restoreLatestGenJob()
   })
   loadPublicCatTags()
   loadPrefsAndPrompts()
@@ -846,6 +952,8 @@ watch(() => props.show, (v) => {
   loadInbox()
 })
 watch(refreshTick, () => { if (props.show) refreshLists(false) })
+
+onBeforeUnmount(stopGenPolling)
 </script>
 
 <template>
@@ -1040,6 +1148,9 @@ watch(refreshTick, () => { if (props.show) refreshLists(false) })
                   </NFormItem>
                 </NForm>
                 <NButton type="primary" block :loading="genLoading" :disabled="genLoading || !genCatOptions.length" @click="runGenPreview">生成候选预览（不落库）</NButton>
+                <div class="muted-sm" style="margin-top: 6px; line-height: 1.6">
+                  点击后在后台生成，顶栏会显示进度；关闭或刷新标签页不会中断，重新打开本面板会自动恢复最近一次生成结果。
+                </div>
                 <div v-if="genNote" class="muted-sm" style="margin-top: 6px">{{ genNote }}</div>
                 <div v-if="genTargetScope === 'public' && canAi" style="margin-top:10px; display:flex; align-items:center; gap:8px">
                   <NSwitch v-model:value="genAutoCheck" size="small" />

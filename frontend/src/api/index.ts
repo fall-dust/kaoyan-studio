@@ -286,6 +286,15 @@ export const dailyApi = {
   batchPublishLines: (data: { ids: number[]; categoryCode?: string; autoCheck?: boolean; forceNew?: boolean }) => apiPost<any>('/api/daily/lines/batch-publish', data),
   forkLine: (id: number) => apiPost<any>(`/api/daily/lines/${id}/fork`, {}),
   genPreview: (data: { categoryCode?: string; count?: number; theme?: string; targetScope?: 'mine' | 'public' }) => apiPost<any>('/api/daily/gen/preview', data),
+  startGenJob: async (data: { categoryCode?: string; count?: number; theme?: string; targetScope?: 'mine' | 'public' }) => {
+    const res = await apiPost<any>('/api/daily/gen/jobs', data)
+    notifyBackgroundTaskRefresh()
+    return res
+  },
+  latestGenJob: () => apiGet<any>('/api/daily/gen/jobs/latest', undefined, { silent: true }),
+  patchGenJob: (data: { updates: Array<{ origText: string; text: string; adopted?: boolean; exists?: boolean }> }) =>
+    apiPost<void>('/api/daily/gen/jobs/latest/adopted', data, { silent: true }),
+  clearGenJob: () => apiDelete<void>('/api/daily/gen/jobs/latest', { silent: true }),
   parsePreview: (text: string, categoryCode?: string, targetScope?: 'mine' | 'public') => apiPost<any>('/api/daily/parse/preview', { text, categoryCode, targetScope }),
   check: (data?: any) => apiPost<any>('/api/daily/check', data || {}),
   verify: (data: { id: number; verified: boolean; checkNote?: string; targetScope?: 'mine' | 'public' }) => apiPost<any>('/api/daily/verify', data),
