@@ -115,6 +115,7 @@ public class StudyStatsDashboardService {
         String scopeCond = SubjectCodes.sqlCondition(scope, "q");
         String cond = scopeCond + " AND " + visC.sql();
         Map<String, Object> out = new LinkedHashMap<>();
+        out.put("scope", SubjectCodes.normalizeScopeFilter(scope) != null ? SubjectCodes.normalizeScopeFilter(scope) : "all");
 
         // KPI：保留 DashboardView 依赖的 6 键，同时给出明确口径的完成度与满分加权得分率
         Long totalQ = jdbc.queryForObject("SELECT COUNT(*) FROM studio_question q WHERE 1=1 " + cond,
@@ -314,18 +315,18 @@ public class StudyStatsDashboardService {
 
         // 停留时长 Top 10 与最近判卷动态
         List<Map<String, Object>> timeTop = jdbc.queryForList(
-                "SELECT q.id, q.qid, LEFT(q.stem_md, 80) AS preview, SUM(t.seconds) AS seconds FROM studio_study_time_log t " +
-                        "JOIN studio_question q ON q.id=t.question_id WHERE t.uid=? " + cond + " GROUP BY q.id, q.qid, q.stem_md ORDER BY seconds DESC LIMIT 10",
+                "SELECT q.id, q.qid, q.subject_code AS subjectCode, LEFT(q.stem_md, 80) AS preview, SUM(t.seconds) AS seconds FROM studio_study_time_log t " +
+                        "JOIN studio_question q ON q.id=t.question_id WHERE t.uid=? " + cond + " GROUP BY q.id, q.qid, q.subject_code, q.stem_md HAVING SUM(t.seconds) >= 30 ORDER BY seconds DESC LIMIT 10",
                 args(visC.args(), uid));
         out.put("timeTop", timeTop);
         List<Map<String, Object>> recent = jdbc.queryForList(
-                "SELECT r.question_id AS questionId, q.qid, q.book_name AS bookName, r.got_score AS score, r.max_score AS maxScore, r.is_ok AS isOk, r.judged_at AS judgedAt " +
+                "SELECT r.question_id AS questionId, q.qid, q.subject_code AS subjectCode, q.book_name AS bookName, r.got_score AS score, r.max_score AS maxScore, r.is_ok AS isOk, r.judged_at AS judgedAt " +
                         "FROM studio_answer_record r JOIN studio_question q ON q.id=r.question_id WHERE r.uid=? " + cond + " ORDER BY r.judged_at DESC LIMIT 15",
                 args(visC.args(), uid));
         out.put("recentJudge", recent);
 
-        // 真题与预测/模拟领域分析
-        ExamPastPaperStatsService.ExamBundle examBundle = examPastPaperStatsService.bundle(uid, visC);
+        // 真题与预测/模拟领域分析（跟随全局科目范围 scope，只返回所选科目的真题轨道与预测/模拟卷）
+        ExamPastPaperStatsService.ExamBundle examBundle = examPastPaperStatsService.bundle(uid, visC, scope);
         out.put("examStats", examBundle.examStats());
 
         // 通用练习视图得分率：排除真题/预测专区视图。

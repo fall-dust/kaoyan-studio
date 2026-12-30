@@ -78,6 +78,23 @@ class StudyDashboardContractInvariantsMySqlTest {
                 assertNotNull(row.get("fullScore"));
             }
 
+            for (String sc : List.of("408", "302", "db")) {
+                Map<String, Object> ds = controller.statsDashboard(sc).data();
+                Map<String, Object> es = (Map<String, Object>) ds.get("examStats");
+                for (Map<String, Object> t : (List<Map<String, Object>>) es.get("tracks")) {
+                    assertEquals(sc, String.valueOf(t.get("subjectCode")), "单科目筛选下 tracks 不得混入其它科目");
+                }
+                for (Map<String, Object> m : (List<Map<String, Object>>) es.get("mockPapers")) {
+                    assertEquals(sc, String.valueOf(m.get("subjectCode")), "单科目筛选下 mockPapers 不得混入其它科目");
+                }
+                for (Map<String, Object> r : (List<Map<String, Object>>) ds.get("timeTop")) {
+                    assertEquals(sc, String.valueOf(r.get("subjectCode")), "停留时长 Top 10 必须严格属于所选科目");
+                }
+                for (Map<String, Object> r : (List<Map<String, Object>>) ds.get("recentJudge")) {
+                    assertEquals(sc, String.valueOf(r.get("subjectCode")), "最近判卷动态必须严格属于所选科目");
+                }
+            }
+
             System.out.println("[DASHBOARD-INVARIANT-PROBE] tracks=" + tracks.size()
                     + " paperYears=" + tracks.stream().mapToInt(t -> ((List<?>) t.get("paperYears")).size()).sum()
                     + " mockPapers=" + mocks.size()

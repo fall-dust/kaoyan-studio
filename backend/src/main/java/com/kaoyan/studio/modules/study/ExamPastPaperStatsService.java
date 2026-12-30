@@ -1,6 +1,7 @@
 package com.kaoyan.studio.modules.study;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.kaoyan.studio.modules.bank.SubjectCodes;
 import com.kaoyan.studio.modules.bank.SubjectDictService;
 import com.kaoyan.studio.modules.governance.AttributeGovernanceService;
 import com.kaoyan.studio.security.OwnershipGuard;
@@ -48,6 +49,15 @@ public class ExamPastPaperStatsService {
     }
 
     public ExamBundle bundle(String uid, OwnershipGuard.SqlCondition visC) {
+        return bundle(uid, visC, "all");
+    }
+
+    /**
+     * @param scope 科目范围（all/空表示全部科目；具体科目码时 tracks 与 mockPapers 只返回该科目，
+     *              dedicatedViewIds 仍保持全局真题/预测专区视图集合，确保一般练习视图排除口径不受筛选影响）。
+     *              过滤放在整卷纯度与首刷聚合完成之后，绝不按科目裁剪会话明细行而破坏分子分母。
+     */
+    public ExamBundle bundle(String uid, OwnershipGuard.SqlCondition visC, String scope) {
         // 1. 题目来源年份掌握度（按题当前判分投影，每题一行不重复计数）
         String visSql = visC != null && visC.sql() != null && !visC.sql().isBlank() ? " AND " + visC.sql() : "";
         Object[] visArgs = visC != null ? visC.args().toArray() : new Object[0];
@@ -236,9 +246,23 @@ public class ExamPastPaperStatsService {
         for (Map<String, Object> m : pmSessions) m.remove("_sortAt");
         if (pmSessions.size() > 60) pmSessions = new ArrayList<>(pmSessions.subList(pmSessions.size() - 60, pmSessions.size()));
 
+        String normScope = SubjectCodes.normalizeScopeFilter(scope);
+        List<Map<String, Object>> visibleTracks = tracks;
+        List<Map<String, Object>> visibleMocks = pmSessions;
+        if (normScope != null && SubjectCodes.isValidCode(normScope)) {
+            visibleTracks = new ArrayList<>();
+            for (Map<String, Object> t : tracks) {
+                if (normScope.equals(str(t.get("subjectCode")))) visibleTracks.add(t);
+            }
+            visibleMocks = new ArrayList<>();
+            for (Map<String, Object> m : pmSessions) {
+                if (normScope.equals(str(m.get("subjectCode")))) visibleMocks.add(m);
+            }
+        }
+
         Map<String, Object> examStats = new LinkedHashMap<>();
-        examStats.put("tracks", tracks);
-        examStats.put("mockPapers", pmSessions);
+        examStats.put("tracks", visibleTracks);
+        examStats.put("mockPapers", visibleMocks);
         return new ExamBundle(examStats, dedicatedViewIds);
     }
 

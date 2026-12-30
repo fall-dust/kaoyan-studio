@@ -95,7 +95,8 @@ function subScope(sid?: number | null): string | null {
   const s = app.subsystems.find((x: any) => x.id === sid)
   if (!s) return null
   const envScope = spaceEnvScope(s)
-  if (envScope === SUBJECT_CS408 || envScope === SUBJECT_MATH) return envScope
+  // 优先使用空间显式配置的 env.scope（408 / 302 / db / s_xxx 等自定义科目码统一生效）
+  if (envScope) return envScope
   // 未显式配置 env.scope 的旧空间：仅 408 / 数学 两个空间按其空间 code 识别（空间 code=math 只是空间标识）
   const c = String((s as any).code || '')
   if (c === '408') return SUBJECT_CS408

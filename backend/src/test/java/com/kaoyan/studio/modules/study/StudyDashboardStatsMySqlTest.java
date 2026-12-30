@@ -152,8 +152,22 @@ class StudyDashboardStatsMySqlTest {
         assertEquals(1, ((List<?>) t408.get("paperYears")).size());
         assertEquals(60.0, ((Number) ((List<Map<String, Object>>) t408.get("paperYears")).get(0).get("scoreRate")).doubleValue(), 0.01);
 
+        // 单科目范围下 tracks 与 mockPapers 严格只含本科目：2027 预测专练属于 customSub，不能出现在 408 真题专区
+        assertTrue(tracks.stream().allMatch(t -> "408".equals(t.get("subjectCode"))), "408 筛选下 tracks 只能有 408");
         List<Map<String, Object>> mocks = (List<Map<String, Object>>) examStats.get("mockPapers");
-        assertTrue(mocks.stream().anyMatch(m -> "2027 预测专练".equals(m.get("title")) && num(m.get("examYear")) == 2027L && "PREDICT".equals(m.get("examKind"))));
+        assertTrue(mocks.stream().allMatch(m -> "408".equals(m.get("subjectCode"))) && mocks.isEmpty(),
+                "2027 预测专练属于自定义科目 customSub，408 筛选下不得混入其它科目预测卷");
+        Map<String, Object> dCustom = dashboardOf(customSub);
+        Map<String, Object> customExam = (Map<String, Object>) dCustom.get("examStats");
+        List<Map<String, Object>> customMocks = (List<Map<String, Object>>) customExam.get("mockPapers");
+        assertTrue(customMocks.stream().anyMatch(m -> "2027 预测专练".equals(m.get("title")) && num(m.get("examYear")) == 2027L
+                        && "PREDICT".equals(m.get("examKind")) && customSub.equals(m.get("subjectCode"))),
+                "选到自定义科目 customSub 时必须能看到本科目的预测卷");
+        assertTrue(((List<Map<String, Object>>) customExam.get("tracks")).isEmpty(), "customSub 无真题轨道时 tracks 应为空且不混入 408");
+        List<Map<String, Object>> customTimeTop = (List<Map<String, Object>>) dCustom.get("timeTop");
+        assertTrue(customTimeTop.stream().allMatch(r -> customSub.equals(r.get("subjectCode"))), "停留时长排名必须只含所选科目");
+        List<Map<String, Object>> customRecent = (List<Map<String, Object>>) dCustom.get("recentJudge");
+        assertTrue(customRecent.stream().allMatch(r -> customSub.equals(r.get("subjectCode"))), "最近判卷动态必须只含所选科目");
 
         // 全科目通用视图得分率：软件项目管理类无年份标记卷（满分 275）进 viewScores，且满分 275、得分率 43.5%；不含 V1/V2
         // 回归保护：插入一个更晚但只判了 1/10 题的局部研习会话（4/275），不得覆盖完整首刷 43.5% 或被除以整卷满分算成 1.5%
@@ -162,6 +176,8 @@ class StudyDashboardStatsMySqlTest {
         Map<String, Object> dAll = dashboardOf("all");
         List<Map<String, Object>> vs = (List<Map<String, Object>>) dAll.get("viewScores");
         assertTrue(vs.stream().noneMatch(v -> num(v.get("viewId")) == vPast || num(v.get("viewId")) == vMock));
+        assertTrue(((List<Map<String, Object>>) dCustom.get("viewScores")).stream().noneMatch(v -> num(v.get("viewId")) == vMock),
+                "真题/预测专区排除集合不随 scope 缩小：customSub 下本科目预测卷也不得漏进一般练习视图");
         Map<String, Object> genRow = vs.stream().filter(v -> num(v.get("viewId")) == vGen).findFirst().orElseThrow();
         assertEquals(275.0, ((Number) genRow.get("fullScore")).doubleValue(), 0.001);
         assertEquals(43.5, ((Number) genRow.get("scoreRate")).doubleValue(), 0.01);

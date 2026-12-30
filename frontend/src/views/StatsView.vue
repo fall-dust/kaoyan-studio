@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { NSpin, NTag, NRadioGroup, NRadioButton, NSelect, NTabs, NTab } from 'naive-ui'
+import { NSpin, NTag, NRadioGroup, NRadioButton, NSelect, NTabs, NTab, NButton } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
 import * as echarts from 'echarts'
 import { opsApi, dictApi } from '@/api'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
-import { useSpaceParam } from '@/utils/spaceEnv'
+import { useSpaceParam, useSpaceEnv, firstQueryStr } from '@/utils/spaceEnv'
+import { normalizeSubjectCode } from '@/utils/subjectScope'
 import { useThemeStore } from '@/stores/theme'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -13,6 +14,7 @@ const route = useRoute()
 const router = useRouter()
 const themeStore = useThemeStore()
 const scopeParam = useSpaceParam('scope', '')
+const { env: spaceEnv } = useSpaceEnv()
 
 function parseScope(v: unknown): string {
   const s = String(v ?? '').trim()
@@ -27,17 +29,31 @@ watch(scopeParam, v => {
 /** 科目下拉项来自用户「我的科目」字典（含自定义科目），不再写死 408/数二/数据库/英语 */
 const subjectOptions = ref<{ label: string; value: string }[]>([{ label: '全部科目', value: 'all' }])
 const subjectNameMap = ref<Record<string, string>>({})
+const scopeLabel = computed(() => {
+  if (scope.value === 'all') return '全部科目'
+  return subjectNameMap.value[scope.value]
+    || subjectOptions.value.find(o => o.value === scope.value)?.label
+    || scope.value
+})
+
+// 空间环境变量来源追踪（契约：URL 显式 query > 当前空间 settingsJson.env.scope > 默认 'all'）
+const urlScopeExplicit = computed(() => firstQueryStr(route.query.scope) !== '')
+const envScopeDefault = computed(() => normalizeSubjectCode(String(spaceEnv.value.scope ?? '')))
+const scopeFromEnv = computed(() => !urlScopeExplicit.value && !!envScopeDefault.value)
+const envScopeLabel = computed(() => subjectNameMap.value[envScopeDefault.value] || envScopeDefault.value)
 
 function onScopeChange(v: string) {
   const s = parseScope(v)
   scope.value = s
-  // 用户主动在顶部选定具体科目时，真题专区顺带切到该科目（之后仍可在专区内部独立切换）
-  if (s !== 'all' && examSubjectOptions.value.some(o => o.value === s)) {
-    examSubject.value = s
-  }
   const cur = route.query.scope ? String(route.query.scope) : ''
   if (cur === s) return
   router.replace({ query: { ...route.query, scope: s } })
+}
+/** 清除 URL 中的临时 scope 覆盖，交还给当前空间环境变量 settingsJson.env.scope */
+function resetToEnvScope() {
+  const q: Record<string, any> = { ...route.query }
+  delete q.scope
+  router.replace({ query: q })
 }
 function onExamSubjectChange(v: string) { examSubject.value = String(v) }
 function onExamModeChange(v: string | number | boolean) { examViewMode.value = v === 'paper' ? 'paper' : 'source' }
@@ -51,14 +67,29 @@ const d = ref<any>(null)
 const detailId = ref<number | null>(null)
 const showDetail = ref(false)
 
-// 真题专区独立科目筛选（与顶部全局科目筛选解耦）
+// 真题专区内部视图偏好：支持空间 settingsJson.env 预置（examSubject / examMode / moduleDim），
+// 但科目范围不再独立解耦——选定具体科目 scope 时，真题专区严格只展示该科目的数据。
 const examSubject = ref('')
 const examViewMode = ref<'source' | 'paper'>('source')
 const moduleDim = ref<'section' | 'book' | 'chapter'>('book')
+const examSubjectParam = useSpaceParam('examSubject', '')
+const examModeParam = useSpaceParam('examMode', '')
+const moduleDimParam = useSpaceParam('moduleDim', '')
+watch(examSubjectParam, v => { if (v) examSubject.value = v }, { immediate: true })
+watch(examModeParam, v => { if (v === 'paper' || v === 'source') examViewMode.value = v }, { immediate: true })
+watch(moduleDimParam, v => { if (v === 'book' || v === 'section' || v === 'chapter') moduleDim.value = v }, { immediate: true })
 
 const examStats = computed(() => d.value?.examStats || { tracks: [], mockPapers: [] })
-const tracks = computed<any[]>(() => examStats.value.tracks || [])
-const mockPapers = computed<any[]>(() => examStats.value.mockPapers || [])
+const tracks = computed<any[]>(() => {
+  const all = examStats.value.tracks || []
+  return scope.value === 'all' ? all : all.filter((t: any) => String(t.subjectCode || '') === scope.value)
+})
+const mockPapers = computed<any[]>(() => {
+  const all = examStats.value.mockPapers || []
+  return scope.value === 'all' ? all : all.filter((m: any) => String(m.subjectCode || '') === scope.value)
+})
+/** 真题专区生效科目：全部科目时可在专区 tab 内切换 408/数二；选定具体科目时锁定该科目 */
+const effectiveExamSubject = computed(() => scope.value !== 'all' ? scope.value : examSubject.value)
 
 const examSubjectOptions = computed(() => {
   const map = new Map<string, string>()
@@ -70,28 +101,43 @@ const examSubjectOptions = computed(() => {
   return [...map.entries()].map(([value, label]) => ({ label, value }))
 })
 
-const activeExamSubjectLabel = computed(() =>
-  examSubjectOptions.value.find(o => o.value === examSubject.value)?.label || '当前科目'
-)
-/** 当前科目无预测/模拟卷时，提供其它有数据科目的一键跳转 */
+const activeExamSubjectLabel = computed(() => {
+  if (scope.value !== 'all') return scopeLabel.value
+  return examSubjectOptions.value.find(o => o.value === effectiveExamSubject.value)?.label
+    || subjectNameMap.value[effectiveExamSubject.value]
+    || '当前科目'
+})
+/** 其它科目预测卷跳转只在「全部科目」下提供，具体科目下绝不跨科目引导 */
 const otherMockSubjects = computed(() => {
+  if (scope.value !== 'all') return []
   const list = examSubjectOptions.value
-    .filter(o => o.value !== examSubject.value)
+    .filter(o => o.value !== effectiveExamSubject.value)
     .map(o => ({ ...o, count: mockPapers.value.filter(m => String(m.subjectCode || '') === o.value).length }))
   return list.filter(o => o.count > 0)
 })
 
 const activeExamTrack = computed(() =>
-  tracks.value.find(t => String(t.subjectCode) === examSubject.value) || null
+  tracks.value.find(t => String(t.subjectCode) === effectiveExamSubject.value) || null
 )
 const filteredMocks = computed(() => {
-  if (!examSubject.value) return mockPapers.value
-  return mockPapers.value.filter(m => String(m.subjectCode || '') === examSubject.value)
+  if (!effectiveExamSubject.value) return mockPapers.value
+  return mockPapers.value.filter(m => String(m.subjectCode || '') === effectiveExamSubject.value)
 })
 const subjectPaperYears = computed<any[]>(() => {
   const list = activeExamTrack.value?.paperYears || []
-  return examSubject.value ? list.filter((p: any) => !p.subjectCode || p.subjectCode === examSubject.value) : list
+  return effectiveExamSubject.value ? list.filter((p: any) => !p.subjectCode || p.subjectCode === effectiveExamSubject.value) : list
 })
+
+function fmtDuration(secRaw: any): string {
+  const sec = Math.max(0, Math.round(Number(secRaw) || 0))
+  if (sec >= 3600) return (sec / 3600).toFixed(1).replace(/\.0$/, '') + ' 小时'
+  if (sec >= 60) return Math.round(sec / 60) + ' 分钟'
+  return sec + ' 秒'
+}
+function subjectShortLabel(code: any): string {
+  const c = String(code || '')
+  return subjectNameMap.value[c] || c
+}
 
 const kpis = computed(() => {
   const k = d.value?.kpi || {}
@@ -431,17 +477,31 @@ function make(key: string, opt: any) {
   charts.push(c)
 }
 
+// 请求序号 + scope 双重防串：空间列表异步就绪会触发 'all' -> 空间 env.scope 连跳，慢的全量响应若晚到不得覆盖当前科目
+let loadSeq = 0
+const loadedScope = ref('')
 async function load() {
+  const reqScope = scope.value
+  const seq = ++loadSeq
   loading.value = true
   try {
-    d.value = await opsApi.statsDashboard(scope.value)
-    const codes = examSubjectOptions.value.map(o => o.value)
-    if (!examSubject.value || !codes.includes(examSubject.value)) {
-      examSubject.value = codes.includes(scope.value) ? scope.value : (codes[0] || '')
+    const res = await opsApi.statsDashboard(reqScope)
+    if (seq !== loadSeq || scope.value !== reqScope) return
+    if (res && res.scope && String(res.scope) !== reqScope) return
+    d.value = res
+    loadedScope.value = reqScope
+    if (reqScope === 'all') {
+      const codes = examSubjectOptions.value.map(o => o.value)
+      if (!examSubject.value || !codes.includes(examSubject.value)) {
+        examSubject.value = codes[0] || ''
+      }
     }
     await nextTick()
+    if (seq !== loadSeq || scope.value !== reqScope) return
     renderCharts()
-  } finally { loading.value = false }
+  } finally {
+    if (seq === loadSeq) loading.value = false
+  }
 }
 
 async function loadSubjects() {
@@ -479,11 +539,20 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
         <h1 class="page-title">学习数据统计大盘</h1>
         <div class="page-subtitle">指标实时聚合自判分投影与按次作答流水；真题年份只认扩展字段 exam 白名单，绝不从标题猜年份</div>
       </div>
-      <NSelect :value="scope" :options="subjectOptions" size="small" style="width:220px" @update:value="onScopeChange" />
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap">
+        <NSelect :value="scope" :options="subjectOptions" size="small" style="width:220px" @update:value="onScopeChange" />
+        <NTag v-if="scopeFromEnv" size="small" type="info" :bordered="false" title="URL 未显式指定 scope，当前科目来自所在空间 settingsJson.env.scope">空间环境变量 scope={{ scope }}</NTag>
+        <NButton
+          v-else-if="urlScopeExplicit && envScopeDefault && scope !== envScopeDefault"
+          text type="primary" size="tiny"
+          title="清除 URL 中临时指定的 scope，恢复使用当前空间环境变量 settingsJson.env.scope"
+          @click="resetToEnvScope"
+        >恢复空间默认（{{ envScopeLabel }}）</NButton>
+      </div>
     </div>
 
     <NSpin :show="loading">
-      <!-- KPI 网格 -->
+      <div v-if="d && loadedScope === scope">
       <div class="st-kpis">
         <div v-for="k in kpis" :key="k.label" class="paper-card st-kpi">
           <div class="stk-lab">{{ k.label }}</div>
@@ -492,14 +561,15 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
         </div>
       </div>
 
-      <!-- 真题与预测专区（独立科目切换，与顶部科目筛选解耦） -->
+      <!-- 真题与预测专区（跟随顶部科目筛选：选哪个科目只看哪个科目；全部科目时可切换专区 tab） -->
       <div class="paper-card st-panel st-exam-panel">
         <div class="stp-head st-exam-head">
           <div>
             <h3>真题与预测专区</h3>
-            <span class="muted-sm">只统计题目扩展字段 exam 标记（PAST 真题 / PREDICT 预测 / MOCK 模拟），按科目独立查看</span>
+            <span class="muted-sm">{{ scope === 'all' ? '当前范围：全部科目 · 只统计题目扩展字段 exam 标记（PAST 真题 / PREDICT 预测 / MOCK 模拟）' : `当前范围：${activeExamSubjectLabel} · 只统计本科目扩展字段 exam 标记数据，不混入其它科目` }}</span>
           </div>
-          <NRadioGroup v-if="examSubjectOptions.length" :value="examSubject" size="small" @update:value="onExamSubjectChange">
+          <NTag v-if="scope !== 'all'" type="primary" :bordered="false">{{ activeExamSubjectLabel }}</NTag>
+          <NRadioGroup v-else-if="examSubjectOptions.length" :value="effectiveExamSubject" size="small" @update:value="onExamSubjectChange">
             <NRadioButton v-for="o in examSubjectOptions" :key="o.value" :value="o.value">{{ o.label }}</NRadioButton>
           </NRadioGroup>
         </div>
@@ -517,8 +587,8 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
             <AppEmpty
               v-if="examViewMode === 'source' ? !(activeExamTrack?.sourceYears || []).length : !subjectPaperYears.length"
               size="small"
-              description="当前科目暂无对应真题数据"
-              hint="可在题目「扩展字段 JSON」标记 meta.exam（如 {&quot;exam&quot;:{&quot;year&quot;:2013,&quot;kind&quot;:&quot;PAST&quot;}}）；整卷首刷模式还需完成一次首刷判卷"
+              :description="`「${activeExamSubjectLabel}」暂无对应真题数据`"
+              hint="本科目不显示其它科目的真题统计；可在题目「扩展字段 JSON」标记 meta.exam（如 {&quot;exam&quot;:{&quot;year&quot;:2013,&quot;kind&quot;:&quot;PAST&quot;}}），整卷首刷模式还需完成一次首刷判卷"
             />
           </div>
 
@@ -537,7 +607,7 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
               </div>
             </div>
             <div v-else class="st-mock-empty">
-              <AppEmpty size="small" :description="`${activeExamSubjectLabel}暂无预测/模拟卷作答记录`" />
+              <AppEmpty size="small" :description="`「${activeExamSubjectLabel}」暂无预测/模拟卷作答记录`" />
               <div v-if="otherMockSubjects.length" class="st-mock-jump">
                 <span class="muted-sm">其他科目有作答记录：</span>
                 <NTag v-for="o in otherMockSubjects" :key="o.value" size="small" type="primary" :bordered="false" class="st-jump-tag" @click="examSubject = o.value">
@@ -618,30 +688,35 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
       <!-- 明细表格 -->
       <div class="st-tables">
         <div class="paper-card st-table-card">
-          <div class="stp-head"><h3>停留时长 Top 10 题目</h3><span class="muted-sm">仅统计本人计时 · 点击直接看该题判卷详情</span></div>
+          <div class="stp-head"><h3>停留时长 Top 10 题目</h3><span class="muted-sm">当前范围：{{ scopeLabel }} · 仅统计本人累计 ≥30 秒 · 点击看判卷详情</span></div>
           <div v-if="(d?.timeTop || []).length" class="tt-list">
             <div v-for="(t, i) in d?.timeTop || []" :key="t.id" class="tt-row" @click="openQ(t.id)">
               <span class="tt-rank">{{ i + 1 }}</span>
               <div class="tt-body">
+                <NTag v-if="scope === 'all'" size="tiny" type="primary" :bordered="false" style="margin-right:6px">{{ subjectShortLabel(t.subjectCode) }}</NTag>
                 <b>{{ t.qid }}</b>
                 <span class="tt-prev">{{ String(t.preview || '').replace(/<[^>]+>|\$/g, '').slice(0, 50) }}…</span>
               </div>
-              <NTag size="small" :bordered="false" type="warning">{{ Math.round(Number(t.seconds) / 60) }} 分钟</NTag>
+              <NTag size="small" :bordered="false" type="warning">{{ fmtDuration(t.seconds) }}</NTag>
             </div>
           </div>
-          <AppEmpty v-else size="small" description="暂无本人停留计时记录" />
+          <AppEmpty v-else size="small" :description="`「${scopeLabel}」暂无本人停留计时记录`" />
         </div>
         <div class="paper-card st-table-card">
-          <div class="stp-head"><h3>最近判卷动态</h3><span class="muted-sm">最新 15 条判分记录</span></div>
+          <div class="stp-head"><h3>最近判卷动态</h3><span class="muted-sm">当前范围：{{ scopeLabel }} · 最新 15 条判分记录</span></div>
           <div v-if="(d?.recentJudge || []).length" class="tt-list">
             <div v-for="(r, i) in d?.recentJudge || []" :key="i" class="tt-row" @click="openQ(r.questionId)">
               <NTag size="small" round :bordered="false" :type="r.isOk ? 'success' : 'error'">{{ r.isOk ? '对' : '错' }}</NTag>
-              <div class="tt-body"><b>{{ r.qid }}</b> <span class="tt-prev">{{ String(r.judgedAt || '').slice(5, 16).replace('T', ' ') }}</span></div>
+              <div class="tt-body">
+                <NTag v-if="scope === 'all'" size="tiny" type="primary" :bordered="false" style="margin-right:6px">{{ subjectShortLabel(r.subjectCode) }}</NTag>
+                <b>{{ r.qid }}</b> <span class="tt-prev">{{ String(r.judgedAt || '').slice(5, 16).replace('T', ' ') }}</span>
+              </div>
               <span class="tt-score">{{ r.score }} / {{ r.maxScore }}</span>
             </div>
           </div>
-          <AppEmpty v-else size="small" description="暂无判分记录" />
+          <AppEmpty v-else size="small" :description="`「${scopeLabel}」暂无判分记录`" />
         </div>
+      </div>
       </div>
     </NSpin>
 
