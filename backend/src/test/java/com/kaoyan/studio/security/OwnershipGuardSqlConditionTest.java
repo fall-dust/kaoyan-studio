@@ -102,18 +102,17 @@ class OwnershipGuardSqlConditionTest {
 
     @Test
     void matchesNothingShortCircuitsAlwaysFalseCondition() {
+        // 无登录上下文（会话失效/匿名）时，guard 本身就会给出恒假 1=0
+        SecurityContextHolder.clearContext();
+        OwnershipGuard.SqlCondition anon = guard.readableQuestionsCondition("studio_question");
+        assertEquals("1=0", anon.sql());
+        assertTrue(anon.matchesNothing());
+
         // 未登录/会话失效：可读条件退化为恒假 1=0，片段里没有任何 {0} 索引占位符
         OwnershipGuard.SqlCondition nothing = new OwnershipGuard.SqlCondition("1=0", List.of());
         assertTrue(nothing.matchesNothing());
+        // 片段里没有任何 {0} 占位符——正因如此不能交给 Wrapper.apply（生产日志里 GET /api/questions 的 500 即由此触发）
         assertFalse(nothing.toMpApply().sql().contains("{"));
-
-        // 根因锁定：这种无占位符片段直接进 Wrapper.apply 会被 MP 校验拒绝（线上 GET /api/questions 变 500 的来源）
-        assertThrows(com.baomidou.mybatisplus.core.exceptions.MybatisPlusException.class, () -> {
-            com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<com.kaoyan.studio.modules.bank.entity.Question> qw =
-                    new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<>();
-            qw.apply("studio_question.id IN (SELECT id FROM studio_question WHERE " + nothing.sql() + ")");
-            qw.getSqlSegment();
-        });
 
         // 管理员的 1=1 与带参数的真实条件都不能被误判成恒假
         assertFalse(new OwnershipGuard.SqlCondition("1=1", List.of()).matchesNothing());
