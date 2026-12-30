@@ -17,17 +17,20 @@ public class RbacController {
     private final RbacService rbacService;
     private final SysPermissionMapper permMapper;
     private final AuditService auditService;
+    private final UserAdminQueryService userAdminQueryService;
 
-    public RbacController(RbacService rbacService, SysPermissionMapper permMapper, AuditService auditService) {
+    public RbacController(RbacService rbacService, SysPermissionMapper permMapper, AuditService auditService,
+                          UserAdminQueryService userAdminQueryService) {
         this.rbacService = rbacService;
         this.permMapper = permMapper;
         this.auditService = auditService;
+        this.userAdminQueryService = userAdminQueryService;
     }
 
     @GetMapping("/api/users")
     @PreAuthorize("hasAuthority('user:manage') or hasAuthority('role:manage') or hasAuthority('system:admin')")
     public ApiResult<List<Map<String, Object>>> users() {
-        return ApiResult.ok(rbacService.listUsers());
+        return ApiResult.ok(userAdminQueryService.listUsersWithOverview());
     }
 
     @PostMapping("/api/users")

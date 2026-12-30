@@ -156,7 +156,7 @@ public class RbacService {
         if (protectedOwner && !isSystemAdmin()) {
             throw new BizException(403, "所有者账号受保护，非超管不可修改其资料或状态");
         }
-        boolean touchesProfileOrStatus = body.get("status") != null || body.get("displayName") != null || body.containsKey("email");
+        boolean touchesProfileOrStatus = body.get("status") != null || body.get("displayName") != null || body.containsKey("email") || body.get("mustChange") != null;
         if (touchesProfileOrStatus && !isSystemAdmin() && holdsPrivilegedRolePermission(id)) {
             throw new BizException(403, "目标账号持有角色/用户管理或系统管理权限，仅超管可维护");
         }
@@ -190,6 +190,16 @@ public class RbacService {
             if (!oldSet.equals(newSet)) {
                 assertManagedRoleIdsChangeAllowed(oldSet, newSet, newIds);
                 validatedRoleIds = newIds;
+            }
+        }
+        if (body.get("mustChange") != null) {
+            if (!canUserManage) throw new BizException(403, "修改强制改密标记需要用户管理权限");
+            boolean mc = Boolean.parseBoolean(String.valueOf(body.get("mustChange")));
+            if (protectedOwner && mc) throw new BizException(403, "所有者账号受保护，不可设置强制改密");
+            // StudioPrincipal.mustChange 不可变，变更后随在线会话失效重新登录加载新标记立即生效
+            if (mc != Boolean.TRUE.equals(u.getMustChange())) {
+                u.setMustChange(mc);
+                toKick.add(id);
             }
         }
         userMapper.updateById(u);

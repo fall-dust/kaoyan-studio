@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { NTabs, NTabPane, NCard, NButton, NSpace, NTag, NModal, NForm, NFormItem, NInput, NSelect, NSwitch, NSpin, NCheckbox, NCheckboxGroup, NAlert, NEmpty, useMessage } from 'naive-ui'
+import { NTabs, NTabPane, NCard, NButton, NSpace, NTag, NModal, NForm, NFormItem, NInput, NSelect, NSwitch, NSpin, NCheckbox, NCheckboxGroup, NAlert, NEmpty, NDrawer, NDrawerContent, NDropdown, useMessage } from 'naive-ui'
 import { opsApi, sysApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
@@ -11,6 +11,7 @@ import { PERMISSION_SHORT_LABELS, SUPER_ADMIN_ONLY_PERMISSIONS } from '@/utils/p
 import OpsLogsPanel from '@/components/OpsLogsPanel.vue'
 import DragSortList from '@/components/DragSortList.vue'
 import AppIcon from '@/components/AppIcon.vue'
+import UserAvatar from '@/components/UserAvatar.vue'
 import IconPicker from '@/components/IconPicker.vue'
 
 const router = useRouter()
@@ -48,6 +49,10 @@ const visibleRoles = computed(() => roles.value.filter(r => r.code !== 'GATE'))
 async function loadUsers() {
   if (!canViewUsersTab.value) return
   users.value = (await opsApi.users()) || []
+  if (detailUser.value) {
+    const fresh = users.value.find(x => String(uidOf(x)) === String(uidOf(detailUser.value)))
+    if (fresh) detailUser.value = fresh
+  }
 }
 async function loadRbac() {
   const r: any = await opsApi.rbac()
@@ -89,7 +94,7 @@ onMounted(() => {
 // ================= 用户治理 =================
 const showUserModal = ref(false)
 const userSaving = ref(false)
-const userForm = ref<any>({ uid: null, username: '', displayName: '', password: '', enabled: true, roleIds: [] as number[], protectedOwner: false })
+const userForm = ref<any>({ uid: null, username: '', displayName: '', email: '', password: '', enabled: true, mustChange: true, roleIds: [] as number[], protectedOwner: false })
 
 function uidOf(u: any) { return u.id || u.uid }
 function isUserEnabled(u: any) { return u.status ? u.status === 'ACTIVE' : u.enabled !== false }
@@ -119,7 +124,7 @@ const userRoleOptions = computed(() => {
 function openNewUser() {
   const learnerId = roles.value.find(r => r.code === 'LEARNER')?.id
   userForm.value = {
-    uid: null, username: '', displayName: '', password: '', enabled: true,
+    uid: null, username: '', displayName: '', email: '', password: '', enabled: true, mustChange: true,
     roleIds: learnerId ? [learnerId] : [], protectedOwner: false,
   }
   showUserModal.value = true
@@ -127,7 +132,7 @@ function openNewUser() {
 function openEditUser(u: any) {
   userForm.value = {
     uid: uidOf(u), username: u.username, displayName: u.displayName || u.display_name || u.username,
-    password: '', enabled: isUserEnabled(u),
+    email: u.email || '', password: '', enabled: isUserEnabled(u), mustChange: !!u.mustChange,
     roleIds: Array.isArray(u.roleIds) ? [...u.roleIds] : [], protectedOwner: isProtectedOwner(u),
   }
   showUserModal.value = true
@@ -145,7 +150,9 @@ async function saveUser() {
       const body: any = {}
       if (canManageUsers.value) {
         body.displayName = userForm.value.displayName
+        body.email = userForm.value.email?.trim() || null
         if (!userForm.value.protectedOwner) body.status = userForm.value.enabled ? 'ACTIVE' : 'DISABLED'
+        if (!userForm.value.protectedOwner && !(userForm.value.uid && userForm.value.uid === auth.user?.uid)) body.mustChange = !!userForm.value.mustChange
       }
       if (canManageRoles.value && !userForm.value.protectedOwner) body.roleIds = userForm.value.roleIds
       await opsApi.updateUser(userForm.value.uid, body)
@@ -155,7 +162,9 @@ async function saveUser() {
         username: userForm.value.username.trim(),
         displayName: userForm.value.displayName || userForm.value.username.trim(),
         password: userForm.value.password,
+        mustChange: !!userForm.value.mustChange,
       }
+      if (userForm.value.email?.trim()) payload.email = userForm.value.email.trim()
       if (canManageRoles.value && userForm.value.roleIds.length) payload.roleIds = userForm.value.roleIds
       await opsApi.createUser(payload)
       message.success('新用户已创建')
@@ -203,7 +212,121 @@ function kickUser(u: any) {
   plainConfirm('踢下线该用户？', `确定强制账号「${u.username}」的所有登录会话立即下线吗？对方后续请求将被拒绝（401），需重新登录。`, async () => {
     await opsApi.kickUser(uidOf(u))
     message.success(`已强制用户 ${u.username} 下线`)
+    setTimeout(() => loadUsers(), 600)
   }, '强制下线')
+}
+
+// ---------------- 用户列表画像、筛选与详情抽屉 ----------------
+const userKw = ref('')
+const userStatusFilter = ref('all')
+const userRoleFilter = ref<string | null>(null)
+const userStatusOptions = [
+  { label: '全部状态', value: 'all' },
+  { label: '启用中', value: 'active' },
+  { label: '已停用', value: 'disabled' },
+  { label: '当前在线', value: 'online' },
+  { label: '登录锁定', value: 'locked' },
+  { label: '待强制改密', value: 'mustChange' },
+]
+const userRoleFilterOptions = computed(() => roles.value.filter(r => r.code !== 'GATE').map(r => ({ label: `${r.name}（${r.code}）`, value: r.code })))
+
+function isUserOnline(u: any) { return Number(u?.onlineCount || 0) > 0 }
+function fmtDuration(sec: any) {
+  const s = Math.max(0, Number(sec || 0))
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  if (h > 0) return `${h} 小时 ${m} 分`
+  return m > 0 ? `${m} 分 ${Math.floor(s % 60)} 秒` : `${Math.floor(s)} 秒`
+}
+function statOf(u: any) { return u?.stats || {} }
+
+const filteredUsers = computed(() => {
+  const kw = userKw.value.trim().toLowerCase()
+  return users.value.filter(u => {
+    if (kw) {
+      const hay = `${u.username || ''} ${u.displayName || ''} ${u.email || ''}`.toLowerCase()
+      if (!hay.includes(kw)) return false
+    }
+    if (userRoleFilter.value && !(u.roles || []).includes(userRoleFilter.value)) return false
+    switch (userStatusFilter.value) {
+      case 'active': return isUserEnabled(u)
+      case 'disabled': return !isUserEnabled(u)
+      case 'online': return isUserOnline(u)
+      case 'locked': return isLocked(u)
+      case 'mustChange': return !!u.mustChange
+      default: return true
+    }
+  })
+})
+const userListSummary = computed(() => {
+  const all = users.value
+  return {
+    total: all.length,
+    active: all.filter(isUserEnabled).length,
+    online: all.filter(isUserOnline).length,
+    disabled: all.filter(u => !isUserEnabled(u)).length,
+    locked: all.filter(isLocked).length,
+  }
+})
+
+function userMoreMenu(u: any) {
+  const opts: any[] = []
+  if (canManageUsers.value) opts.push({ label: '重置密码', key: 'reset' })
+  if (isLocked(u) && canManageUsers.value) opts.push({ label: '解除登录锁定', key: 'unlock' })
+  if (canManageUsers.value) opts.push({ label: '踢下线（强制退出）', key: 'kick' })
+  return opts
+}
+function onUserMoreSelect(u: any, key: string) {
+  if (key === 'reset') resetPwd(u)
+  else if (key === 'unlock') unlockUser(u)
+  else if (key === 'kick') kickUser(u)
+}
+
+const showUserDetail = ref(false)
+const detailUser = ref<any | null>(null)
+const showAllPermCodes = ref(false)
+const mustChangeToggling = ref(false)
+const canViewAudit = computed(() => auth.hasPerm('audit:read') || isSystemAdmin.value)
+const userAuditLoading = ref(false)
+const userAudits = ref<any[]>([])
+const AUDIT_ACTION_LABELS: Record<string, string> = {
+  'auth.login': '登录系统', 'user.create': '创建账号', 'user.update': '修改账号信息/状态',
+  'user.reset_password': '重置密码', 'user.unlock': '解除账号锁定', 'user.kick': '强制踢下线',
+  'auth.password.change': '用户自助改密',
+}
+function auditActionLabel(a: string) { return AUDIT_ACTION_LABELS[a] || a }
+
+async function loadUserAudits(u: any) {
+  if (!canViewAudit.value) return
+  userAuditLoading.value = true
+  try {
+    const r: any = await opsApi.audit({ current: 1, size: 10, userId: uidOf(u) })
+    userAudits.value = r?.records || []
+  } catch { userAudits.value = [] } finally { userAuditLoading.value = false }
+}
+function openUserDetail(u: any) {
+  detailUser.value = u
+  showAllPermCodes.value = false
+  showUserDetail.value = true
+  userAudits.value = []
+  loadUserAudits(u)
+}
+
+async function toggleMustChangeDetail(v: boolean) {
+  const u = detailUser.value
+  if (!u || mustChangeToggling.value) return
+  mustChangeToggling.value = true
+  try {
+    await opsApi.updateUser(uidOf(u), { mustChange: v })
+    u.mustChange = v
+    message.success(v ? `已开启强制改密：${u.username} 的在线会话已失效，下次登录须先修改密码` : `已关闭强制改密：${u.username} 下次登录不再强制改密`)
+    loadUserAudits(u)
+  } catch {} finally { mustChangeToggling.value = false }
+}
+
+function detailRolePerms(rid: number) {
+  const r = roles.value.find(x => Number(x.id) === Number(rid))
+  return r?.permissionCodes?.length || 0
 }
 
 // ================= 角色与权限矩阵 =================
@@ -374,37 +497,79 @@ async function onSubsystemsReorder(next: any[]) {
             <NAlert v-if="!isSystemAdmin" type="info" :bordered="false" style="margin-bottom:12px">
               所有者账号受系统保护不可停用、重置密码或踢下线；OWNER 与 GATE 角色不可通过界面分配或移除。
             </NAlert>
+            <div class="user-overview-bar">
+              <span>共 <b>{{ userListSummary.total }}</b> 个账号</span>
+              <span>启用 <b>{{ userListSummary.active }}</b></span>
+              <span class="u-sum-online">在线 <b>{{ userListSummary.online }}</b></span>
+              <span>停用 <b>{{ userListSummary.disabled }}</b></span>
+              <span :class="{ 'u-sum-warn': userListSummary.locked > 0 }">锁定 <b>{{ userListSummary.locked }}</b></span>
+            </div>
+            <div class="user-toolbar">
+              <NInput v-model:value="userKw" size="small" clearable placeholder="搜索账号 / 昵称 / 邮箱" style="width:230px" />
+              <NSelect v-model:value="userStatusFilter" size="small" :options="userStatusOptions" style="width:140px" />
+              <NSelect v-model:value="userRoleFilter" size="small" clearable placeholder="按角色筛选" :options="userRoleFilterOptions" style="width:200px" />
+              <span class="muted-sm" style="margin-left:auto">显示 {{ filteredUsers.length }} / {{ users.length }} 个账号 · 点击「详情」查看完整画像</span>
+            </div>
             <div style="overflow-x:auto">
-              <table class="sys-table">
-                <thead><tr><th>用户</th><th>角色</th><th>账号启用</th><th>最近登录</th><th style="width:330px">操作</th></tr></thead>
+              <table class="sys-table user-table">
+                <thead><tr><th style="min-width:210px">用户</th><th style="min-width:160px">角色与权限</th><th style="min-width:155px">账号状态</th><th style="min-width:195px">学习与内容数据</th><th style="min-width:165px">最近活跃</th><th style="width:220px">操作</th></tr></thead>
                 <tbody>
-                  <tr v-for="u in users" :key="uidOf(u)">
+                  <tr v-for="u in filteredUsers" :key="uidOf(u)" :class="{ 'u-row-disabled': !isUserEnabled(u) }">
                     <td>
-                      <strong>{{ u.username }}</strong>
-                      <NTag v-if="isProtectedOwner(u)" size="tiny" type="warning" :bordered="false" style="margin-left:6px">超管保护</NTag>
-                      <NTag v-if="isLocked(u)" size="tiny" type="error" :bordered="false" style="margin-left:4px">登录锁定</NTag>
-                      <div class="muted-sm">{{ u.displayName || u.display_name }}</div>
+                      <div style="display:flex; align-items:center; gap:10px">
+                        <UserAvatar :src="u.avatarUrl" :name="u.displayName || u.username" :size="38" />
+                        <div style="min-width:0">
+                          <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap">
+                            <strong>{{ u.displayName || u.display_name || u.username }}</strong>
+                            <NTag v-if="isProtectedOwner(u)" size="tiny" type="warning" :bordered="false">超管保护</NTag>
+                          </div>
+                          <div class="muted-sm">@{{ u.username }}</div>
+                          <div v-if="u.email" class="muted-sm u-email-line">{{ u.email }}</div>
+                        </div>
+                      </div>
                     </td>
                     <td>
-                      <NSpace :size="4">
+                      <NSpace :size="4" style="margin-bottom:4px">
                         <NTag v-for="rc in (u.roles || [])" :key="rc" size="tiny" :bordered="false" :type="String(rc) === 'OWNER' ? 'warning' : 'info'">{{ roleNameOf(String(rc)) }}</NTag>
+                        <span v-if="!(u.roles || []).length" class="muted-sm">无角色</span>
+                      </NSpace>
+                      <div class="muted-sm" :title="(u.permCodes || []).join(', ')">合并业务权限 {{ u.permCount ?? '—' }} 项</div>
+                    </td>
+                    <td>
+                      <div style="display:flex; align-items:center; gap:6px; margin-bottom:5px">
+                        <NSwitch :value="isUserEnabled(u)" size="small" :disabled="!canManageUsers || isProtectedOwner(u)" @update:value="toggleUserEnabled(u)" />
+                        <span class="muted-sm">{{ isUserEnabled(u) ? '启用中' : '已停用' }}</span>
+                      </div>
+                      <NSpace :size="4">
+                        <NTag v-if="isUserOnline(u)" size="tiny" type="success" :bordered="false">在线{{ u.onlineCount > 1 ? '×' + u.onlineCount : '' }}</NTag>
+                        <NTag v-if="isLocked(u)" size="tiny" type="error" :bordered="false">登录锁定</NTag>
+                        <NTag v-if="u.mustChange" size="tiny" type="warning" :bordered="false">待改密</NTag>
+                        <span v-if="!isUserOnline(u) && !isLocked(u) && !u.mustChange" class="muted-sm">正常</span>
                       </NSpace>
                     </td>
-                    <td>
-                      <NSwitch :value="isUserEnabled(u)" size="small" :disabled="!canManageUsers || isProtectedOwner(u)" @update:value="toggleUserEnabled(u)" />
+                    <td :title="`AI 会话 ${statOf(u).aiChatCount || 0} 次 · 自建题库 ${statOf(u).customBankCount || 0} 个 · 累计学习 ${fmtDuration(statOf(u).studySeconds)}`">
+                      <div class="u-study-primary">学习 {{ fmtDuration(statOf(u).studySeconds) }}</div>
+                      <div class="muted-sm">批次 {{ statOf(u).sessionCount || 0 }} · 私有题 {{ statOf(u).questionCount || 0 }}</div>
+                      <div class="muted-sm">笔记 {{ statOf(u).noteCount || 0 }} · 自建库 {{ statOf(u).customBankCount || 0 }}</div>
                     </td>
-                    <td><span class="muted-sm">{{ fmtTime(u.lastLoginAt) }}</span></td>
                     <td>
-                      <NSpace :size="4">
-                        <NButton size="tiny" secondary @click="openEditUser(u)">编辑</NButton>
-                        <NButton v-if="isLocked(u) && canManageUsers" size="tiny" type="info" secondary @click="unlockUser(u)">解锁</NButton>
-                        <NButton v-if="canManageUsers" size="tiny" :disabled="isProtectedOwner(u)" @click="resetPwd(u)">重置密码</NButton>
-                        <NButton v-if="canManageUsers" size="tiny" type="warning" secondary :disabled="isProtectedOwner(u)" @click="kickUser(u)">踢下线</NButton>
+                      <div style="font-size:12.5px">{{ fmtTime(u.lastActiveAt || u.lastLoginAt) }}</div>
+                      <div class="muted-sm">登录 {{ fmtTime(u.lastLoginAt) }}</div>
+                      <div class="muted-sm">注册 {{ fmtTime(u.createdAt) }}</div>
+                    </td>
+                    <td>
+                      <NSpace :size="4" :wrap="false">
+                        <NButton size="tiny" type="primary" secondary @click="openUserDetail(u)">详情</NButton>
+                        <NButton size="tiny" @click="openEditUser(u)">编辑</NButton>
+                        <NDropdown v-if="userMoreMenu(u).length" trigger="click" placement="bottom-end" :options="userMoreMenu(u)" @select="(k: string) => onUserMoreSelect(u, k)">
+                          <NButton size="tiny" quaternary>更多 <AppIcon name="ChevronDown" :size="12" /></NButton>
+                        </NDropdown>
                       </NSpace>
                     </td>
                   </tr>
                 </tbody>
               </table>
+              <NEmpty v-if="!filteredUsers.length && !loading" description="没有符合当前筛选条件的用户" style="padding:28px 0" />
             </div>
           </NTabPane>
 
@@ -504,6 +669,9 @@ async function onSubsystemsReorder(next: any[]) {
         <NFormItem v-if="canManageUsers" label="显示昵称">
           <NInput v-model:value="userForm.displayName" :input-props="{ autocomplete: 'off' }" />
         </NFormItem>
+        <NFormItem v-if="canManageUsers" label="邮箱（选填）">
+          <NInput v-model:value="userForm.email" clearable placeholder="user@example.com" :input-props="{ autocomplete: 'off' }" />
+        </NFormItem>
         <NFormItem v-if="!userForm.uid && canManageUsers" label="初始密码" :feedback="PASSWORD_POLICY_PLACEHOLDER">
           <NInput v-model:value="userForm.password" type="password" show-password-on="click" :input-props="{ autocomplete: 'new-password', name: 'newUserPassword' }" :placeholder="PASSWORD_POLICY_PLACEHOLDER" />
         </NFormItem>
@@ -515,6 +683,13 @@ async function onSubsystemsReorder(next: any[]) {
         </NFormItem>
         <NFormItem v-if="canManageUsers" label="账号启用" feedback="停用账号将立即注销其全部在线会话">
           <NSwitch v-model:value="userForm.enabled" :disabled="userForm.protectedOwner" />
+        </NFormItem>
+        <NFormItem
+          v-if="canManageUsers"
+          :label="userForm.uid ? '强制下次改密' : '首次登录强制改密'"
+          :feedback="userForm.protectedOwner ? '所有者账号受保护，不可设置强制改密' : (userForm.uid && userForm.uid === auth.user?.uid ? '不能对当前登录的本人账号开启强制改密' : '变更该标记会使目标账号在线会话失效，重新登录后生效')"
+        >
+          <NSwitch v-model:value="userForm.mustChange" :disabled="userForm.protectedOwner || (!!userForm.uid && userForm.uid === auth.user?.uid)" />
         </NFormItem>
       </NForm>
       <template #footer><NSpace justify="end"><NButton @click="showUserModal = false">取消</NButton><NButton type="primary" :loading="userSaving" @click="saveUser">保存</NButton></NSpace></template>
@@ -572,7 +747,6 @@ async function onSubsystemsReorder(next: any[]) {
                       <div class="perm-descr">{{ p.descr }}</div>
                     </div>
                   </NCheckbox>
-                </div>
               </div>
             </NCheckboxGroup>
           </div>
@@ -599,6 +773,117 @@ async function onSubsystemsReorder(next: any[]) {
       <template #footer><NSpace justify="end"><NButton @click="showSubModal = false">取消</NButton><NButton type="primary" :loading="subSaving" @click="saveSub">保存</NButton></NSpace></template>
     </NModal>
 
+    <!-- 用户详情与画像抽屉 -->
+    <NDrawer :show="showUserDetail" :width="660" placement="right" @update:show="showUserDetail = $event">
+      <NDrawerContent v-if="detailUser" :title="`用户详情 — ${detailUser.displayName || detailUser.username}`" closable body-content-style="padding:18px 20px">
+        <div class="ud-hero paper-card">
+          <UserAvatar :src="detailUser.avatarUrl" :name="detailUser.displayName || detailUser.username" :size="56" />
+          <div style="flex:1; min-width:0">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap">
+              <strong style="font-size:18px">{{ detailUser.displayName || detailUser.username }}</strong>
+              <NTag v-if="isProtectedOwner(detailUser)" size="tiny" type="warning" :bordered="false">超管保护</NTag>
+              <NTag size="tiny" :type="isUserEnabled(detailUser) ? 'success' : 'default'" :bordered="false">{{ isUserEnabled(detailUser) ? '启用中' : '已停用' }}</NTag>
+              <NTag v-if="isUserOnline(detailUser)" size="tiny" type="success" :bordered="false">在线会话 {{ detailUser.onlineCount }}</NTag>
+              <NTag v-if="isLocked(detailUser)" size="tiny" type="error" :bordered="false">登录锁定</NTag>
+              <NTag v-if="detailUser.mustChange" size="tiny" type="warning" :bordered="false">待改密</NTag>
+            </div>
+            <div class="muted-sm" style="margin-top:4px">@{{ detailUser.username }}<template v-if="detailUser.email"> · {{ detailUser.email }}</template></div>
+            <NSpace :size="4" style="margin-top:6px">
+              <NTag v-for="rc in (detailUser.roles || [])" :key="rc" size="small" :bordered="false" :type="String(rc) === 'OWNER' ? 'warning' : 'info'">{{ roleNameOf(String(rc)) }}</NTag>
+            </NSpace>
+          </div>
+        </div>
+
+        <NSpace wrap style="margin:12px 0 18px" size="small">
+          <NButton size="small" secondary @click="openEditUser(detailUser)">编辑资料与角色</NButton>
+          <NButton v-if="canManageUsers" size="small" :disabled="isProtectedOwner(detailUser)" @click="resetPwd(detailUser)">重置密码</NButton>
+          <NButton v-if="isLocked(detailUser) && canManageUsers" size="small" type="info" secondary @click="unlockUser(detailUser)">解除锁定</NButton>
+          <NButton v-if="canManageUsers" size="small" type="warning" secondary :disabled="isProtectedOwner(detailUser) || !isUserOnline(detailUser)" @click="kickUser(detailUser)">踢下线</NButton>
+        </NSpace>
+
+        <div class="ud-sec-title">学习与内容画像</div>
+        <div class="ud-stat-grid">
+          <div class="ud-stat" title="来自学习时长日志累计"><b>{{ fmtDuration(statOf(detailUser).studySeconds) }}</b><span>累计学习时长</span></div>
+          <div class="ud-stat" title="首刷与研习批次数合计"><b>{{ statOf(detailUser).sessionCount || 0 }}</b><span>研习批次</span></div>
+          <div class="ud-stat" title="归属该用户的个人私有题目，不含公共题库"><b>{{ statOf(detailUser).questionCount || 0 }}</b><span>个人私有题</span></div>
+          <div class="ud-stat" title="不含系统自动初始化的错题本"><b>{{ statOf(detailUser).customBankCount || 0 }}</b><span>自建题库</span></div>
+          <div class="ud-stat"><b>{{ statOf(detailUser).noteCount || 0 }}</b><span>个人笔记</span></div>
+          <div class="ud-stat"><b>{{ statOf(detailUser).aiChatCount || 0 }}</b><span>AI 会话</span></div>
+        </div>
+
+        <div class="ud-sec-title">备考目标档案</div>
+        <div v-if="detailUser.profile" class="ud-profile-box">
+          <div><span class="muted-sm">目标院校</span><b>{{ detailUser.profile.targetSchool || '—' }}</b></div>
+          <div><span class="muted-sm">目标专业</span><b>{{ detailUser.profile.targetMajor || '—' }}</b></div>
+          <div><span class="muted-sm">考试科目</span><b>{{ detailUser.profile.examName || '—' }}</b></div>
+          <div><span class="muted-sm">考试日期</span><b>{{ fmtTime(detailUser.profile.examDate).slice(0, 10) }}</b></div>
+          <div><span class="muted-sm">每日目标</span><b><template v-if="detailUser.profile.dailyGoalHours">{{ detailUser.profile.dailyGoalHours }} 小时</template><template v-if="detailUser.profile.dailyGoalQs"> · {{ detailUser.profile.dailyGoalQs }} 题</template><template v-if="!detailUser.profile.dailyGoalHours && !detailUser.profile.dailyGoalQs">—</template></b></div>
+        </div>
+        <div v-else class="muted-sm" style="padding:4px 0 6px">该用户暂未填写备考目标档案</div>
+
+        <div class="ud-sec-title">账号资料与活跃时间</div>
+        <div class="ud-kv-grid">
+          <div><span class="muted-sm">用户 UID</span><code class="ud-mono">{{ uidOf(detailUser) }}</code></div>
+          <div><span class="muted-sm">登录账号</span><b>{{ detailUser.username }}</b></div>
+          <div><span class="muted-sm">注册时间</span><b>{{ fmtTime(detailUser.createdAt) }}</b></div>
+          <div><span class="muted-sm">最近登录</span><b>{{ fmtTime(detailUser.lastLoginAt) }}</b></div>
+          <div><span class="muted-sm">最近活跃（含在线请求与学习记录）</span><b>{{ fmtTime(detailUser.lastActiveAt) }}</b></div>
+          <div><span class="muted-sm">资料最后更新</span><b>{{ fmtTime(detailUser.updatedAt) }}</b></div>
+        </div>
+
+        <template v-if="canManageUsers">
+          <div class="ud-sec-title">账号安全治理</div>
+          <div class="ud-sec-box">
+            <div class="ud-gov-row">
+              <div><b>强制下次改密</b><div class="muted-sm">开启后该用户在线会话立即失效，重新登录必须先修改密码（所有者与本人受保护）</div></div>
+              <NSwitch :value="!!detailUser.mustChange" :loading="mustChangeToggling" :disabled="isProtectedOwner(detailUser) || uidOf(detailUser) === auth.user?.uid" @update:value="toggleMustChangeDetail" />
+            </div>
+            <div class="ud-gov-row">
+              <div><b>连续登录失败</b><div class="muted-sm">{{ detailUser.failedCount ?? 0 }} 次<template v-if="isLocked(detailUser)"> · 锁定至 {{ fmtTime(detailUser.lockedUntil) }}</template></div></div>
+              <NButton v-if="isLocked(detailUser)" size="tiny" type="info" secondary @click="unlockUser(detailUser)">解除锁定</NButton>
+              <span v-else class="muted-sm">未锁定</span>
+            </div>
+          </div>
+        </template>
+
+        <div class="ud-sec-title">角色与权限来源（合并 {{ detailUser.permCount ?? 0 }} 项业务权限）</div>
+        <div class="ud-role-list">
+          <div v-for="rid in (detailUser.roleIds || [])" :key="rid" class="ud-role-item">
+            <div>
+              <b>{{ roles.find(r => Number(r.id) === Number(rid))?.name || ('角色 #' + rid) }}</b>
+              <span class="muted-sm" style="margin-left:6px">{{ roles.find(r => Number(r.id) === Number(rid))?.code }}</span>
+            </div>
+            <span class="muted-sm">{{ roles.find(r => Number(r.id) === Number(rid))?.code === 'OWNER' ? '隐式全量' : detailRolePerms(rid) + ' 个权限' }}</span>
+          </div>
+        </div>
+        <div style="margin:8px 0 6px; display:flex; align-items:center; justify-content:space-between">
+          <span class="muted-sm">合并去重后的业务权限码</span>
+          <NButton size="tiny" quaternary type="primary" @click="showAllPermCodes = !showAllPermCodes">{{ showAllPermCodes ? '收起' : `展开全部（${(detailUser.permCodes || []).length}）` }}</NButton>
+        </div>
+        <NSpace size="small">
+          <NTag
+            v-for="pc in (showAllPermCodes ? (detailUser.permCodes || []) : (detailUser.permCodes || []).slice(0, 16))"
+            :key="pc" size="small" :bordered="false" :title="`${PERMISSION_SHORT_LABELS[pc] || pc}（${pc}）`"
+          >{{ PERMISSION_SHORT_LABELS[pc] || pc }}</NTag>
+          <span v-if="!(detailUser.permCodes || []).length" class="muted-sm">无业务权限</span>
+        </NSpace>
+
+        <template v-if="canViewAudit">
+          <div class="ud-sec-title">最近相关审计记录（最多 10 条）</div>
+          <NSpin :show="userAuditLoading">
+            <div v-if="userAudits.length" class="ud-audit-list">
+              <div v-for="a in userAudits" :key="a.id" class="ud-audit-item">
+                <span class="ud-audit-time muted-sm">{{ fmtTime(a.createdAt) }}</span>
+                <b>{{ auditActionLabel(a.action) }}</b>
+                <span class="muted-sm">操作者 @{{ a.username || '系统' }}</span>
+              </div>
+            </div>
+            <div v-else class="muted-sm" style="padding:6px 0">暂无相关审计记录</div>
+          </NSpin>
+        </template>
+      </NDrawerContent>
+    </NDrawer>
+
   </div>
 </template>
 
@@ -619,4 +904,31 @@ async function onSubsystemsReorder(next: any[]) {
 .perm-item-title { font-size: 13px; color: var(--ink-primary); display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .perm-code { font-size: 11px; color: var(--ink-secondary); font-family: Consolas, monospace; }
 .perm-descr { font-size: 11.5px; color: var(--ink-muted); margin-top: 2px; white-space: normal; }
+.user-overview-bar { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; font-size: 13px; color: var(--ink-secondary); margin-bottom: 10px; }
+.user-overview-bar b { color: var(--ink-primary); }
+.u-sum-online b { color: var(--success, #2f7d32); }
+.u-sum-warn b { color: var(--n-warning-color, #b45309); }
+.user-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.user-table td { font-size: 12.5px; }
+.u-row-disabled td { opacity: 0.82; }
+.u-email-line { font-size: 11.5px; max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.u-study-primary { font-weight: 600; color: var(--ink-primary); margin-bottom: 2px; }
+.ud-hero { display: flex; gap: 14px; align-items: center; padding: 16px; }
+.ud-sec-title { font-size: 13.5px; font-weight: 600; color: var(--ink-primary); margin: 20px 0 8px; }
+.ud-stat-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.ud-stat { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--paper-bg-soft); }
+.ud-stat b { font-size: 16px; color: var(--brand); }
+.ud-stat span { font-size: 11.5px; color: var(--ink-secondary); }
+.ud-profile-box, .ud-kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; padding: 12px 14px; background: var(--paper-bg-soft); border-radius: 8px; font-size: 12.5px; }
+.ud-profile-box > div, .ud-kv-grid > div { display: flex; flex-direction: column; gap: 2px; }
+.ud-kv-grid b { font-weight: 500; color: var(--ink-primary); word-break: break-all; }
+.ud-mono { font-family: Consolas, monospace; font-size: 11.5px; color: var(--ink-secondary); word-break: break-all; }
+.ud-sec-box { padding: 4px 12px; background: var(--paper-bg-soft); border-radius: 8px; }
+.ud-gov-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 0; font-size: 13px; border-bottom: 1px solid var(--border-soft); }
+.ud-gov-row:last-child { border-bottom: none; }
+.ud-role-list { display: flex; flex-direction: column; gap: 6px; }
+.ud-role-item { display: flex; justify-content: space-between; align-items: center; padding: 7px 12px; border: 1px solid var(--border-soft); border-radius: 7px; font-size: 12.5px; }
+.ud-audit-list { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
+.ud-audit-item { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 10px; border-radius: 6px; background: var(--paper-bg-soft); }
+.ud-audit-time { font-variant-numeric: tabular-nums; }
 </style>

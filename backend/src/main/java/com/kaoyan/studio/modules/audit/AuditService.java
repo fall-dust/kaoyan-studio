@@ -31,12 +31,21 @@ public class AuditService {
     }
 
     public Page<AuditLog> pageQuery(long current, long size, String action, String keyword) {
+        return pageQuery(current, size, action, keyword, null);
+    }
+
+    public Page<AuditLog> pageQuery(long current, long size, String action, String keyword, String userId) {
         LambdaQueryWrapper<AuditLog> q = new LambdaQueryWrapper<>();
         if (action != null && !action.isBlank()) q.like(AuditLog::getAction, action.trim());
         if (keyword != null && !keyword.isBlank()) {
             q.and(w -> w.like(AuditLog::getUsername, keyword)
                     .or().like(AuditLog::getTargetId, keyword)
                     .or().like(AuditLog::getTargetType, keyword));
+        }
+        if (userId != null && !userId.isBlank()) {
+            String uid = userId.trim();
+            q.and(w -> w.eq(AuditLog::getUid, uid)
+                    .or(w2 -> w2.eq(AuditLog::getTargetType, "user").eq(AuditLog::getTargetId, uid)));
         }
         q.orderByDesc(AuditLog::getId);
         return mapper.selectPage(new Page<>(current, size), q);

@@ -24,8 +24,9 @@ public class AuditController {
     public ApiResult<Map<String, Object>> list(@RequestParam(defaultValue = "1") long current,
                                                @RequestParam(defaultValue = "30") long size,
                                                @RequestParam(required = false) String action,
-                                               @RequestParam(required = false) String keyword) {
-        var p = auditService.pageQuery(current, size, action, keyword);
+                                               @RequestParam(required = false) String keyword,
+                                               @RequestParam(required = false) String userId) {
+        var p = auditService.pageQuery(current, size, action, keyword, userId);
         return ApiResult.ok(Map.of("records", p.getRecords(), "total", p.getTotal(), "current", p.getCurrent(), "size", p.getSize()));
     }
 }
