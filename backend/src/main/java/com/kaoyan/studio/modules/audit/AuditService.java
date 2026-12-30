@@ -61,11 +61,17 @@ public class AuditService {
     }
 
     public List<Map<String, Object>> topActions() {
+        // 动作种类由代码里 record() 的字面量决定，量级有界；上限放宽到 500，避免新增动作后下拉缺项
         return mapper.selectMaps(new QueryWrapper<AuditLog>()
                 .select("action", "COUNT(*) AS cnt")
                 .groupBy("action")
                 .orderByDesc("cnt")
-                .last("LIMIT 50"));
+                .last("LIMIT 500"));
+    }
+
+    /** 把用户输入转成 LIKE 模式串，转义 % _ \ 避免被当作通配符（MySQL LIKE 默认转义符为反斜杠）。 */
+    private static String likePattern(String raw) {
+        return "%" + raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
     }
 
     public Page<AuditLog> pageQuery(long current, long size, String action, String keyword) {
@@ -74,13 +80,15 @@ public class AuditService {
 
     public Page<AuditLog> pageQuery(long current, long size, String action, String keyword, String userId) {
         LambdaQueryWrapper<AuditLog> q = new LambdaQueryWrapper<>();
-        if (action != null && !action.isBlank()) q.like(AuditLog::getAction, action.trim());
+        if (action != null && !action.isBlank()) {
+            q.apply("action LIKE {0}", likePattern(action.trim()));
+        }
         if (keyword != null && !keyword.isBlank()) {
-            String kw = keyword.trim();
-            q.and(w -> w.like(AuditLog::getUsername, kw)
-                    .or().like(AuditLog::getTargetId, kw)
-                    .or().like(AuditLog::getTargetType, kw)
-                    .or().apply("detail_json LIKE {0}", "%" + kw + "%"));
+            String pat = likePattern(keyword.trim());
+            q.and(w -> w.apply("username LIKE {0}", pat)
+                    .or().apply("target_id LIKE {0}", pat)
+                    .or().apply("target_type LIKE {0}", pat)
+                    .or().apply("detail_json LIKE {0}", pat));
         }
         if (userId != null && !userId.isBlank()) {
             String uid = userId.trim();

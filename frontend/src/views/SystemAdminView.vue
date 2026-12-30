@@ -10,6 +10,7 @@ import { passwordPolicyError, PASSWORD_POLICY_PLACEHOLDER } from '@/utils/passwo
 import { SUPER_ADMIN_ONLY_PERMISSIONS, groupPermissions, permissionLabel } from '@/utils/permissionCatalog'
 import PermissionCapability from '@/components/PermissionCapability.vue'
 import PermissionGuideDrawer from '@/components/PermissionGuideDrawer.vue'
+import { auditActionLabel } from '@/constants/auditActions'
 import OpsLogsPanel from '@/components/OpsLogsPanel.vue'
 import DragSortList from '@/components/DragSortList.vue'
 import AppIcon from '@/components/AppIcon.vue'
@@ -291,12 +292,6 @@ const mustChangeToggling = ref(false)
 const canViewAudit = computed(() => auth.hasPerm('audit:read') || isSystemAdmin.value)
 const userAuditLoading = ref(false)
 const userAudits = ref<any[]>([])
-const AUDIT_ACTION_LABELS: Record<string, string> = {
-  'auth.login': '登录系统', 'user.create': '创建账号', 'user.update': '修改账号信息/状态',
-  'user.reset_password': '重置密码', 'user.unlock': '解除账号锁定', 'user.kick': '强制踢下线',
-  'auth.password.change': '用户自助改密',
-}
-function auditActionLabel(a: string) { return AUDIT_ACTION_LABELS[a] || a }
 
 async function loadUserAudits(u: any) {
   if (!canViewAudit.value) return

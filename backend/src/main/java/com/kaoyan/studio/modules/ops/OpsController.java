@@ -159,7 +159,6 @@ public class OpsController implements ApplicationRunner {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("channel", channel);
         out.put("file", f.getName());
-        out.put("path", f.getAbsolutePath());
         out.put("exists", f.exists());
         out.put("sizeBytes", sizeBytes);
         out.put("modifiedAt", modifiedAt);
@@ -169,7 +168,7 @@ public class OpsController implements ApplicationRunner {
     }
 
     /** 从文件尾部反向分块读取最后 N 行，避免整文件读入内存导致大日志 OOM。 */
-    private List<String> tailLines(Path path, int limit) throws Exception {
+    static List<String> tailLines(Path path, int limit) throws Exception {
         int chunkSize = 64 * 1024;
         int maxScanBytes = 16 * 1024 * 1024;
         List<byte[]> chunks = new ArrayList<>();

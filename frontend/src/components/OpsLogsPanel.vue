@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NTabs, NTabPane, NInput, NButton, NSpace, NTag, NSelect, NSpin, NAlert, NSwitch, useMessage } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
+import { auditActionLabel, auditActionTagType } from '@/constants/auditActions'
 import { opsApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 
@@ -84,7 +85,7 @@ async function fetchLogs(manual: boolean) {
     const r: any = await opsApi.opsLogs(logType.value, logLines.value)
     logsInfo.value = r
     logsText.value = Array.isArray(r?.lines) ? r.lines.join('\n') : String(r?.content || r?.text || '')
-    if (!r?.exists) message.warning('日志文件尚未生成：' + (r?.path || r?.file || ''))
+    if (!r?.exists && manual) message.warning('日志文件尚未生成：' + (r?.file || ''))
     if (stickToBottom.value) scrollLogsToBottom()
   } catch (e: any) {
     if (manual) message.error('读取日志失败：' + (e?.message || e))
@@ -143,13 +144,6 @@ function resetAudit() {
   loadAudit()
 }
 function fmtTime(v: any) { return v ? String(v).replace('T', ' ').slice(0, 19) : '—' }
-function actionTagType(action: any): 'error' | 'warning' | 'success' | 'info' {
-  const a = String(action || '').toLowerCase()
-  if (/fail|delete|remove|withdraw/.test(a)) return 'error'
-  if (/login\.ok|login|create|publish/.test(a)) return 'success'
-  if (/update|undo|reset|archive/.test(a)) return 'warning'
-  return 'info'
-}
 function detailSummary(a: any) {
   const d = a.detailJson !== undefined && a.detailJson !== null ? a.detailJson : a.detail
   if (d == null || d === '') return '—'
@@ -199,7 +193,7 @@ onBeforeUnmount(() => { if (refreshTimer) clearInterval(refreshTimer) })
           <span class="muted-sm">日志通道：</span>
           <NSelect
             v-model:value="logType" size="small" style="width:230px"
-            :options="[{label:'应用运行日志（主文件，推荐）',value:'app'},{label:'标准输出（控制台 out）',value:'out'},{label:'标准错误（err）',value:'err'}]"
+            :options="[{label:'应用运行日志（主文件，推荐）',value:'app'},{label:'标准输出 out（兜底，可能为空）',value:'out'},{label:'标准错误 err（兜底，可能为空）',value:'err'}]"
           />
           <NSelect v-model:value="logLines" size="small" style="width:130px" :options="[100,300,500,1000,2000].map(n => ({ label: `最近 ${n} 行`, value: n }))" />
           <NInput v-model:value="logFilter" size="small" clearable placeholder="过滤关键词，如 ERROR / 异常类名" style="width:210px" />
@@ -235,14 +229,14 @@ onBeforeUnmount(() => { if (refreshTimer) clearInterval(refreshTimer) })
         <NInput v-model:value="auditKeyword" size="small" placeholder="搜索用户名、目标对象或详情内容" style="width:250px" clearable @keyup.enter="searchAudit" @clear="searchAudit" />
         <NButton size="small" type="primary" :loading="auditLoading" @click="searchAudit">查询筛选</NButton>
         <NButton size="small" quaternary @click="resetAudit">重置</NButton>
-        <NButton size="small" secondary quaternary @click="loadAuditOptions(); loadAudit()">刷新</NButton>
+        <NButton size="small" secondary @click="loadAuditOptions(); loadAudit()">刷新</NButton>
         <span class="muted-sm">共 {{ auditTotal }} 条记录</span>
       </div>
       <div style="max-height:52vh; overflow-y:auto">
         <div v-for="a in auditRows" :key="a.id" style="padding:10px 0; border-bottom:1px solid var(--border-soft); font-size:12.5px">
           <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px; align-items:center">
             <span style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap">
-              <NTag size="tiny" :bordered="false" :type="actionTagType(a.action)">{{ a.action }}</NTag>
+              <NTag size="tiny" :bordered="false" :type="auditActionTagType(a.action)" :title="a.action">{{ auditActionLabel(a.action) }}</NTag>
               <strong>{{ a.username || a.uid }}</strong>
               <span class="muted-sm" v-if="a.targetType || a.targetId">目标 {{ a.targetType || '—' }}{{ a.targetId ? ' #' + a.targetId : '' }}</span>
             </span>
