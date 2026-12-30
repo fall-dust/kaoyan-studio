@@ -286,6 +286,8 @@ export const opsApi = {
   kickUser: (uid: string) => apiPost(`/api/users/${uid}/kick`, {}),
   unlockUser: (uid: string) => apiPost(`/api/users/${uid}/unlock`, {}),
   rbac: () => apiGet<any>('/api/rbac'),
+  /** 登录可读的权限字典（短名/说明/能力清单），供个人中心与权限说明复用 */
+  permCatalog: () => apiGet<any[]>('/api/permissions/catalog'),
   createRole: (data: any) => apiPost('/api/rbac/roles', data),
   updateRole: (id: number, data: any) => apiPut(`/api/rbac/roles/${id}`, data),
   deleteRole: (id: number) => apiDelete(`/api/rbac/roles/${id}`),

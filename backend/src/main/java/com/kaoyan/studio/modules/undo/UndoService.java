@@ -992,7 +992,7 @@ public class UndoService {
         return hasAuth("library:own") || hasAuth("content:write") || hasAuth("system:admin");
     }
 
-    /** 校验目标容器行确实存在且当前账号有权写入（USER 仅本人，SYSTEM 仅平台管理员）。 */
+    /** 校验目标容器行确实存在且当前账号有权写入（USER 仅本人，SYSTEM 仅内容管理员 content:write 或系统管理员 system:admin）。 */
     private void assertContainerTargetsWritable(String table, List<Long> ids, String label) {
         if (ids == null || ids.isEmpty()) throw new BizException(400, "请先指定" + label);
         List<Long> distinct = ids.stream().distinct().toList();
@@ -1003,7 +1003,7 @@ public class UndoService {
         for (Map<String, Object> r : rows) {
             if ("SYSTEM".equals(String.valueOf(r.get("scope_type")))) {
                 if (!hasAuth("content:write") && !hasAuth("system:admin")) {
-                    throw new BizException(403, "公共" + label + "仅平台管理员可操作");
+                    throw new BizException(403, "公共" + label + "仅内容管理员可操作（需「公共内容维护」权限；系统管理员亦可）");
                 }
             } else if (uid == null || !Objects.equals(String.valueOf(r.get("uid")), uid)) {
                 throw new BizException(403, "只能操作本人的私有" + label);

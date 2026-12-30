@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { NTabs, NTabPane, NCard, NButton, NSpace, NTag, NModal, NForm, NFormItem, NInput, NSelect, NSwitch, NSpin, NCheckbox, NCheckboxGroup, NAlert, NEmpty, NDrawer, NDrawerContent, NDropdown, useMessage } from 'naive-ui'
+import { NTabs, NTabPane, NCard, NButton, NSpace, NTag, NModal, NForm, NFormItem, NInput, NSelect, NSwitch, NSpin, NCheckbox, NCheckboxGroup, NAlert, NEmpty, NDrawer, NDrawerContent, NDropdown, NTooltip, useMessage } from 'naive-ui'
 import { opsApi, sysApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { useDanger } from '@/composables/useDanger'
 import { passwordPolicyError, PASSWORD_POLICY_PLACEHOLDER } from '@/utils/passwordPolicy'
-import { PERMISSION_SHORT_LABELS, SUPER_ADMIN_ONLY_PERMISSIONS } from '@/utils/permissionCatalog'
+import { SUPER_ADMIN_ONLY_PERMISSIONS, groupPermissions, permissionLabel } from '@/utils/permissionCatalog'
+import PermissionCapability from '@/components/PermissionCapability.vue'
+import PermissionGuideDrawer from '@/components/PermissionGuideDrawer.vue'
 import OpsLogsPanel from '@/components/OpsLogsPanel.vue'
 import DragSortList from '@/components/DragSortList.vue'
 import AppIcon from '@/components/AppIcon.vue'
@@ -341,18 +343,13 @@ const roleModalReadonly = computed(() =>
 )
 const canEditFormSuperCodes = computed(() => isSystemAdmin.value && !roleModalReadonly.value)
 
-const permGroups = computed(() => {
-  const groups = new Map<string, any[]>()
-  for (const p of permissions.value) {
-    const g = String(p.grp || '其他')
-    if (!groups.has(g)) groups.set(g, [])
-    groups.get(g)!.push(p)
-  }
-  const order = ['管理', '内容面', '学习面', '智能', '报告', '其他']
-  return [...groups.entries()]
-    .sort((a, b) => (order.indexOf(a[0]) < 0 ? 99 : order.indexOf(a[0])) - (order.indexOf(b[0]) < 0 ? 99 : order.indexOf(b[0])))
-    .map(([g, list]) => ({ group: g, list }))
-})
+const permGroups = computed(() => groupPermissions(permissions.value))
+
+// 权限说明总览抽屉：复用 /api/rbac 已下发的权限字典与角色矩阵，不额外请求
+const showPermGuide = ref(false)
+const permMap = computed(() => new Map(permissions.value.map(p => [p.code, p])))
+function permOf(code: string) { return permMap.value.get(code) }
+function permLabelOf(code: string) { return permissionLabel(permMap.value.get(code) || code) }
 
 function openRoleModal(r?: any) {
   if (r) {
@@ -481,6 +478,9 @@ async function onSubsystemsReorder(next: any[]) {
       </div>
       <NSpace>
         <NButton secondary quaternary @click="refreshCurrent">刷新当前页</NButton>
+        <NButton v-if="activeTab === 'roles' && canManageRoles" secondary @click="showPermGuide = true">
+          <template #icon><AppIcon name="Info" :size="15" /></template>权限说明总览
+        </NButton>
         <NButton v-if="activeTab === 'users' && canManageUsers" type="primary" @click="openNewUser">新建用户</NButton>
         <NButton v-if="activeTab === 'roles' && canManageRoles" type="primary" @click="openRoleModal()">新建角色</NButton>
       </NSpace>
@@ -587,9 +587,27 @@ async function onSubsystemsReorder(next: any[]) {
                   <NTag v-if="r.builtin" size="tiny" type="warning" :bordered="false">内置角色</NTag>
                 </div>
                 <div class="muted-sm" style="margin:6px 0 8px">{{ r.descr || '—' }}</div>
-                <div style="display:flex; flex-wrap:wrap; gap:5px; min-height:48px">
-                  <NTag v-for="pc in (r.permissionCodes || []).slice(0, 10)" :key="pc" size="tiny" type="info" :bordered="false">{{ pc }}</NTag>
-                  <NTag v-if="(r.permissionCodes || []).length > 10" size="tiny" :bordered="false">+{{ r.permissionCodes.length - 10 }} 项</NTag>
+                <div class="role-perm-tags">
+                  <NTooltip v-for="pc in (r.permissionCodes || []).slice(0, 10)" :key="pc" trigger="hover" placement="top">
+                    <template #trigger>
+                      <NTag size="tiny" type="info" :bordered="false" class="role-perm-tag">{{ permLabelOf(pc) }}</NTag>
+                    </template>
+                    <div style="max-width:300px">
+                      <b>{{ permLabelOf(pc) }}</b>
+                      <span style="opacity:.75">（{{ pc }}）</span>
+                      <div v-if="permOf(pc)?.descr" style="margin-top:3px;line-height:1.5">{{ permOf(pc).descr }}</div>
+                    </div>
+                  </NTooltip>
+                  <NTooltip v-if="(r.permissionCodes || []).length > 10" trigger="hover" placement="top">
+                    <template #trigger>
+                      <NTag size="tiny" :bordered="false">+{{ r.permissionCodes.length - 10 }} 项</NTag>
+                    </template>
+                    <div style="max-width:300px">
+                      <div v-for="pc in (r.permissionCodes || []).slice(10)" :key="pc" style="line-height:1.7">
+                        {{ permLabelOf(pc) }}<span style="opacity:.7">（{{ pc }}）</span>
+                      </div>
+                    </div>
+                  </NTooltip>
                 </div>
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-top:10px; gap:8px; flex-wrap:wrap">
                   <span class="muted-sm">
@@ -732,21 +750,23 @@ async function onSubsystemsReorder(next: any[]) {
               <div v-for="g in permGroups" :key="g.group" class="perm-group">
                 <div class="perm-group-title">{{ g.group }}</div>
                 <div class="perm-items-grid">
-                  <NCheckbox
-                    v-for="p in g.list"
-                    :key="p.code"
-                    :value="p.code"
-                    :disabled="roleModalReadonly || (!canEditFormSuperCodes && SUPER_ADMIN_ONLY_PERMISSIONS.has(p.code))"
-                  >
-                    <div class="perm-item-body">
-                      <div class="perm-item-title">
-                        {{ PERMISSION_SHORT_LABELS[p.code] || p.code }}
-                        <span class="perm-code">{{ p.code }}</span>
-                        <NTag v-if="SUPER_ADMIN_ONLY_PERMISSIONS.has(p.code)" size="tiny" type="warning" :bordered="false">超管</NTag>
+                  <div v-for="p in g.list" :key="p.code" class="perm-item-row">
+                    <NCheckbox
+                      :value="p.code"
+                      :disabled="roleModalReadonly || (!canEditFormSuperCodes && SUPER_ADMIN_ONLY_PERMISSIONS.has(p.code))"
+                    >
+                      <div class="perm-item-body">
+                        <div class="perm-item-title">
+                          {{ permissionLabel(p) }}
+                          <span class="perm-code">{{ p.code }}</span>
+                          <NTag v-if="SUPER_ADMIN_ONLY_PERMISSIONS.has(p.code)" size="tiny" type="warning" :bordered="false">超管</NTag>
+                        </div>
+                        <div class="perm-descr">{{ p.descr }}</div>
                       </div>
-                      <div class="perm-descr">{{ p.descr }}</div>
-                    </div>
-                  </NCheckbox>
+                    </NCheckbox>
+                    <PermissionCapability :perm="p" mode="popover" />
+                  </div>
+                </div>
               </div>
             </NCheckboxGroup>
           </div>
@@ -863,8 +883,8 @@ async function onSubsystemsReorder(next: any[]) {
         <NSpace size="small">
           <NTag
             v-for="pc in (showAllPermCodes ? (detailUser.permCodes || []) : (detailUser.permCodes || []).slice(0, 16))"
-            :key="pc" size="small" :bordered="false" :title="`${PERMISSION_SHORT_LABELS[pc] || pc}（${pc}）`"
-          >{{ PERMISSION_SHORT_LABELS[pc] || pc }}</NTag>
+            :key="pc" size="small" :bordered="false" :title="`${permissionLabel(permOf(pc) || pc)}（${pc}）`"
+          >{{ permissionLabel(permOf(pc) || pc) }}</NTag>
           <span v-if="!(detailUser.permCodes || []).length" class="muted-sm">无业务权限</span>
         </NSpace>
 
@@ -884,6 +904,8 @@ async function onSubsystemsReorder(next: any[]) {
       </NDrawerContent>
     </NDrawer>
 
+    <!-- 权限说明总览：11 项能力清单 + 各角色默认权限 -->
+    <PermissionGuideDrawer v-model:show="showPermGuide" :permissions="permissions" :roles="visibleRoles" />
   </div>
 </template>
 
@@ -899,11 +921,17 @@ async function onSubsystemsReorder(next: any[]) {
 .role-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
 .perm-group { margin-bottom: 10px; padding: 10px 12px; background: var(--paper-bg-soft); border: 1px solid var(--border-soft); border-radius: 8px; }
 .perm-group-title { font-size: 12.5px; font-weight: 600; color: var(--ink-primary); margin-bottom: 8px; }
-.perm-items-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px 12px; }
-.perm-item-body { padding: 2px 0; line-height: 1.4; }
+.perm-items-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(248px, 1fr)); gap: 8px 12px; }
+.perm-item-row { display: flex; align-items: flex-start; gap: 2px; min-width: 0; }
+.perm-item-row :deep(.n-checkbox) { flex: 1; min-width: 0; align-items: flex-start; }
+.perm-item-row :deep(.n-checkbox-box) { margin-top: 3px; }
+.perm-item-row :deep(.n-checkbox__label) { min-width: 0; }
+.perm-item-body { padding: 2px 0; line-height: 1.4; min-width: 0; }
 .perm-item-title { font-size: 13px; color: var(--ink-primary); display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .perm-code { font-size: 11px; color: var(--ink-secondary); font-family: Consolas, monospace; }
 .perm-descr { font-size: 11.5px; color: var(--ink-muted); margin-top: 2px; white-space: normal; }
+.role-perm-tags { display: flex; flex-wrap: wrap; gap: 5px; min-height: 48px; }
+.role-perm-tag { cursor: default; }
 .user-overview-bar { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; font-size: 13px; color: var(--ink-secondary); margin-bottom: 10px; }
 .user-overview-bar b { color: var(--ink-primary); }
 .u-sum-online b { color: var(--success, #2f7d32); }

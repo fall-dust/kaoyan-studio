@@ -94,7 +94,7 @@ public class OwnershipGuard {
 
     public void assertBankRowWritable(Map<String, Object> r) {
         if (isSystem(r)) {
-            if (!canManageSystem()) throw new BizException(403, "公共题库仅平台管理员可修改");
+            if (!canManageSystem()) throw new BizException(403, "公共题库仅内容管理员可修改（需「公共内容维护」权限；系统管理员亦可）");
             return;
         }
         String uid = requireUid();
@@ -122,7 +122,7 @@ public class OwnershipGuard {
     public void assertGroupWritable(long groupId) {
         Map<String, Object> r = groupRow(groupId);
         if (isSystem(r)) {
-            if (!canManageSystem()) throw new BizException(403, "公共分组仅平台管理员可修改");
+            if (!canManageSystem()) throw new BizException(403, "公共分组仅内容管理员可修改（需「公共内容维护」权限；系统管理员亦可）");
             return;
         }
         String uid = requireUid();
@@ -271,7 +271,7 @@ public class OwnershipGuard {
     public void assertViewWritable(long viewId) {
         Map<String, Object> r = viewRow(viewId);
         if (isSystem(r)) {
-            if (!canManageSystem()) throw new BizException(403, "公共视图仅平台管理员可修改");
+            if (!canManageSystem()) throw new BizException(403, "公共视图仅内容管理员可修改（需「公共内容维护」权限；系统管理员亦可）");
             return;
         }
         String uid = requireUid();

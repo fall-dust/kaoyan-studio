@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import {
-  NInput, NSelect, NDatePicker, NInputNumber, NButton, NTag, NAvatar,
+  NInput, NSelect, NDatePicker, NInputNumber, NButton, NTag, NAvatar, NEmpty,
   NForm, NFormItem, NCollapse, NCollapseItem, NSpin, NUpload, NAlert, useMessage,
 } from 'naive-ui'
 import { authApi, opsApi } from '@/api'
@@ -10,9 +10,11 @@ import { useAppStore } from '@/stores/app'
 import { parseEnvFromSettings } from '@/utils/spaceEnv'
 import { passwordPolicyError } from '@/utils/passwordPolicy'
 import { SUBJECT_CODE_OPTIONS, normalizeSubjectCode, refreshDictCatalog, subjectLabel } from '@/utils/subjectScope'
+import { groupPermissions, permissionLabel, PERMISSION_SHORT_LABELS, type PermissionCatalogItem } from '@/utils/permissionCatalog'
 import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '@/components/AppIcon.vue'
 import RegionCascader from '@/components/RegionCascader.vue'
+import PermissionCapability from '@/components/PermissionCapability.vue'
 
 const message = useMessage()
 const router = useRouter()
@@ -148,10 +150,13 @@ async function load() {
   loading.value = true
   try {
     // 每次进页都强制刷新一次科目管理字典，确保科目管理里改名/增删后这里立即同步
-    const [data] = await Promise.all([
+    const [data, , catalog] = await Promise.all([
       opsApi.profileCenter(),
       refreshDictCatalog(true).catch(() => {}),
+      // 权限说明字典登录即可读；失败时静默降级为前端兜底短名，不阻塞个人中心
+      opsApi.permCatalog().catch(() => [] as PermissionCatalogItem[]),
     ])
+    permCatalog.value = Array.isArray(catalog) ? catalog : []
     applyData(data)
   } catch {} finally { loading.value = false }
 }
@@ -159,6 +164,20 @@ onMounted(load)
 
 const initials = computed(() => String(form.displayName || account.value.username || '研').trim().slice(0, 1))
 const roleTags = computed(() => (account.value.roles || []).map((r: any) => r.name || r.code))
+
+// 我的权限：以登录态 permissions 为准，与权限字典（含 label/detail）求交集；字典缺失时用前端兜底短名。
+// 注意：/api/auth/me 的 permissions 混有 ROLE_* 角色授权标记（角色另有 roles 字段），这里只保留 11 个权限码。
+const permCatalog = ref<PermissionCatalogItem[]>([])
+const myPermItems = computed<PermissionCatalogItem[]>(() => {
+  const map = new Map(permCatalog.value.map(p => [p.code, p]))
+  const known = new Set<string>([...map.keys(), ...Object.keys(PERMISSION_SHORT_LABELS)])
+  const codes = (auth.user?.permissions || []).filter(c => known.has(c))
+  return codes.map(code =>
+    map.get(code) || { code, label: permissionLabel(code), descr: '', detail: '', grp: '' },
+  )
+})
+const myPermCount = computed(() => myPermItems.value.length)
+const myPermGroups = computed(() => groupPermissions(myPermItems.value))
 
 const avatarUploading = ref(false)
 function beforeAvatarUpload(data: { file: any }) {
@@ -616,6 +635,39 @@ const quickLinks = computed(() => {
             </NCollapseItem>
           </NCollapse>
         </section>
+
+        <!-- 7 我的权限：当前账号实际持有的能力清单（登录即可读，只读） -->
+        <section v-if="!mustChangeMode" class="paper-card pc-card pc-span2">
+          <div class="pc-card-head">
+            <AppIcon name="ShieldCheck" :size="17" />
+            <div>
+              <div class="pc-card-title">我的权限</div>
+              <div class="pc-card-sub">当前账号实际持有的权限；点击右侧「能力详情」查看可以做什么、不包含什么</div>
+            </div>
+            <NTag size="small" type="info" :bordered="false" class="mp-count-tag">{{ myPermCount }} 项</NTag>
+          </div>
+
+          <NAlert v-if="auth.isAdmin" type="warning" :bordered="false" style="margin-bottom:12px">
+            系统管理员（所有者）账号隐式持有全部权限，下方为完整能力清单；权限变更请由管理员在「系统治理 → 角色权限矩阵」中调整。
+          </NAlert>
+
+          <div v-if="myPermGroups.length" class="mp-groups">
+            <div v-for="g in myPermGroups" :key="g.group" class="mp-group">
+              <div class="mp-group-title">{{ g.group }}<span>{{ g.list.length }}</span></div>
+              <div class="mp-list">
+                <div v-for="p in g.list" :key="p.code" class="mp-item">
+                  <div class="mp-item-main">
+                    <span class="mp-label">{{ p.label || permissionLabel(p.code) }}</span>
+                    <span class="mp-code">{{ p.code }}</span>
+                    <span v-if="p.descr" class="mp-descr">{{ p.descr }}</span>
+                  </div>
+                  <PermissionCapability :perm="p" mode="popover" />
+                </div>
+              </div>
+            </div>
+          </div>
+          <NEmpty v-else description="暂未获取到权限清单，可稍后刷新页面" style="padding:18px 0" />
+        </section>
       </div>
     </NSpin>
   </div>
@@ -708,5 +760,28 @@ const quickLinks = computed(() => {
 @media (max-width: 640px) {
   .pc-field-grid, .pc-quick-grid, .pc-acct-meta { grid-template-columns: 1fr; }
   .pc-span2 { grid-column: 1 / -1; }
+}
+
+.mp-count-tag { margin-left: auto; flex-shrink: 0; }
+.mp-groups { display: flex; flex-direction: column; gap: 14px; }
+.mp-group-title {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 13px; font-weight: 700; color: var(--ink-primary);
+  margin-bottom: 8px; padding-left: 9px; border-left: 3px solid var(--brand);
+}
+.mp-group-title span { font-size: 11px; font-weight: 500; color: var(--ink-muted); }
+.mp-list { display: flex; flex-direction: column; gap: 7px; }
+.mp-item {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  padding: 9px 12px; border: 1px solid var(--border-soft); border-radius: 9px;
+  background: var(--paper-bg-soft);
+}
+.mp-item-main { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; min-width: 0; flex: 1; }
+.mp-label { font-size: 13px; font-weight: 600; color: var(--ink-primary); }
+.mp-code { font-size: 10.5px; color: var(--ink-secondary); font-family: Consolas, 'Courier New', monospace; }
+.mp-descr { flex-basis: 100%; font-size: 12px; color: var(--ink-muted); line-height: 1.55; }
+.mp-item :deep(.perm-cap-trigger) { margin-top: 1px; }
+@media (max-width: 640px) {
+  .mp-item { flex-direction: column; gap: 6px; }
 }
 </style>

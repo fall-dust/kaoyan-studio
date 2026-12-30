@@ -1,5 +1,6 @@
 package com.kaoyan.studio.modules.rbac;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.kaoyan.studio.common.ApiResult;
 import com.kaoyan.studio.modules.audit.AuditService;
 import com.kaoyan.studio.modules.rbac.entity.SysPermission;
@@ -86,6 +87,18 @@ public class RbacController {
     @PreAuthorize("hasAuthority('role:manage') or hasAuthority('user:manage') or hasAuthority('system:admin')")
     public ApiResult<List<SysPermission>> permissions() {
         return ApiResult.ok(permMapper.selectList(null));
+    }
+
+    /**
+     * 登录即可读取的权限字典（短名 / 一句话说明 / Markdown 能力清单）。
+     * 仅含权限码与说明，不含角色、用户或任何业务数据，供个人中心「我的权限」与矩阵说明复用。
+     */
+    @GetMapping("/api/permissions/catalog")
+    @PreAuthorize("isAuthenticated()")
+    public ApiResult<List<SysPermission>> permissionCatalog() {
+        return ApiResult.ok(permMapper.selectList(new LambdaQueryWrapper<SysPermission>()
+                .orderByAsc(SysPermission::getGrp)
+                .orderByAsc(SysPermission::getCode)));
     }
 
     @PostMapping("/api/rbac/roles")
