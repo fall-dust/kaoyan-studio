@@ -42,19 +42,21 @@ public class DailyService {
     private final AiEngine aiEngine;
     private final AiServiceProviderHolder providerHolder;
     private final TransactionTemplate txTemplate;
+    private final QuoteReferenceResolver quoteReferenceResolver;
 
     private final Map<String, Object> userLocks = new ConcurrentHashMap<>();
     private final Set<Long> checkingLineIds = ConcurrentHashMap.newKeySet();
 
     public DailyService(JdbcTemplate jdbc, ObjectMapper objectMapper, PromptService promptService,
                         AiEngine aiEngine, AiServiceProviderHolder providerHolder,
-                        PlatformTransactionManager txManager) {
+                        PlatformTransactionManager txManager, QuoteReferenceResolver quoteReferenceResolver) {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.promptService = promptService;
         this.aiEngine = aiEngine;
         this.providerHolder = providerHolder;
         this.txTemplate = new TransactionTemplate(txManager);
+        this.quoteReferenceResolver = quoteReferenceResolver;
     }
 
     /* ==================== 首页出句 ==================== */
@@ -961,6 +963,7 @@ public class DailyService {
         vars.put("categoryDescr", descr.isEmpty() ? "无" : descr);
         vars.put("count", String.valueOf(count));
         vars.put("theme", theme.isBlank() ? "无" : theme);
+        vars.put("referenceLines", quoteReferenceResolver.referenceBlock(catCode, theme));
         vars.put("roleDistribution", distSb.length() == 0 ? "暂无" : distSb.toString());
         vars.put("recentRoles", recentChars.isEmpty() ? "暂无" : String.join("、", recentChars));
         vars.put("recentQueue", queueText.toString().trim());
@@ -1520,6 +1523,7 @@ public class DailyService {
         if (catCode.isEmpty()) catCode = null;
         boolean autoCheck = body == null || body.get("autoCheck") == null || !"false".equals(String.valueOf(body.get("autoCheck")));
         boolean forceNew = body != null && "true".equals(String.valueOf(body.get("forceNew")));
+        final String pubCatCode = catCode;
 
         List<Map<String, Object>> results = new ArrayList<>();
         List<Map<String, Object>> needConfirm = new ArrayList<>();
@@ -1530,7 +1534,7 @@ public class DailyService {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("id", id);
             try {
-                Map<String, Object> r = txTemplate.execute(st -> publishToPublic(id, catCode, false, forceNew));
+                Map<String, Object> r = txTemplate.execute(st -> publishToPublic(id, pubCatCode, false, forceNew));
                 if (r == null) throw new BizException("处理失败");
                 if (Boolean.TRUE.equals(r.get("needConfirm"))) {
                     List<Map<String, Object>> srcRows = jdbc.queryForList(

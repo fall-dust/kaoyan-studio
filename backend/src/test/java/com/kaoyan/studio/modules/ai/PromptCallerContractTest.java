@@ -19,7 +19,7 @@ class PromptCallerContractTest {
     static {
         CALLER_VARS.put("provider_ping", Set.of());
         CALLER_VARS.put("chat", Set.of());
-        CALLER_VARS.put("daily_generate", Set.of("categoryLabel", "categoryDescr", "count", "theme", "roleDistribution", "recentRoles", "recentQueue"));
+        CALLER_VARS.put("daily_generate", Set.of("categoryLabel", "categoryDescr", "count", "theme", "referenceLines", "roleDistribution", "recentRoles", "recentQueue"));
         CALLER_VARS.put("daily_comment", Set.of("text", "characterName", "source"));
         CALLER_VARS.put("daily_check", Set.of("itemsJson"));
         CALLER_VARS.put("daily_parse", Set.of("rawText"));
