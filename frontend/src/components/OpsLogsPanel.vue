@@ -192,8 +192,9 @@ onBeforeUnmount(() => { if (refreshTimer) clearInterval(refreshTimer) })
         <NSpace size="small" align="center" :wrap="true">
           <span class="muted-sm">日志通道：</span>
           <NSelect
-            v-model:value="logType" size="small" style="width:230px"
-            :options="[{label:'应用运行日志（主文件，推荐）',value:'app'},{label:'标准输出 out（兜底，可能为空）',value:'out'},{label:'标准错误 err（兜底，可能为空）',value:'err'}]"
+            v-model:value="logType" size="small" style="width:280px"
+            :consistent-menu-width="false"
+            :options="[{label:'应用运行日志（主文件）',value:'app'},{label:'标准输出 out（兜底）',value:'out'},{label:'标准错误 err（兜底）',value:'err'}]"
           />
           <NSelect v-model:value="logLines" size="small" style="width:130px" :options="[100,300,500,1000,2000].map(n => ({ label: `最近 ${n} 行`, value: n }))" />
           <NInput v-model:value="logFilter" size="small" clearable placeholder="过滤关键词，如 ERROR / 异常类名" style="width:210px" />
@@ -221,7 +222,8 @@ onBeforeUnmount(() => { if (refreshTimer) clearInterval(refreshTimer) })
     <NTabPane v-if="canAudit" key="audit" name="audit" tab="安全审计（支持类型与关键词筛选）">
       <div style="display:flex; gap:10px; margin-bottom:12px; flex-wrap:wrap; align-items:center">
         <NSelect
-          v-model:value="auditAction" size="small" style="width:280px" clearable filterable tag
+          v-model:value="auditAction" size="small" style="width:300px" clearable filterable tag
+          :consistent-menu-width="false"
           :options="auditActionOptions"
           placeholder="全部操作类型（可下拉选择或输入关键字）"
           @update:value="searchAudit"
