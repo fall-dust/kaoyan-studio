@@ -183,10 +183,15 @@ public class UndoService {
                 Long fid = requiredLong(payload, "id");
                 Map<String, Object> row = mustRow("studio_fav_folder", fid);
                 String fname = String.valueOf(row.get("name"));
-                Integer cnt = countByIds("studio_fav_item", "folder_id", List.of(fid));
-                impact.put("itemCount", cnt == null ? 0 : cnt);
-                summary = "删除收藏夹「" + fname + "」";
-                warning = "只删除该收藏夹容器及夹内挂载关系，题目本身与加星收藏状态保持不变（仍可在「全部收藏」中找到），可在 30 分钟内撤回完整恢复。";
+                List<Long> fqids = jdbc.queryForList("SELECT DISTINCT question_id FROM studio_fav_item WHERE folder_id=? ORDER BY question_id", Long.class, fid);
+                if (fqids == null) fqids = new ArrayList<>();
+                impact.put("itemCount", fqids.size());
+                impact.put("unstarCount", fqids.size());
+                String favBrief = briefQuestions(fqids, 2, 14);
+                summary = "删除收藏夹「" + fname + "」" + (fqids.isEmpty() ? "" : "并取消 " + fqids.size() + " 道题收藏" + (favBrief.isEmpty() ? "" : "：" + favBrief));
+                warning = fqids.isEmpty()
+                        ? "空收藏夹将被删除，不影响任何题目，可在 30 分钟内通过右上角「撤回」恢复。"
+                        : "夹内 " + fqids.size() + " 道题将同时取消加星收藏并移出本人其他收藏夹（即使题目还在其他收藏夹也一并取消）；不删除题目本身、作答记录与笔记，可在 30 分钟内通过右上角「撤回」完整恢复星标与原收藏夹归属。";
             }
             case "NOTE_DELETE" -> {
                 Long id = requiredLong(payload, "id");
@@ -471,7 +476,19 @@ public class UndoService {
             }
             case "FAV_FOLDER_DELETE" -> {
                 Long fid = requiredLong(payload, "id");
-                deleted.put("studio_fav_item", jdbc.queryForList("SELECT * FROM studio_fav_item WHERE folder_id=?", fid));
+                List<Long> fqids = jdbc.queryForList("SELECT DISTINCT question_id FROM studio_fav_item WHERE folder_id=? ORDER BY question_id", Long.class, fid);
+                if (fqids == null) fqids = new ArrayList<>();
+                if (!fqids.isEmpty()) {
+                    String in = inSql(fqids);
+                    // 删除收藏夹即取消收藏：与 FAV_UNSTAR 同一语义（starred=0、清 starred_at、移出本人全部收藏夹），完整快照供撤回还原
+                    List<Object> mArgs = new ArrayList<>(); mArgs.add(uid); mArgs.addAll(fqids);
+                    snapshots.merge(updatedBefore, jdbc.queryForList("SELECT * FROM studio_question_user_meta WHERE uid=? AND question_id IN " + in, mArgs.toArray()), "studio_question_user_meta");
+                    List<Object> dArgs = new ArrayList<>(); dArgs.add(uid); dArgs.add(fid); dArgs.addAll(fqids);
+                    snapshots.merge(deleted, jdbc.queryForList("SELECT fi.* FROM studio_fav_item fi JOIN studio_fav_folder f ON f.id=fi.folder_id WHERE f.uid=? AND (fi.folder_id=? OR fi.question_id IN " + in + ")", dArgs.toArray()), "studio_fav_item");
+                    List<Object> uArgs = new ArrayList<>(); uArgs.add(uid); uArgs.addAll(fqids);
+                    jdbc.update("DELETE fi FROM studio_fav_item fi JOIN studio_fav_folder f ON f.id=fi.folder_id WHERE f.uid=? AND fi.question_id IN " + in, uArgs.toArray());
+                    jdbc.update("UPDATE studio_question_user_meta SET starred=0, starred_at=NULL, updated_at=NOW(3) WHERE uid=? AND question_id IN " + in, uArgs.toArray());
+                }
                 jdbc.update("DELETE FROM studio_fav_item WHERE folder_id=?", fid);
                 deleted.put("studio_fav_folder", jdbc.queryForList("SELECT * FROM studio_fav_folder WHERE id=?", fid));
                 jdbc.update("DELETE FROM studio_fav_folder WHERE id=?", fid);

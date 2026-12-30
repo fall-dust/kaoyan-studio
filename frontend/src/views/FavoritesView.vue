@@ -211,15 +211,18 @@ async function saveFolder() {
 }
 
 function confirmDeleteFolder(f: any) {
+  const cnt = Number(f.itemCount ?? 0)
   dialog.warning({
     title: `删除收藏夹「${f.name}」？`,
-    content: '只删除收藏夹容器与夹内归组关系；题目仍然保持星标收藏，可在右上角「撤回」恢复。',
-    positiveText: '删除收藏夹',
+    content: cnt > 0
+      ? `删除后将取消夹内 ${cnt} 道题的星标收藏（同时在其他收藏夹中的归属也会一并移出）；不会删除题目本身，可在右上角「撤回」完整恢复。`
+      : '若夹内仍有题目，删除后也会一并取消收藏（不删除题目本身）；可在右上角「撤回」完整恢复。',
+    positiveText: '删除并取消收藏',
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
         await favApi.deleteFolder(Number(f.id))
-        message.success('收藏夹已删除，可在右上角撤回恢复')
+        message.success(cnt > 0 ? `收藏夹已删除，${cnt} 道题已取消收藏（可在右上角撤回恢复）` : '空收藏夹已删除（可在右上角撤回恢复）')
         if (activeFolderId.value === Number(f.id)) { mode.value = 'all'; activeFolderId.value = null }
         await reload(true)
       } catch (e: any) { message.error(e?.message || '删除收藏夹失败') }
