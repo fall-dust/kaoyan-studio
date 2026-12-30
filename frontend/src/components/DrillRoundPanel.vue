@@ -7,6 +7,7 @@ import {
 } from 'naive-ui'
 import { drillRoundApi, questionApi, studyApi } from '@/api'
 import ArchiveQuestionCard from '@/components/ArchiveQuestionCard.vue'
+import AppEmpty from '@/components/AppEmpty.vue'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
 import MarkdownView from '@/components/MarkdownView.vue'
 import { subjectLabel } from '@/utils/subjectScope'
@@ -78,7 +79,7 @@ const historyVisible = ref(false)
 const historyLoading = ref(false)
 const historyQid = ref<number | null>(null)
 const historyList = ref<any[]>([])
-const historySourceFilter = ref<'ALL' | 'DRILL' | 'FIRST'>('ALL')
+const historySourceFilter = ref<'ALL' | 'DRILL' | 'FIRST' | 'STUDY'>('ALL')
 
 const detailDrawerShow = ref(false)
 const detailDrawerQid = ref<number | null>(null)
@@ -220,12 +221,14 @@ const selectedIds = computed(() => {
 })
 
 const historyItem = computed(() => items.value.find(x => Number(x.id) === Number(historyQid.value)) || null)
+const historySourceOf = (r: any) => String(r.sourceLabel || '复现')
 const filteredHistoryList = computed(() => historyList.value.filter((r) => {
   if (historySourceFilter.value === 'ALL') return true
-  return historySourceFilter.value === 'FIRST' ? r.sourceLabel === '首刷' : r.sourceLabel !== '首刷'
+  return historySourceOf(r) === ({ FIRST: '首刷', STUDY: '研习', DRILL: '复现' } as any)[historySourceFilter.value]
 }))
-const historyDrillCount = computed(() => historyList.value.filter(r => r.sourceLabel !== '首刷').length)
-const historyFirstCount = computed(() => historyList.value.filter(r => r.sourceLabel === '首刷').length)
+const historyDrillCount = computed(() => historyList.value.filter(r => historySourceOf(r) === '复现').length)
+const historyFirstCount = computed(() => historyList.value.filter(r => historySourceOf(r) === '首刷').length)
+const historyStudyCount = computed(() => historyList.value.filter(r => historySourceOf(r) === '研习').length)
 
 const subjectCandidatesForPicker = computed(() => {
   const list = Array.isArray(candidatesInfo.value?.subjects) ? candidatesInfo.value.subjects : []
@@ -341,7 +344,7 @@ function applyScopeData(d: any, keepCurrentId?: number | null) {
       id: Number(it.id || it.questionId),
       drillState: st,
       draftActive: it.draftActive !== undefined ? !!it.draftActive : st === 'UNSEEN',
-      hasAi: it.hasAi !== false,
+      hasAi: Boolean(it.hasAi),
     }
   })
   for (const it of items.value) {
@@ -970,22 +973,23 @@ onBeforeUnmount(() => {
             <div class="drp-hist-summary" v-if="historyItem">
               <span class="drp-muted">当前四态：</span>
               <NTag size="tiny" :bordered="true" :color="stateTagColor(stateOf(historyItem))">{{ stateMeta(stateOf(historyItem)).label }}</NTag>
-              <span class="drp-muted">首刷与复现共用同一份作答历史，每次提交单独记录，作答原文不可更改；跳过不是作答、不写历史。</span>
+              <span class="drp-muted">首刷、研习与复现共用同一份作答历史，每次作答单独记录，作答原文不可更改；跳过不是作答、不写历史。</span>
             </div>
             <NRadioGroup v-model:value="historySourceFilter" size="small">
               <NRadioButton value="ALL">全部（{{ historyList.length }}）</NRadioButton>
-              <NRadioButton value="DRILL">复现（{{ historyDrillCount }}）</NRadioButton>
               <NRadioButton value="FIRST">首刷（{{ historyFirstCount }}）</NRadioButton>
+              <NRadioButton value="STUDY">研习（{{ historyStudyCount }}）</NRadioButton>
+              <NRadioButton value="DRILL">复现（{{ historyDrillCount }}）</NRadioButton>
             </NRadioGroup>
           </div>
 
-          <NEmpty v-if="!filteredHistoryList.length && !historyLoading" description="该来源下暂无作答历史记录" />
+          <AppEmpty v-if="!filteredHistoryList.length && !historyLoading" size="small" description="该来源下暂无作答历史记录" style="padding:24px 0" />
 
           <div v-for="r in filteredHistoryList" :key="String(r.id)" class="drp-hist-card">
             <div class="drp-hist-top">
               <NSpace align="center" :size="8" :wrap="true">
                 <NTag size="tiny" :bordered="false" :color="stateTagColor(r.verdict)">{{ stateMeta(r.verdict).label }}</NTag>
-                <NTag size="tiny" :type="r.sourceLabel === '首刷' ? 'info' : 'primary'" :bordered="false">{{ r.sourceLabel || '复现' }}</NTag>
+                <NTag size="tiny" :type="r.sourceLabel === '首刷' ? 'info' : r.sourceLabel === '研习' ? 'success' : 'primary'" :bordered="false">{{ r.sourceLabel || '复现' }}</NTag>
                 <span v-if="r.score !== null && r.score !== undefined" class="drp-hist-score">{{ r.score }} / {{ r.maxScore ?? historyItem?.maxScore }} 分</span>
                 <span v-if="r.manual" class="drp-muted">手动核定</span>
                 <span v-if="historyItem && Number(historyItem.lastAttemptId || historyItem.attemptId) === Number(r.id) && stateOf(historyItem) !== 'UNSEEN'" class="drp-muted">（当前四态依据）</span>
