@@ -1047,9 +1047,29 @@ function confirmOverwriteManual(it: any): Promise<boolean> {
   })
 }
 
-async function gradeSingle(qid: number, useAi: boolean, opts?: { silent?: boolean; overwriteManual?: boolean }): Promise<{ ok: boolean; skipped?: boolean; manualSkipped?: boolean; error?: string }> {
+function confirmKeepPrevScore(d: { prev: number; next: number; max: number }): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false
+    const done = (v: boolean) => { if (!settled) { settled = true; resolve(v) } }
+    dialog.warning({
+      title: '重判分数发生变化',
+      content: `上次判分 ${d.prev} 分，本次判分 ${d.next} 分（满分 ${d.max} 分），差异超过 1 分或满分的 10%。采用本次判分，还是保留上次分数？保留上次会将本题记为手动核定分数。`,
+      positiveText: `采用本次 ${d.next} 分`,
+      negativeText: `保留上次 ${d.prev} 分`,
+      onPositiveClick: () => { done(false) },
+      onNegativeClick: () => { done(true) },
+      onClose: () => { done(false) }
+    })
+  })
+}
+
+async function gradeSingle(qid: number, useAi: boolean, opts?: { silent?: boolean; overwriteManual?: boolean }): Promise<{ ok: boolean; skipped?: boolean; manualSkipped?: boolean; error?: string; drift?: { prev: number; next: number; max: number } }> {
   const silent = !!opts?.silent
   if (gradingIds.has(qid) || isSealedCurrent.value) return { ok: false, skipped: true }
+  // 重判前快照：主观题重判可能与上次分数不同，需在结果出来后按阈值提示保留/采用
+  const before = sessionItemByQid.value.get(qid)
+  const prevScore = before && before.gotScore != null ? Number(before.gotScore) : null
+  const prevType = String(before?.qType ?? '')
   gradingIds.add(qid)
   try {
     let overwriteManual = !!opts?.overwriteManual
@@ -1092,11 +1112,26 @@ async function gradeSingle(qid: number, useAi: boolean, opts?: { silent?: boolea
     if (derr) throw new Error(derr.message || '判分失败')
     const it = sessionItemByQid.value.get(qid)
     if (!it || it.gotScore == null) throw new Error('未出分，请确认本题已作答')
+    const nextScore = Number(it.gotScore)
+    const maxScore = Number(it.maxScore ?? 0)
+    const driftThreshold = Math.max(1, maxScore * 0.1)
+    const drift = prevScore != null && !isObjType(prevType || it.qType) && Math.abs(nextScore - prevScore) > driftThreshold + 1e-9
+      ? { prev: prevScore, next: nextScore, max: maxScore }
+      : undefined
     if (!silent) {
       await afterGradeSideEffects()
+      if (drift && await confirmKeepPrevScore(drift)) {
+        const sid = activeSession.value?.id
+        if (sid) {
+          const res: any = await studyApi.manualScore({ sessionId: sid, questionId: qid, manualScore: drift.prev, useAi: false })
+          if (res?.sessionDetail) applySessionDetail(res.sessionDetail, true)
+        }
+        message.info(`已保留上次判分 ${drift.prev} 分，本题记为手动核定分数`)
+        return { ok: true, drift }
+      }
       message.success(`本题判分 ${it.gotScore}/${it.maxScore ?? ''} 分${Number(it.gotScore) < Number(it.maxScore ?? 0) ? '（错题已自动入错题库）' : ''}`)
     }
-    return { ok: true }
+    return { ok: true, drift }
   } catch (e: any) {
     const msg = e?.message || '判本题失败'
     if (!silent) message.error(msg)
@@ -1136,13 +1171,16 @@ async function runBatchGrading(scope: 'ungraded' | 'all' | 'essays') {
     let okCount = 0
     let manualSkipped = 0
     const failed: string[] = []
+    const drifts: string[] = []
     for (const item of targets) {
       if (aiGradeCancelled) break
       const qid = Number(item.questionId)
       const r = await gradeSingle(qid, !isObjType(item.qType), { silent: true })
       if (r.manualSkipped) manualSkipped++
-      else if (r.ok) okCount++
-      else if (!r.skipped) failed.push(`第 ${qLabel(qid)} 题：${r.error || '判分失败'}`)
+      else if (r.ok) {
+        okCount++
+        if (r.drift) drifts.push(`第 ${qLabel(qid)} 题 ${r.drift.prev}→${r.drift.next} 分`)
+      } else if (!r.skipped) failed.push(`第 ${qLabel(qid)} 题：${r.error || '判分失败'}`)
       if (aiGradeState.value) aiGradeState.value.done++
     }
     await afterGradeSideEffects()
@@ -1150,8 +1188,9 @@ async function runBatchGrading(scope: 'ungraded' | 'all' | 'essays') {
     const totalSkipped = manualSkipped + preSkipped
     const skipTail = totalSkipped ? `；跳过 ${totalSkipped} 道手动核定题` : ''
     const failTail = failed.length ? `；失败 ${failed.length} 题：${failed.slice(0, 3).join('；')}${failed.length > 3 ? ' 等' : ''}` : ''
-    const summary = `${title}完成 ${okCount}/${rawTargets.length} 题${aiGradeCancelled ? '（已手动停止后续）' : ''}${skipTail}${failTail || (!totalSkipped && !aiGradeCancelled ? '，错题已自动入错题库' : '')}`
-    if (failed.length || manualSkipped > 0) message.warning(summary)
+    const driftTail = drifts.length ? `；${drifts.length} 道主观题重判分差较大（${drifts.slice(0, 3).join('，')}${drifts.length > 3 ? ' 等' : ''}），如需保留原分请在该题卡片手动核定` : ''
+    const summary = `${title}完成 ${okCount}/${rawTargets.length} 题${aiGradeCancelled ? '（已手动停止后续）' : ''}${skipTail}${failTail || (!totalSkipped && !aiGradeCancelled ? '，错题已自动入错题库' : '')}${driftTail}`
+    if (failed.length || manualSkipped > 0 || drifts.length > 0) message.warning(summary)
     else message.success(summary)
   } catch (e: any) {
     message.error(e?.message || '判卷失败')

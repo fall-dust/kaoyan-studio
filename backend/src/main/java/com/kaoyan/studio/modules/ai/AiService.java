@@ -315,8 +315,25 @@ public class AiService {
 
     @SuppressWarnings("unchecked")
     public Map<String, Object> gradeSubjective(Question q, String userAnswer, boolean english, List<String> images) {
-        String slot = english ? "grade_english" : "grade_subjective";
+        double max = q.getMaxScore() == null ? 10 : q.getMaxScore().doubleValue();
+        String answerText = userAnswer == null ? "" : userAnswer.trim();
         boolean hasImg = images != null && !images.isEmpty();
+        // 空作答复核：既无文字又无图片时绝不交模型（否则模型会凭想象给分），直接判 0 并让调用方按错题入池。
+        if (answerText.isEmpty() && !hasImg) {
+            Map<String, Object> zero = new LinkedHashMap<>();
+            zero.put("score", 0.0);
+            zero.put("maxScore", max);
+            zero.put("isOk", false);
+            zero.put("noAnswer", true);
+            zero.put("scoreSource", "no-answer");
+            zero.put("points", List.of());
+            zero.put("rightPoints", List.of());
+            zero.put("lostPoints", List.of("本题未作答（无文字、无作答图片），按 0 分计"));
+            zero.put("comment", "本题未作答：既没有输入文字，也没有上传作答图片，按 0 分计并自动进入错题库。");
+            zero.put("solutionMd", q.getAnswerMd() == null ? "" : q.getAnswerMd());
+            return zero;
+        }
+        String slot = english ? "grade_english" : "grade_subjective";
         String imageNote = hasImg
                 ? "\n\n【图像作答】考生另上传了 " + images.size() + " 张作答图片。请逐张仔细识别图片中的文字、公式、推导步骤与作图，与文本作答合并为一份完整作答来判分；不得忽略图片中写出的得分点，若某张图片内容模糊无法辨认须在 comment 中明确说明。"
                 : "";
@@ -325,16 +342,17 @@ public class AiService {
         vars.put("stem", q.getStemMd());
         vars.put("answer", q.getAnswerMd());
         vars.put("analysis", q.getAnalysisMd() == null ? "" : q.getAnalysisMd());
-        vars.put("answerText", userAnswer == null || userAnswer.isBlank() ? "（见考生上传的作答图片）" : userAnswer);
+        vars.put("answerText", answerText.isEmpty() ? "（见考生上传的作答图片）" : userAnswer);
         vars.put("imageNote", imageNote);
         vars.put("subjectCode", q.getSubjectCode());
         PromptService.RenderedPrompt rp = promptService.render(slot, vars);
         String sys = rp.system();
         String prompt = rp.user();
-        AiEngine.RichCallOptions opts = new AiEngine.RichCallOptions(8192, "medium", null, 180, 0.1, 0);
+        AiEngine.RichCallOptions opts = new AiEngine.RichCallOptions(8192, "medium", null, 180, GRADING_TEMPERATURE, 0);
+        AiEngine.RichChatResult rr;
         String out;
         try {
-            AiEngine.RichChatResult rr = engine.callGradingJson(sys, prompt, hasImg ? images : List.of(), opts);
+            rr = engine.callGradingJson(sys, prompt, hasImg ? images : List.of(), opts);
             out = requireGradingContent(rr, "AI 判卷");
         } catch (BizException e) {
             throw e;
@@ -342,13 +360,76 @@ public class AiService {
             throw new BizException("AI 判卷调用失败（本题未记分）：" + briefError(e));
         }
         Map<String, Object> m = parseGradeJson(out);
-        double max = q.getMaxScore() == null ? 10 : q.getMaxScore().doubleValue();
         double score = Math.max(0, Math.min(max, parseRequiredScore(m.get("score"))));
+        // 评分点逐条自洽：points 全部合法时作为分数的第二重约束，与模型总分矛盾超过 0.5 分以逐点合计为准（防止总分与评分点互相打架）
+        List<Map<String, Object>> points = normalizeScorePoints(m.get("points"));
+        if (!points.isEmpty()) {
+            double sum = 0;
+            for (Map<String, Object> p : points) sum += ((Number) p.get("score")).doubleValue();
+            sum = Math.round(sum * 10.0) / 10.0;
+            if (sum >= 0 && sum <= max && Math.abs(sum - score) > 0.51) {
+                score = sum;
+                m.put("scoreSource", "points");
+            } else {
+                m.put("scoreSource", "model");
+            }
+            m.put("points", points);
+            m.put("pointsTotal", sum);
+        } else {
+            m.remove("points");
+            m.put("scoreSource", "model");
+        }
         m.put("score", score);
         m.put("maxScore", max);
         m.put("isOk", score >= max - 0.0001);
+        m.put("model", rr.model());
+        m.put("temperature", GRADING_TEMPERATURE);
+        m.put("promptSlot", slot);
+        m.put("promptVersionId", rp.versionId());
+        m.put("promptVersionNo", rp.versionNo());
         m.put("rawText", out);
         return m;
+    }
+
+    /**
+     * 判分统一温度：判分属于强确定性任务，采样温度必须为 0，避免同一份作答多次判分出不同分数。
+     * 模型或厂商不支持 temperature 时由引擎自动剥离该参数重试，不影响判分可用性。
+     */
+    private static final double GRADING_TEMPERATURE = 0.0;
+
+    private static Double gradingNum(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number n) {
+            double d = n.doubleValue();
+            return Double.isFinite(d) ? d : null;
+        }
+        String s = String.valueOf(v).trim();
+        if (s.isEmpty() || "NaN".equalsIgnoreCase(s) || "Infinity".equalsIgnoreCase(s)) return null;
+        try {
+            double d = Double.parseDouble(s);
+            return Double.isFinite(d) ? d : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** 归一化模型返回的评分点：任一条缺少合法数字 score 即整体不作为计分依据（避免半截 points 把分数带偏）。 */
+    private static List<Map<String, Object>> normalizeScorePoints(Object raw) {
+        if (!(raw instanceof List<?> list) || list.isEmpty()) return List.of();
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Object o : list) {
+            if (!(o instanceof Map<?, ?> pm)) return List.of();
+            Double sc = gradingNum(pm.get("score"));
+            if (sc == null) return List.of();
+            Map<String, Object> p = new LinkedHashMap<>();
+            p.put("point", pm.get("point") == null ? "" : String.valueOf(pm.get("point")));
+            p.put("max", gradingNum(pm.get("max")));
+            p.put("score", sc);
+            p.put("hit", pm.get("hit"));
+            p.put("reason", pm.get("reason") == null ? "" : String.valueOf(pm.get("reason")));
+            out.add(p);
+        }
+        return out;
     }
 
     @SuppressWarnings("unchecked")
@@ -362,7 +443,7 @@ public class AiService {
         vars.put("subjectCode", q.getSubjectCode());
         PromptService.RenderedPrompt rp = promptService.render("drill_vision", vars);
         double max = q.getMaxScore() == null ? 10 : q.getMaxScore().doubleValue();
-        AiEngine.RichCallOptions opts = new AiEngine.RichCallOptions(4096, "low", null, 90, 0.1, 0);
+        AiEngine.RichCallOptions opts = new AiEngine.RichCallOptions(4096, "low", null, 90, GRADING_TEMPERATURE, 0);
         String out;
         try {
             AiEngine.RichChatResult rr = engine.callGradingJson(rp.system(), rp.user(), images, opts);

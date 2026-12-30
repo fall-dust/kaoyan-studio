@@ -408,6 +408,8 @@ public class StudySessionService {
                     String textOnly = ansImages.isEmpty() ? ua : stripAnswerImages(ua);
                     Map<String, Object> ai = aiService.gradeSubjective(q, textOnly, studyService.isEnglish(q), ansImages);
                     if (!ansImages.isEmpty()) reviewMap.put("answerImages", ansImages);
+                    // 重判留痕：记录本次判分前的分数，供前端判断分数漂移与恢复上次分，也便于事后审计
+                    if (it.get("got_score") != null) reviewMap.put("prevScore", dec(it.get("got_score")).doubleValue());
                     got = ai.get("score") != null ? new BigDecimal(String.valueOf(ai.get("score"))).doubleValue() : 0.0;
                     got = Math.min(maxScore, Math.max(0, got));
                     note = composeSubjectiveNote(ai);

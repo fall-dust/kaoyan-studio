@@ -96,6 +96,61 @@ class AiGradingJsonContractTest {
     }
 
     @Test
+    void subjectiveBlankAnswerGivesZeroWithoutCallingModel() {
+        // 空作答（无文字无图片）必须判 0 分走错题入池，绝不能交模型凭想象给分
+        stubJson("{\"score\":10,\"comment\":\"满分\"}");
+        Map<String, Object> r = aiService.gradeSubjective(q, "   ", false);
+        assertEquals(0.0, ((Number) r.get("score")).doubleValue(), 1e-9);
+        assertEquals(false, r.get("isOk"));
+        assertEquals(true, r.get("noAnswer"));
+        assertEquals("no-answer", r.get("scoreSource"));
+        verify(engine, never()).callGradingJson(anyString(), anyString(), anyList(), any(AiEngine.RichCallOptions.class));
+
+        // 空文本但带作答图片仍必须交给视觉模型识别，不得误判为空作答
+        stubJson("{\"score\":6}");
+        Map<String, Object> r2 = aiService.gradeSubjective(q, "", false, List.of("/uploads/a.jpg"));
+        assertEquals(6.0, ((Number) r2.get("score")).doubleValue(), 1e-9);
+        verify(engine).callGradingJson(anyString(), anyString(), eq(List.of("/uploads/a.jpg")), any(AiEngine.RichCallOptions.class));
+    }
+
+    @Test
+    void subjectivePointsTotalOverridesContradictingModelScore() {
+        // 评分点逐条定分：合计 4+3+0=7 与模型总分 8 矛盾超过 0.5 分，以逐点合计为准
+        stubJson("{\"score\":8,\"points\":[{\"point\":\"建模\",\"max\":4,\"score\":4,\"hit\":true},"
+                + "{\"point\":\"求导\",\"max\":3,\"score\":3,\"hit\":true},{\"point\":\"结论\",\"max\":3,\"score\":0,\"hit\":false}]}");
+        Map<String, Object> r = aiService.gradeSubjective(q, "作答", false);
+        assertEquals(7.0, ((Number) r.get("score")).doubleValue(), 1e-9);
+        assertEquals("points", r.get("scoreSource"));
+        assertEquals(7.0, ((Number) r.get("pointsTotal")).doubleValue(), 1e-9);
+        assertEquals(3, ((List<?>) r.get("points")).size());
+    }
+
+    @Test
+    void subjectiveConsistentPointsKeepModelScoreAndInvalidPointsFallBack() {
+        stubJson("{\"score\":7,\"points\":[{\"max\":4,\"score\":4},{\"max\":3,\"score\":3},{\"max\":3,\"score\":0}]}");
+        Map<String, Object> same = aiService.gradeSubjective(q, "作答", false);
+        assertEquals(7.0, ((Number) same.get("score")).doubleValue(), 1e-9);
+        assertEquals("model", same.get("scoreSource"));
+
+        // 任一条评分点 score 非法：整体不作为计分依据，回落模型总分且不把半截 points 带入
+        stubJson("{\"score\":6,\"points\":[{\"max\":4,\"score\":4},{\"max\":3,\"score\":\"abc\"}]}");
+        Map<String, Object> bad = aiService.gradeSubjective(q, "作答", false);
+        assertEquals(6.0, ((Number) bad.get("score")).doubleValue(), 1e-9);
+        assertEquals("model", bad.get("scoreSource"));
+        assertFalse(bad.containsKey("points"));
+    }
+
+    @Test
+    void subjectiveJudgingMustUseZeroTemperature() {
+        stubJson("{\"score\":5}");
+        Map<String, Object> r = aiService.gradeSubjective(q, "作答", false);
+        assertEquals(0.0, ((Number) r.get("temperature")).doubleValue(), 1e-9);
+        ArgumentCaptor<AiEngine.RichCallOptions> cap = ArgumentCaptor.forClass(AiEngine.RichCallOptions.class);
+        verify(engine).callGradingJson(anyString(), anyString(), anyList(), cap.capture());
+        assertEquals(0.0, cap.getValue().temperature(), 1e-9, "主观题判分必须温度 0，避免同一作答多次判分漂移");
+    }
+
+    @Test
     void subjectiveVisionPathUsesJsonModeWithVisionOptions() {
         stubJson("{\"score\":\"8\"}");
         Map<String, Object> r = aiService.gradeSubjective(q, "", false, List.of("/uploads/a.jpg"));
@@ -164,6 +219,8 @@ class AiGradingJsonContractTest {
         assertTrue(byKey.get("frag_proto_drill").contains("recognizedAnswer"), "复现协议须要求输出 recognizedAnswer");
         assertTrue(byKey.get("frag_proto_drill").contains("blanks"), "复现协议须要求填空输出 blanks 数组");
         assertTrue(byKey.get("frag_proto_grade_subjective").contains("重复扣分"), "通用主观题协议须约束不重复扣分");
+        assertTrue(byKey.get("frag_proto_grade_subjective").contains("points"), "通用主观题协议须要求逐条输出评分点");
+        assertTrue(byKey.get("frag_proto_grade_subjective").contains("之和"), "通用主观题协议须要求总分等于各评分点得分之和");
         assertTrue(byKey.get("frag_proto_grade_english").contains("数字"), "英语协议须明确 score 数字要求");
     }
 }

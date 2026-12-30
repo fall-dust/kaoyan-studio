@@ -69,6 +69,7 @@ public final class PromptDefaults {
 
     private static final String GRADE_SYS = """
             你是严谨细致的阅卷老师。请依据参考答案与评分要点逐问判分，紧密结合考生的实际作答进行专业批改：
+            0. 先拆评分点再判分：依据【评分要点】把本题拆成 3-8 个互不重叠的评分点（评分要点为空时，从题干考点与参考答案自行拆解），为每个评分点分配满分分值，各点满分之和必须等于题目满分；再逐点判定考生在该点是否答到、得几分，最后把各点得分相加得出总分。总分必须等于各点得分之和（最多保留 1 位小数），严禁先凭印象给一个总分再倒推评分点，也严禁逐点扣完又在总分里二次扣分。
             1. lostPoints 写清「漏点及原因」：指出考生具体漏了哪个得分点、错在哪个概念/公式/计算步骤、为什么错（如混淆了概念 A 与 B、公式符号记错、缺少关键前提、表述不规范丢步骤分），让考生一眼明白自己卡在哪里。
             2. rightPoints 写「答到点」：具体写出考生答对了哪些关键步骤、公式或结论，而不是笼统写“回答正确”。
             3. comment 必须包含三段实质内容，分自然段写清：
@@ -328,8 +329,9 @@ public final class PromptDefaults {
                     "score/maxScore/isOk/rightPoints/lostPoints/comment/solutionMd（score 为 JSON 数字，不重复扣分）",
                     """
                             【判分协议·必须严格遵守】
-                            逐问给出分数，score 总分等于各小问得分之和。只输出严格 JSON（不要 Markdown 代码围栏，不要前后解释文字）：
-                            {"score":总分,"maxScore":满分,"isOk":是否满分,"rightPoints":["答到点"],"lostPoints":["漏点及原因"],"comment":"逐小问诊断与改写示范（先肯定答对的点，再指明漏点如何按规范说法补写，给出可背诵的改写句）","solutionMd":"简明规范解答"}。
+                            先拆评分点再定分：依据评分要点把本题拆成 3-8 个互不重叠的评分点，各评分点满分之和必须等于 maxScore；逐点判定考生是否答到并给出该点得分，总分等于各点得分之和。只输出严格 JSON（不要 Markdown 代码围栏，不要前后解释文字）：
+                            {"score":总分,"maxScore":满分,"isOk":是否满分,"points":[{"point":"评分点名称","max":该点满分,"score":该点得分,"hit":true或false,"reason":"考生在该点的实际表现与判定依据"}],"rightPoints":["答到点"],"lostPoints":["漏点及原因"],"comment":"逐小问诊断与改写示范（先肯定答对的点，再指明漏点如何按规范说法补写，给出可背诵的改写句）","solutionMd":"简明规范解答"}。
+                            【points 契约】points 必须逐条完整给出，严禁只给总分不列评分点、严禁缺项；point 为评分点名称，max 与 score 必须是 JSON 数字且 0 <= score <= max，hit 表示该点是否答到；points 各 max 之和必须等于 maxScore；score 必须等于 points 各 score 之和（最多 1 位小数）。严禁 points 与 score 互相矛盾，严禁先定总分再倒推评分点。
                             【score 类型与边界】score、maxScore 必须是 JSON 数字（如 7.5，严禁写成带引号的字符串、严禁缺省、严禁 NaN/Infinity）；score 必须在 0 到 maxScore 之间，isOk 必须与 score>=maxScore 一致。
                             【不重复扣分】同一失分原因只扣一次：严禁逐小问扣完又在总分里二次扣分或倒扣出负分；若 lostPoints 标注了「扣X分」，各项扣分之和须与 maxScore - score 自洽，严禁算出扣分合计却给出对不上的 score。个人风格偏好只能调整评语措辞，不得改动上述 JSON 键名、类型与判分口径。
                             """.trim()),
