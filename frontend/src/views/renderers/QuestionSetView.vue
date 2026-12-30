@@ -441,22 +441,162 @@ watch(() => filteredItems.value.length, () => {
   const maxP = Math.max(1, Math.ceil(filteredItems.value.length / cardPageSize))
   if (cardPage.value > maxP) cardPage.value = maxP
 })
-// ---------------- 浏览位置记忆：记录本卷最后浏览到哪一题，下次进来自动回到这题 ----------------
+// ---------------- 浏览位置记忆：记录本卷当前题、页码、筛选、展开状态与精确滚动位置，下次进入原样恢复 ----------------
+interface ViewBrowseSnapshot {
+  qid: number
+  cardPage: number
+  filterKey: string
+  scrollTop: number
+  expandedIds: number[] | null
+  savedAt: number
+}
+/** 初次定位完成前，滚动监听/尺寸监听不得把本卷存档覆盖成加载时的临时位置（如第 1 题）。 */
+let initialPositionSettled = false
+let initialSnapshot: ViewBrowseSnapshot | null = null
+let lastSnapWriteAt = 0
+let restoreCancelCleanup: (() => void) | null = null
+
 function lastQuestionStorageKey(): string { return `qs_last_question_${viewId.value}` }
+function viewBrowseStorageKey(vid = viewId.value): string { return `qs_view_pos_${vid}` }
+function readScrollContainer(): HTMLElement | null {
+  if (qsCardsRef.value) {
+    const box = findScrollContainer(qsCardsRef.value)
+    if (box) return box
+  }
+  const fallback = document.querySelector('.content-area')
+  return fallback instanceof HTMLElement ? fallback : null
+}
+function currentExpandedIds(): number[] {
+  return pagedCards.value.filter(q => expandedMap[Number(q.id)]).map(q => Number(q.id))
+}
+function readBrowseSnapshot(vid = viewId.value): ViewBrowseSnapshot | null {
+  if (!vid) return null
+  try {
+    const raw = localStorage.getItem(viewBrowseStorageKey(vid))
+    if (raw) {
+      const o = JSON.parse(raw)
+      if (o && Number(o.qid) > 0) {
+        return {
+          qid: Number(o.qid),
+          cardPage: Number(o.cardPage || 1),
+          filterKey: String(o.filterKey || 'all'),
+          scrollTop: Number(o.scrollTop ?? -1),
+          expandedIds: Array.isArray(o.expandedIds) ? o.expandedIds.map(Number) : null,
+          savedAt: Number(o.savedAt || 0),
+        }
+      }
+    }
+    const legacy = Number(localStorage.getItem(`qs_last_question_${vid}`) || 0)
+    if (legacy > 0) return { qid: legacy, cardPage: 1, filterKey: 'all', scrollTop: -1, expandedIds: null, savedAt: 0 }
+  } catch {}
+  return null
+}
+function saveBrowseSnapshot(force = false) {
+  if (!viewId.value || mainTab.value !== 'paper') return
+  if (!initialPositionSettled && !force) return
+  const qid = Number(activeAnchorId.value || 0)
+  if (!qid) return
+  const now = Date.now()
+  if (!force && now - lastSnapWriteAt < 400) return
+  lastSnapWriteAt = now
+  const box = readScrollContainer()
+  const snap: ViewBrowseSnapshot = {
+    qid,
+    cardPage: cardPage.value,
+    filterKey: filterKey.value,
+    scrollTop: box ? Math.round(box.scrollTop) : -1,
+    expandedIds: currentExpandedIds(),
+    savedAt: now,
+  }
+  try {
+    localStorage.setItem(viewBrowseStorageKey(), JSON.stringify(snap))
+    localStorage.setItem(lastQuestionStorageKey(), String(qid))
+  } catch {}
+}
 function rememberCurrentQuestion(id: number | null | undefined) {
   const qid = Number(id || 0)
   if (!qid || !viewId.value) return
+  if (!initialPositionSettled) return
   try { localStorage.setItem(lastQuestionStorageKey(), String(qid)) } catch {}
+  saveBrowseSnapshot()
 }
-function savedQuestionId(): number {
-  try { return Number(localStorage.getItem(lastQuestionStorageKey()) || 0) } catch { return 0 }
+function cancelPendingRestore() {
+  if (restoreCancelCleanup) { restoreCancelCleanup(); restoreCancelCleanup = null }
 }
-function restoreLastQuestion() {
-  const saved = savedQuestionId()
-  if (!saved) return
-  const target = entries.value.find(e => Number(e.id) === saved)
-  if (target) scrollToQ(target)
+/** 进入视图后按上次快照原样恢复筛选、页码、展开卡片与滚动位置；用户手动滚动时立即取消补定位。 */
+function runInitialBrowseRestore() {
+  cancelPendingRestore()
+  const snap = initialSnapshot
+  initialSnapshot = null
+  if (!snap || mainTab.value !== 'paper' || !entries.value.length) {
+    initialPositionSettled = true
+    if (mainTab.value === 'paper' && !snap) {
+      // 首次访问该视图：不继承上一个页面的滚动偏移，从第 1 题顶部开始
+      nextTick(() => { const box = readScrollContainer(); if (box) box.scrollTop = 0 })
+    }
+    nextTick(() => scheduleSpyRefresh(140))
+    return
+  }
+  const validFilters = ['all', 'unanswered', 'wrongAll', 'right', 'starred']
+  const nextFilter = validFilters.includes(snap.filterKey) && !(isBlindFirstBrush.value && (snap.filterKey === 'wrongAll' || snap.filterKey === 'right'))
+    ? snap.filterKey : 'all'
+  if (filterKey.value !== nextFilter) filterKey.value = nextFilter as any
+
+  nextTick(async () => {
+    await nextTick()
+    let idx = filteredItems.value.findIndex(x => Number(x.id) === Number(snap.qid))
+    if (idx < 0 && nextFilter !== 'all') {
+      // 目标题不在上次的筛选内：退回「全部」恢复，避免落回第 1 题
+      filterKey.value = 'all'
+      await nextTick()
+      idx = filteredItems.value.findIndex(x => Number(x.id) === Number(snap.qid))
+    }
+    if (idx < 0) {
+      initialPositionSettled = true
+      scheduleSpyRefresh(150)
+      return
+    }
+    const maxPage = Math.max(1, Math.ceil(filteredItems.value.length / cardPageSize))
+    const savedPage = Math.min(maxPage, Math.max(1, Number(snap.cardPage || 1)))
+    const startIdx = (savedPage - 1) * cardPageSize
+    // 存档页含目标题则用存档页，否则用目标题所在页（翻页跳转后快照未落盘的兜底）
+    cardPage.value = (idx >= startIdx && idx < startIdx + cardPageSize) ? savedPage : Math.floor(idx / cardPageSize) + 1
+    if (Array.isArray(snap.expandedIds)) {
+      const expSet = new Set(snap.expandedIds.map(Number))
+      for (const q of pagedCards.value) expandedMap[Number(q.id)] = expSet.has(Number(q.id))
+    }
+    const qid = Number(snap.qid)
+    activeAnchorId.value = qid
+    const exact = snap.scrollTop >= 0 && snap.expandedIds !== null
+    anchorSpyLockUntil = Date.now() + (exact ? 1200 : 900)
+    initialPositionSettled = true
+
+    let cancelled = false
+    const onManualScroll = () => { cancelled = true }
+    window.addEventListener('wheel', onManualScroll, { passive: true, capture: true })
+    window.addEventListener('touchstart', onManualScroll, { passive: true, capture: true })
+    const cleanup = () => {
+      window.removeEventListener('wheel', onManualScroll, { capture: true } as any)
+      window.removeEventListener('touchstart', onManualScroll, { capture: true } as any)
+    }
+    restoreCancelCleanup = cleanup
+    setTimeout(() => { cleanup(); if (restoreCancelCleanup === cleanup) restoreCancelCleanup = null }, 1300)
+
+    const applyOnce = () => {
+      if (cancelled) return
+      if (!exact) { positionCardNow(qid); return }
+      const box = readScrollContainer()
+      if (box && box.scrollHeight > box.clientHeight + 2) {
+        box.scrollTop = Math.min(box.scrollHeight - box.clientHeight, Math.max(0, snap.scrollTop))
+      } else positionCardNow(qid)
+    }
+    if (!exact) ensureInode(qid).catch(() => {})
+    nextTick(() => { applyOnce(); requestAnimationFrame(applyOnce) })
+    for (const d of [120, 350, 700]) setTimeout(applyOnce, d)
+    setTimeout(() => { if (!cancelled) saveBrowseSnapshot(true) }, 1100)
+  })
 }
+function onPageHide() { saveBrowseSnapshot(true) }
 
 function toggleCard(q: any) {
   const opening = !expandedMap[q.id]
@@ -560,7 +700,12 @@ function scrollToQ(q: any) {
   ensureInode(q.id)
   scrollCardDomIntoView(q.id)
   setTimeout(() => { if (activeAnchorId.value === Number(q.id)) positionCardNow(q.id) }, 120)
-  setTimeout(() => { if (activeAnchorId.value === Number(q.id)) positionCardNow(q.id) }, 420)
+  setTimeout(() => {
+    if (activeAnchorId.value === Number(q.id)) {
+      positionCardNow(q.id)
+      saveBrowseSnapshot(true)
+    }
+  }, 420)
 }
 function onCardPageChange(p: number) {
   cardPage.value = p
@@ -569,7 +714,12 @@ function onCardPageChange(p: number) {
   anchorSpyLockUntil = Date.now() + 700
   setCurrentQuestion(first.id)
   scrollCardDomIntoView(first.id)
-  setTimeout(() => { if (activeAnchorId.value === Number(first.id)) positionCardNow(first.id) }, 160)
+  setTimeout(() => {
+    if (activeAnchorId.value === Number(first.id)) {
+      positionCardNow(first.id)
+      saveBrowseSnapshot(true)
+    }
+  }, 160)
 }
 let scrollRaf = 0
 /**
@@ -610,7 +760,7 @@ function computeVisibleCurrent(): number | null {
   return best != null ? best : crossed
 }
 function runAnchorSpy() {
-  if (mainTab.value !== 'paper') return
+  if (!initialPositionSettled || mainTab.value !== 'paper') return
   if (Date.now() < anchorSpyLockUntil) return
   const cur = computeVisibleCurrent()
   if (cur != null) setCurrentQuestion(cur)
@@ -1230,22 +1380,36 @@ async function initAll() {
   } finally { loading.value = false }
 }
 
-watch(() => props.viewSummary?.id, () => { initAll().then(() => { const qNum = Number(route.query.q || 0); if (qNum) scrollToQById(qNum); else restoreLastQuestion() }) })
+watch(() => props.viewSummary?.id, () => {
+  initialPositionSettled = false
+  initialSnapshot = readBrowseSnapshot()
+  initAll().then(() => {
+    const qNum = Number(route.query.q || 0)
+    if (qNum) { initialPositionSettled = true; scrollToQById(qNum) }
+    else runInitialBrowseRestore()
+  })
+})
 function scrollToQById(qid: number) {
   const target = entries.value.find(e => Number(e.id) === Number(qid))
   if (target) { mainTab.value = 'paper'; setTimeout(() => scrollToQ(target), 200) }
 }
 onMounted(async () => {
+  initialPositionSettled = false
+  initialSnapshot = readBrowseSnapshot()
   await initAll()
   const qNum = Number(route.query.q || 0)
-  if (qNum) scrollToQById(qNum)
-  else restoreLastQuestion()
+  if (qNum) { initialPositionSettled = true; scrollToQById(qNum) }
+  else runInitialBrowseRestore()
   window.addEventListener('scroll', onScrollSpy, { passive: true, capture: true })
+  window.addEventListener('pagehide', onPageHide)
   recoverRunningBatch().catch(() => {})
   checkSingleAiRuns().catch(() => {})
 })
 onBeforeUnmount(() => {
+  saveBrowseSnapshot(true)
+  cancelPendingRestore()
   window.removeEventListener('scroll', onScrollSpy, { capture: true })
+  window.removeEventListener('pagehide', onPageHide)
   if (qsStickyRO) { qsStickyRO.disconnect(); qsStickyRO = null }
   if (qsCardsRO) { qsCardsRO.disconnect(); qsCardsRO = null }
   if (spyRefreshTimer) { clearTimeout(spyRefreshTimer); spyRefreshTimer = null }
