@@ -290,7 +290,8 @@ export const opsApi = {
   updateRole: (id: number, data: any) => apiPut(`/api/rbac/roles/${id}`, data),
   deleteRole: (id: number) => apiDelete(`/api/rbac/roles/${id}`),
   audit: (params?: any) => apiGet<any>('/api/audit', params),
-  opsLogs: (type: 'out' | 'err' = 'out', lines = 200) => apiGet<any>('/api/ops/logs', { type, lines }),
+  auditActions: () => apiGet<any[]>('/api/audit/actions'),
+  opsLogs: (type: 'app' | 'out' | 'err' = 'app', lines = 300) => apiGet<any>('/api/ops/logs', { type, lines }),
   profileCenter: () => apiGet<any>('/api/profile/center'),
   saveProfile: (data: any) => apiPut('/api/profile', data),
   uploadAvatar: (file: File) => {

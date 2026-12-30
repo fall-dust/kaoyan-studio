@@ -30,10 +30,15 @@ New-Item -ItemType Directory -Force -Path "$dataRoot\tmp", "$dataRoot\logs", "$d
 $jar = "$projectRoot\backend\build\kaoyan-studio-backend-exec.jar"
 if (-not (Test-Path -LiteralPath $jar)) { throw "后端 jar 不存在：$jar（先打包后端）" }
 $argLine = "-Djava.io.tmpdir=`"$dataRoot\tmp`" -Duser.dir=`"$dataRoot`" -jar `"$jar`" --server.port=$Port --server.tomcat.basedir=`"$dataRoot\tmp\tomcat-$Port`""
-$proc = Start-Process -FilePath (Join-Path $javaHome 'bin\java.exe') `
-    -ArgumentList $argLine `
-    -WorkingDirectory "$dataRoot" -WindowStyle Hidden `
-    -RedirectStandardOutput "$dataRoot\logs\backend-$Port.out.log" `
-    -RedirectStandardError "$dataRoot\logs\backend-$Port.err.log" -PassThru
+# Logback 文件日志直接写盘（主通道），控制台重定向仅作兜底
+$env:KAOYAN_LOG_FILE = "$dataRoot\logs\backend-$Port.log"
+$javaExe = Join-Path $javaHome 'bin\java.exe'
+$outLogFile = "$dataRoot\logs\backend-$Port.out.log"
+$errLogFile = "$dataRoot\logs\backend-$Port.err.log"
+# 用 OS 级文件重定向替代 -RedirectStandardOutput：后者由父 PowerShell 进程转发管道，启动脚本退出后控制台日志会断流
+$cmdLine = '""' + $javaExe + '" ' + $argLine + ' > "' + $outLogFile + '" 2> "' + $errLogFile + '""'
+$proc = Start-Process -FilePath $env:ComSpec `
+    -ArgumentList @('/d', '/c', $cmdLine) `
+    -WorkingDirectory "$dataRoot" -WindowStyle Hidden -PassThru
 $proc.Id | Set-Content $pidFile
 Write-Output "Started backend API PID=$($proc.Id) on http://127.0.0.1:$Port (data: $dataRoot)"

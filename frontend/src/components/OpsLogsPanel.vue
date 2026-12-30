@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { NTabs, NTabPane, NInput, NButton, NSpace, NTag, NSelect, NSpin, NAlert, useMessage } from 'naive-ui'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { NTabs, NTabPane, NInput, NButton, NSpace, NTag, NSelect, NSpin, NAlert, NSwitch, useMessage } from 'naive-ui'
+import AppEmpty from '@/components/AppEmpty.vue'
 import { opsApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 
@@ -17,49 +18,105 @@ const activeTab = ref<'logs' | 'audit'>(
       : canOpsLogs.value ? 'logs' : 'audit'
 )
 
-// 运行日志（仅 ops:system / system:admin 可见并加载）
-const logType = ref<'out' | 'err'>('out')
+// ==================== 运行日志（仅 ops:system / system:admin） ====================
+const logType = ref<'app' | 'out' | 'err'>('app')
 const logLines = ref(300)
+const logFilter = ref('')
+const wrapLines = ref(false)
+const autoRefresh = ref(false)
+const stickToBottom = ref(true)
 const logsLoading = ref(false)
 const logsInfo = ref<any>(null)
 const logsText = ref('')
 const logPreRef = ref<HTMLElement | null>(null)
-let initialLogScrolled = false
+let refreshTimer: ReturnType<typeof setInterval> | null = null
 
-function scrollLogsToBottomOnce() {
-  if (initialLogScrolled) return
+const rawLogList = computed(() => {
+  if (!logsText.value) return []
+  return logsText.value.split('\n')
+})
+const renderedLogList = computed(() => {
+  const kw = logFilter.value.trim().toLowerCase()
+  if (!kw) return rawLogList.value
+  return rawLogList.value.filter(l => l.toLowerCase().includes(kw))
+})
+const logMetaText = computed(() => {
+  const r = logsInfo.value
+  if (!r) return ''
+  const parts = [`文件：${r.file}`]
+  if (r.sizeBytes != null) parts.push(`大小 ${fmtSize(r.sizeBytes)}`)
+  if (r.modifiedAt) parts.push(`更新于 ${r.modifiedAt}`)
+  return parts.join(' · ')
+})
+const logCountText = computed(() => {
+  const total = logsInfo.value?.count ?? rawLogList.value.length
+  const kw = logFilter.value.trim()
+  return kw ? `匹配 ${renderedLogList.value.length} / ${total} 行` : `显示 ${total} 行`
+})
+
+function logLineClass(line: string) {
+  if (/\bERROR\b/.test(line)) return 'log-error'
+  if (/\bWARN\b/.test(line)) return 'log-warn'
+  return ''
+}
+function fmtSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+function scrollLogsToBottom() {
   nextTick(() => {
     requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        const el = logPreRef.value
-        if (el && el.clientHeight > 0) {
-          el.scrollTop = el.scrollHeight
-          initialLogScrolled = true
-        }
-      })
+      const el = logPreRef.value
+      if (el && el.clientHeight > 0) el.scrollTop = el.scrollHeight
     })
   })
 }
-
-async function loadLogs() {
+function onLogScroll() {
+  const el = logPreRef.value
+  if (!el) return
+  stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 60
+}
+async function fetchLogs(manual: boolean) {
   if (!canOpsLogs.value) return
-  logsLoading.value = true
+  if (manual) { logsLoading.value = true; stickToBottom.value = true }
   try {
     const r: any = await opsApi.opsLogs(logType.value, logLines.value)
     logsInfo.value = r
-    logsText.value = Array.isArray(r?.lines) ? r.lines.join('\n') : String(r?.content || r?.text || r?.message || '')
-    if (!r?.exists) message.warning('日志文件尚未生成：' + (r?.file || ''))
-    scrollLogsToBottomOnce()
-  } finally { logsLoading.value = false }
+    logsText.value = Array.isArray(r?.lines) ? r.lines.join('\n') : String(r?.content || r?.text || '')
+    if (!r?.exists) message.warning('日志文件尚未生成：' + (r?.path || r?.file || ''))
+    if (stickToBottom.value) scrollLogsToBottom()
+  } catch (e: any) {
+    if (manual) message.error('读取日志失败：' + (e?.message || e))
+  } finally {
+    if (manual) logsLoading.value = false
+  }
 }
 
-// 审计日志（仅 audit:read / system:admin 可见并加载）
+// ==================== 审计日志（仅 audit:read / system:admin） ====================
 const auditLoading = ref(false)
 const auditRows = ref<any[]>([])
 const auditTotal = ref(0)
 const auditPage = ref(1)
-const auditAction = ref('')
+const auditSize = ref(20)
+const auditAction = ref<string | null>(null)
 const auditKeyword = ref('')
+const auditActionOptions = ref<{ label: string, value: string }[]>([])
+const expandedAudit = ref<Record<number, boolean>>({})
+
+const auditTotalPages = computed(() => Math.max(1, Math.ceil(auditTotal.value / auditSize.value)))
+
+async function loadAuditOptions() {
+  if (!canAudit.value) return
+  try {
+    const list = await opsApi.auditActions()
+    auditActionOptions.value = (Array.isArray(list) ? list : []).map((it: any) => {
+      const a = String(it?.action ?? it?.ACTION ?? '')
+      const c = it?.cnt ?? it?.CNT ?? it?.count ?? ''
+      return { label: c !== '' ? `${a}（${c}）` : a, value: a }
+    }).filter(x => x.value)
+  } catch { /* 下拉选项失败不阻塞审计主查询 */ }
+}
 
 async function loadAudit() {
   if (!canAudit.value) return
@@ -67,95 +124,173 @@ async function loadAudit() {
   try {
     const r: any = await opsApi.audit({
       current: auditPage.value,
-      size: 20,
-      action: auditAction.value.trim() || undefined,
+      size: auditSize.value,
+      action: (auditAction.value || '').trim() || undefined,
       keyword: auditKeyword.value.trim() || undefined,
     })
     auditRows.value = r?.records || []
     auditTotal.value = Number(r?.total || 0)
   } finally { auditLoading.value = false }
 }
+function searchAudit() {
+  auditPage.value = 1
+  loadAudit()
+}
 function resetAudit() {
-  auditAction.value = ''
+  auditAction.value = null
   auditKeyword.value = ''
   auditPage.value = 1
   loadAudit()
 }
 function fmtTime(v: any) { return v ? String(v).replace('T', ' ').slice(0, 19) : '—' }
+function actionTagType(action: any): 'error' | 'warning' | 'success' | 'info' {
+  const a = String(action || '').toLowerCase()
+  if (/fail|delete|remove|withdraw/.test(a)) return 'error'
+  if (/login\.ok|login|create|publish/.test(a)) return 'success'
+  if (/update|undo|reset|archive/.test(a)) return 'warning'
+  return 'info'
+}
+function detailSummary(a: any) {
+  const d = a.detailJson !== undefined && a.detailJson !== null ? a.detailJson : a.detail
+  if (d == null || d === '') return '—'
+  if (typeof d === 'string') return d
+  if (typeof d === 'object' && typeof d.summary === 'string' && d.summary) return d.summary
+  return JSON.stringify(d)
+}
+function prettyDetail(a: any) {
+  const d = a.detailJson !== undefined && a.detailJson !== null ? a.detailJson : a.detail
+  if (d == null) return ''
+  return typeof d === 'string' ? d : JSON.stringify(d, null, 2)
+}
+function toggleAuditDetail(id: number) {
+  expandedAudit.value[id] = !expandedAudit.value[id]
+}
 
 onMounted(() => {
-  if (activeTab.value === 'logs') loadLogs()
-  else loadAudit()
+  if (activeTab.value === 'logs') fetchLogs(true)
+  else { loadAudit(); loadAuditOptions() }
 })
 watch(activeTab, (v) => {
   if (v === 'logs' && canOpsLogs.value) {
-    if (!logsInfo.value && !logsLoading.value) loadLogs()
-    else if (!initialLogScrolled) scrollLogsToBottomOnce()
+    if (!logsInfo.value && !logsLoading.value) fetchLogs(true)
+    else if (stickToBottom.value) scrollLogsToBottom()
   } else if (v === 'audit' && canAudit.value) {
     if (!auditRows.value.length && !auditLoading.value) loadAudit()
   }
 })
+watch(logType, () => fetchLogs(true))
+watch(logLines, () => fetchLogs(true))
+watch(auditSize, () => { auditPage.value = 1; loadAudit() })
+watch(autoRefresh, (v) => {
+  if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null }
+  if (v) refreshTimer = setInterval(() => {
+    if (activeTab.value === 'logs' && canOpsLogs.value) fetchLogs(false)
+  }, 5000)
+})
+onBeforeUnmount(() => { if (refreshTimer) clearInterval(refreshTimer) })
 </script>
 
 <template>
   <NAlert v-if="!canOpsLogs && !canAudit" type="warning" :bordered="false">当前账号没有日志或审计查看权限。</NAlert>
   <NTabs v-else v-model:value="activeTab" type="line">
     <NTabPane v-if="canOpsLogs" key="logs" name="logs" tab="运行日志（后端实时日志文件）">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px">
-        <NSpace size="small" align="center">
+      <div class="ops-toolbar">
+        <NSpace size="small" align="center" :wrap="true">
           <span class="muted-sm">日志通道：</span>
-          <NSelect v-model:value="logType" size="small" style="width:180px" :options="[{label:'标准输出（out）',value:'out'},{label:'标准错误（err）',value:'err'}]" />
-          <NSelect v-model:value="logLines" size="small" style="width:140px" :options="[100,300,500,1000].map(n => ({ label: `最近 ${n} 行`, value: n }))" />
-          <NButton size="small" type="primary" secondary :loading="logsLoading" @click="loadLogs">刷新日志</NButton>
+          <NSelect
+            v-model:value="logType" size="small" style="width:230px"
+            :options="[{label:'应用运行日志（主文件，推荐）',value:'app'},{label:'标准输出（控制台 out）',value:'out'},{label:'标准错误（err）',value:'err'}]"
+          />
+          <NSelect v-model:value="logLines" size="small" style="width:130px" :options="[100,300,500,1000,2000].map(n => ({ label: `最近 ${n} 行`, value: n }))" />
+          <NInput v-model:value="logFilter" size="small" clearable placeholder="过滤关键词，如 ERROR / 异常类名" style="width:210px" />
+          <NButton size="small" type="primary" secondary :loading="logsLoading" @click="fetchLogs(true)">刷新日志</NButton>
+          <label class="ops-switch-label"><NSwitch v-model:value="wrapLines" size="small" /> 自动换行</label>
+          <label class="ops-switch-label"><NSwitch v-model:value="autoRefresh" size="small" /> 5 秒自动刷新</label>
         </NSpace>
-        <span class="muted-sm" v-if="logsInfo">文件：{{ logsInfo.file }} · 显示 {{ logsInfo.count ?? '—' }} 行</span>
+        <div class="ops-log-meta muted-sm">
+          <div v-if="logMetaText">{{ logMetaText }}</div>
+          <div class="ops-log-meta-right">{{ logCountText }}<span v-if="!stickToBottom && renderedLogList.length"> · 已向上翻页（跟随暂停）</span></div>
+        </div>
       </div>
       <NSpin :show="logsLoading">
-        <pre ref="logPreRef" class="log-pre">{{ logsText || '（日志内容为空）' }}</pre>
+        <pre
+          v-if="renderedLogList.length"
+          ref="logPreRef"
+          class="log-pre"
+          :class="{ 'log-pre-wrap': wrapLines }"
+          @scroll.passive="onLogScroll"
+        ><div v-for="(line, i) in renderedLogList" :key="i" class="log-line" :class="logLineClass(line)">{{ line || ' ' }}</div></pre>
+        <AppEmpty v-else size="small" style="padding: 36px 0" :description="logFilter.trim() ? '没有匹配该关键词的日志行，换个关键词试试' : '当前日志文件为空（新启动后会由 Logback 直接写入，可稍后刷新）'" />
       </NSpin>
     </NTabPane>
 
     <NTabPane v-if="canAudit" key="audit" name="audit" tab="安全审计（支持类型与关键词筛选）">
       <div style="display:flex; gap:10px; margin-bottom:12px; flex-wrap:wrap; align-items:center">
-        <NInput v-model:value="auditAction" size="small" placeholder="操作类型，如 login / role / grade / delete" style="width:260px" clearable @keyup.enter="auditPage = 1; loadAudit()" />
-        <NInput v-model:value="auditKeyword" size="small" placeholder="详情或对象关键词" style="width:240px" clearable @keyup.enter="auditPage = 1; loadAudit()" />
-        <NButton size="small" type="primary" :loading="auditLoading" @click="auditPage = 1; loadAudit()">查询筛选</NButton>
+        <NSelect
+          v-model:value="auditAction" size="small" style="width:280px" clearable filterable tag
+          :options="auditActionOptions"
+          placeholder="全部操作类型（可下拉选择或输入关键字）"
+          @update:value="searchAudit"
+        />
+        <NInput v-model:value="auditKeyword" size="small" placeholder="搜索用户名、目标对象或详情内容" style="width:250px" clearable @keyup.enter="searchAudit" @clear="searchAudit" />
+        <NButton size="small" type="primary" :loading="auditLoading" @click="searchAudit">查询筛选</NButton>
         <NButton size="small" quaternary @click="resetAudit">重置</NButton>
+        <NButton size="small" secondary quaternary @click="loadAuditOptions(); loadAudit()">刷新</NButton>
         <span class="muted-sm">共 {{ auditTotal }} 条记录</span>
       </div>
       <div style="max-height:52vh; overflow-y:auto">
-        <div v-for="a in auditRows" :key="a.id" style="padding:8px 0; border-bottom:1px solid var(--border-soft); font-size:12.5px">
-          <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px">
-            <span><NTag size="tiny" :bordered="false" type="info">{{ a.action }}</NTag> <strong style="margin-left:6px">{{ a.username || a.uid }}</strong> <span class="muted-sm">目标 {{ a.target_type || '' }} #{{ a.target_id || '' }}</span></span>
-            <span class="muted-sm">{{ fmtTime(a.created_at || a.createdAt) }} · IP {{ a.ip || '—' }}</span>
+        <div v-for="a in auditRows" :key="a.id" style="padding:10px 0; border-bottom:1px solid var(--border-soft); font-size:12.5px">
+          <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px; align-items:center">
+            <span style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap">
+              <NTag size="tiny" :bordered="false" :type="actionTagType(a.action)">{{ a.action }}</NTag>
+              <strong>{{ a.username || a.uid }}</strong>
+              <span class="muted-sm" v-if="a.targetType || a.targetId">目标 {{ a.targetType || '—' }}{{ a.targetId ? ' #' + a.targetId : '' }}</span>
+            </span>
+            <span class="muted-sm">{{ fmtTime(a.createdAt) }} · IP {{ a.ip || '—' }}</span>
           </div>
-          <div class="muted-sm" style="margin-top:4px; word-break:break-all">{{ String(a.detail || a.detail_json || '').slice(0, 220) }}</div>
+          <div class="audit-summary" style="margin-top:5px">
+            <span>{{ detailSummary(a) }}</span>
+            <NButton
+              v-if="a.detailJson !== null && a.detailJson !== undefined && a.detailJson !== ''"
+              size="tiny" quaternary type="primary" style="margin-left:6px"
+              @click="toggleAuditDetail(a.id)"
+            >{{ expandedAudit[a.id] ? '收起 JSON' : '完整 JSON' }}</NButton>
+          </div>
+          <pre v-if="expandedAudit[a.id]" class="audit-json-pre">{{ prettyDetail(a) }}</pre>
         </div>
-        <div v-if="!auditRows.length" class="muted-sm" style="padding:20px; text-align:center">没有符合条件的审计记录</div>
+        <AppEmpty v-if="!auditRows.length" size="small" description="没有符合条件的审计记录" style="padding: 28px 0" />
       </div>
-      <div style="display:flex; justify-content:flex-end; align-items:center; gap:10px; margin-top:10px">
+      <div style="display:flex; justify-content:flex-end; align-items:center; gap:10px; margin-top:12px; flex-wrap:wrap">
+        <NSelect v-model:value="auditSize" size="small" style="width:110px" :options="[20,50,100].map(n => ({ label: `${n} 条/页`, value: n }))" />
         <NButton size="tiny" secondary :disabled="auditPage <= 1" @click="auditPage--; loadAudit()">上一页</NButton>
-        <span class="muted-sm">第 {{ auditPage }} 页</span>
-        <NButton size="tiny" secondary :disabled="auditPage * 20 >= auditTotal" @click="auditPage++; loadAudit()">下一页</NButton>
+        <span class="muted-sm">第 {{ auditPage }} / {{ auditTotalPages }} 页</span>
+        <NButton size="tiny" secondary :disabled="auditPage >= auditTotalPages" @click="auditPage++; loadAudit()">下一页</NButton>
       </div>
     </NTabPane>
   </NTabs>
 </template>
 
 <style scoped>
+.ops-toolbar { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.ops-switch-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-secondary); cursor: pointer; user-select: none; }
+.ops-log-meta { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px 14px; }
+.ops-log-meta-right { flex-shrink: 0; }
 .log-pre {
-  max-height: 56vh;
-  overflow: auto;
-  background: var(--paper-bg-soft);
-  color: var(--ink-primary);
-  border: 1px solid var(--border-soft);
-  padding: 14px 16px;
-  border-radius: 8px;
-  font-size: 12px;
-  line-height: 1.55;
-  white-space: pre-wrap;
-  word-break: break-all;
-  margin: 0;
-  font-family: Consolas, "Courier New", monospace;
+  max-height: 56vh; overflow: auto; background: var(--paper-bg-soft); color: var(--ink-primary);
+  border: 1px solid var(--border-soft); padding: 12px 14px; border-radius: 8px;
+  font-size: 12px; line-height: 1.6; white-space: pre; word-break: normal; margin: 0;
+  font-family: Consolas, "JetBrains Mono", monospace; tab-size: 2;
+}
+.log-pre-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.log-line { min-height: 19px; }
+.log-warn { color: #d48806; font-weight: 600; }
+.log-error { color: #dc2626; font-weight: 600; }
+:global(html[data-theme='dark']) .log-warn { color: #f0b44d; }
+:global(html[data-theme='dark']) .log-error { color: #ff6b6b; }
+.audit-summary { color: var(--ink-primary); line-height: 1.6; overflow-wrap: anywhere; display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.audit-json-pre {
+  margin: 6px 0 0; padding: 8px 12px; border-radius: 6px; background: var(--paper-bg-soft);
+  border: 1px solid var(--border-soft); font-size: 12px; max-height: 240px; overflow: auto;
+  white-space: pre-wrap; word-break: break-word; font-family: Consolas, monospace;
 }
 </style>

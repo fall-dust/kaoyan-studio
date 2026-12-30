@@ -7,6 +7,7 @@ import com.kaoyan.studio.modules.undo.UndoService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -15,8 +16,12 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.File;
 import java.math.BigDecimal;
+import java.nio.ByteBuffer;
+import java.nio.channels.SeekableByteChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
@@ -26,12 +31,14 @@ public class OpsController implements ApplicationRunner {
     private final JdbcTemplate jdbc;
     private final String uploadDir;
     private final UndoService undoService;
+    private final Environment env;
 
     public OpsController(JdbcTemplate jdbc, @Value("${kaoyan.upload-dir}") String uploadDir,
-                         UndoService undoService) {
+                         UndoService undoService, Environment env) {
         this.jdbc = jdbc;
         this.uploadDir = uploadDir;
         this.undoService = undoService;
+        this.env = env;
     }
 
     // ==================== 初始化种子数据 ====================
@@ -110,24 +117,105 @@ public class OpsController implements ApplicationRunner {
 
     @GetMapping("/api/ops/logs")
     @PreAuthorize("hasAuthority('ops:system') or hasAuthority('system:admin')")
-    public ApiResult<Map<String, Object>> runtimeLogs(@RequestParam(defaultValue = "out") String type,
-                                                       @RequestParam(defaultValue = "200") int lines) throws Exception {
-        int limit = Math.max(1, Math.min(1000, lines));
-        String name = "err".equalsIgnoreCase(type) ? "backend-8788.err.log" : "backend-8788.out.log";
-        File dir = new File(System.getProperty("user.dir"), "logs");
-        File f = new File(dir, name);
-        if (!f.exists()) {
-            // 兜底：在运行目录下找任何 backend-*.err.log / out.log
-            File[] found = dir.listFiles((d, n) -> n.endsWith(name));
-            if (found != null && found.length > 0) f = found[0];
+    public ApiResult<Map<String, Object>> runtimeLogs(@RequestParam(defaultValue = "app") String type,
+                                                       @RequestParam(defaultValue = "300") int lines) throws Exception {
+        int limit = Math.max(1, Math.min(2000, lines));
+        String channel = switch (type == null ? "app" : type.toLowerCase()) {
+            case "err" -> "err";
+            case "out" -> "out";
+            default -> "app";
+        };
+        String port = env.getProperty("server.port", "8788");
+        String userDir = System.getProperty("user.dir", ".");
+        File logsDir = new File(userDir, "logs");
+        File f;
+        if ("app".equals(channel)) {
+            // 主通道：读取 Logback 实时写入的滚动日志文件（不再依赖启动脚本控制台管道）
+            String logFileName = env.getProperty("logging.file.name", "logs/backend.log");
+            f = new File(logFileName).isAbsolute() ? new File(logFileName) : new File(userDir, logFileName);
+        } else {
+            String suffix = "err".equals(channel) ? ".err.log" : ".out.log";
+            String name = "backend-" + port + suffix;
+            f = new File(logsDir, name);
+            if (!f.exists()) {
+                // 兼容自定义端口：在同目录按后缀匹配最近修改的 backend-*.{err,out}.log
+                File[] found = logsDir.listFiles((d, n) -> n.startsWith("backend-") && n.endsWith(suffix));
+                if (found != null && found.length > 0) {
+                    Arrays.sort(found, Comparator.comparingLong(File::lastModified).reversed());
+                    f = found[0];
+                }
+            }
         }
         List<String> tail = new ArrayList<>();
-        if (f.exists()) {
-            List<String> all = Files.readAllLines(f.toPath());
-            int from = Math.max(0, all.size() - limit);
-            tail = all.subList(from, all.size());
+        long sizeBytes = 0L;
+        String modifiedAt = null;
+        if (f.exists() && f.isFile()) {
+            Path p = f.toPath();
+            sizeBytes = Files.size(p);
+            modifiedAt = java.time.LocalDateTime.ofInstant(Files.getLastModifiedTime(p).toInstant(), java.time.ZoneId.systemDefault())
+                    .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+            tail = tailLines(p, limit);
         }
-        return ApiResult.ok(Map.of("file", f.getName(), "exists", f.exists(), "lines", tail, "count", tail.size()));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("channel", channel);
+        out.put("file", f.getName());
+        out.put("path", f.getAbsolutePath());
+        out.put("exists", f.exists());
+        out.put("sizeBytes", sizeBytes);
+        out.put("modifiedAt", modifiedAt);
+        out.put("lines", tail);
+        out.put("count", tail.size());
+        return ApiResult.ok(out);
+    }
+
+    /** 从文件尾部反向分块读取最后 N 行，避免整文件读入内存导致大日志 OOM。 */
+    private List<String> tailLines(Path path, int limit) throws Exception {
+        int chunkSize = 64 * 1024;
+        int maxScanBytes = 16 * 1024 * 1024;
+        List<byte[]> chunks = new ArrayList<>();
+        int newlineCount = 0;
+        long pos;
+        try (SeekableByteChannel ch = Files.newByteChannel(path, StandardOpenOption.READ)) {
+            pos = ch.size();
+            long cursor = pos;
+            while (cursor > 0 && newlineCount <= limit && (pos - cursor) < maxScanBytes) {
+                int n = (int) Math.min(chunkSize, cursor);
+                cursor -= n;
+                ByteBuffer buf = ByteBuffer.allocate(n);
+                ch.position(cursor);
+                int read = ch.read(buf);
+                if (read <= 0) break;
+                byte[] bytes = new byte[read];
+                System.arraycopy(buf.array(), 0, bytes, 0, read);
+                chunks.add(bytes);
+                for (byte b : bytes) if (b == '\n') newlineCount++;
+            }
+            long totalBytes = 0;
+            for (byte[] b : chunks) totalBytes += b.length;
+            if (totalBytes == 0) return new ArrayList<>();
+            byte[] merged = new byte[(int) totalBytes];
+            int offset = 0;
+            for (int i = chunks.size() - 1; i >= 0; i--) {
+                byte[] part = chunks.get(i);
+                System.arraycopy(part, 0, merged, offset, part.length);
+                offset += part.length;
+            }
+            String text = new String(merged, StandardCharsets.UTF_8);
+            if (cursor > 0) {
+                int firstNl = text.indexOf('\n');
+                text = firstNl >= 0 ? text.substring(firstNl + 1) : "";
+            }
+            text = text.replace("\r\n", "\n");
+            String[] arr = text.split("\n", -1);
+            List<String> all = new ArrayList<>(Arrays.asList(arr));
+            if (!all.isEmpty() && all.get(all.size() - 1).isEmpty()) all.remove(all.size() - 1);
+            int from = Math.max(0, all.size() - limit);
+            List<String> result = new ArrayList<>(all.size() - from);
+            for (String s : all.subList(from, all.size())) {
+                result.add(s.replaceAll("\u001B\\[[;\\d]*[ -/]*[@-~]", ""));
+            }
+            return result;
+        }
     }
 
     // ==================== 运行时统计看板（数据全部来自真实业务表实时聚合） ====================

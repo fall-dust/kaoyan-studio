@@ -48,11 +48,23 @@ mybatis-plus:
       table-prefix: studio_
 
 logging:
+  charset:
+    file: UTF-8
+    console: UTF-8
   level:
     root: warn
     com.kaoyan.studio: info
+  file:
+    # 由 JVM 内 Logback 直接落盘并滚动，不依赖启动脚本的重定向管道存活
+    name: ${KAOYAN_LOG_FILE:logs/backend.log}
+  logback:
+    rollingpolicy:
+      max-file-size: 20MB
+      max-history: 14
+      total-size-cap: 512MB
   pattern:
     console: "%d{HH:mm:ss} %-5level %logger{20} - %msg%n"
+    file: "%d{yyyy-MM-dd HH:mm:ss} %-5level %logger{20} - %msg%n"
 
 kaoyan:
   bootstrap:

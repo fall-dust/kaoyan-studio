@@ -26,7 +26,14 @@ public class AuditController {
                                                @RequestParam(required = false) String action,
                                                @RequestParam(required = false) String keyword,
                                                @RequestParam(required = false) String userId) {
-        var p = auditService.pageQuery(current, size, action, keyword, userId);
+        long pageNo = Math.max(1, current);
+        long pageSize = Math.max(1, Math.min(100, size));
+        var p = auditService.pageQuery(pageNo, pageSize, action, keyword, userId);
         return ApiResult.ok(Map.of("records", p.getRecords(), "total", p.getTotal(), "current", p.getCurrent(), "size", p.getSize()));
+    }
+
+    @GetMapping("/actions")
+    public ApiResult<java.util.List<java.util.Map<String, Object>>> actions() {
+        return ApiResult.ok(auditService.topActions());
     }
 }
