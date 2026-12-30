@@ -688,10 +688,12 @@ const crumbCurrent = computed(() => {
 })
 
 /* ================= 快速跳转命令面板（Ctrl+K，支持多级路径展示与回车跳转） ================= */
-interface CmdEntry { id: number; title: string; pathLabel: string; to: string; icon: string; subId?: number | null }
+interface CmdEntry { id: number; title: string; pathLabel: string; fullLabel: string; spaceName: string; to: string; icon: string; subId?: number | null }
 const allLeafCmdEntries = computed<CmdEntry[]>(() => {
   // 基于 flatMenus 树化后递归遍历，任意多级嵌套（分组下套分组）全部收进索引
   const out: CmdEntry[] = []
+  const spaceNameById = new Map<number, string>()
+  for (const s of (app.subsystems || []) as any[]) spaceNameById.set(Number(s.id), String(s.name || '').trim())
   const byPid = new Map<string, any[]>()
   for (const m of (app.flatMenus || []) as any[]) {
     if (m.hidden) continue
@@ -708,7 +710,13 @@ const allLeafCmdEntries = computed<CmdEntry[]>(() => {
       const nextPrefix = prefix ? `${prefix} / ${m.title}` : m.title
       const to = menuNodeToUrl(m)
       if (to && m.nodeType !== 'GROUP') {
-        out.push({ id: Number(m.id), title: m.title, pathLabel: nextPrefix, to, icon: m.icon || 'FileText', subId: m.subsystemId })
+        // 完整路由 = 空间名 + 全层级菜单路径：同名菜单散落在不同空间时（如两个「学习中心」）也能一眼区分，且搜索空间名可命中
+        const spaceName = m.subsystemId ? (spaceNameById.get(Number(m.subsystemId)) || '') : ''
+        out.push({
+          id: Number(m.id), title: m.title, pathLabel: nextPrefix,
+          fullLabel: spaceName ? `${spaceName} › ${nextPrefix}` : nextPrefix,
+          spaceName, to, icon: m.icon || 'FileText', subId: m.subsystemId,
+        })
       }
       visit(m.id, nextPrefix)
     }
@@ -719,7 +727,7 @@ const allLeafCmdEntries = computed<CmdEntry[]>(() => {
 const cmdResults = computed(() => {
   const kw = cmdKw.value.trim().toLowerCase()
   const list = allLeafCmdEntries.value
-  const filtered = !kw ? list : list.filter(x => x.pathLabel.toLowerCase().includes(kw))
+  const filtered = !kw ? list : list.filter(x => x.fullLabel.toLowerCase().includes(kw))
   return filtered.slice(0, 20)
 })
 function openCmdModal() {
@@ -1058,7 +1066,9 @@ function doSearch() {
           @mouseenter="cmdIndex = i" @click="goCmdItem(r)"
         >
           <AppIcon :name="r.icon" :size="15" style="color:var(--ink-muted);flex-shrink:0" />
-          <span class="cmd-path">{{ r.pathLabel }}</span>
+          <span v-if="r.spaceName" class="cmd-space" :title="`所属空间：${r.spaceName}`">{{ r.spaceName }}</span>
+          <AppIcon v-if="r.spaceName" name="ChevronRight" :size="11" class="cmd-sep" />
+          <span class="cmd-path" :title="r.fullLabel">{{ r.pathLabel }}</span>
           <AppIcon name="ChevronRight" :size="12" style="color:var(--ink-muted);flex-shrink:0" />
         </div>
         <AppEmpty v-if="!cmdResults.length" size="small" description="未找到匹配的菜单" style="padding:22px 0" />
@@ -1218,6 +1228,9 @@ function doSearch() {
 .cmd-item { display: flex; align-items: center; gap: 9px; padding: 9px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; }
 .cmd-item:hover, .cmd-item.active { background: var(--brand-soft); color: var(--ink-primary); }
 .cmd-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 空间前缀 chip：同名菜单分布在多个空间时靠它区分；路径过长由 cmd-path 省略，悬停 title 看完整路由 */
+.cmd-space { flex-shrink: 0; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; line-height: 1.5; padding: 1px 6px; border-radius: 6px; background: var(--paper-bg); border: 1px solid var(--border-soft); color: var(--ink-secondary); }
+.cmd-sep { flex-shrink: 0; color: var(--ink-muted); opacity: .6; }
 
 @media (max-width: 960px) {
   .top-search-input { width: 130px !important; }
