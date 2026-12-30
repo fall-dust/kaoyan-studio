@@ -107,10 +107,33 @@ public class AiEngine {
     public record RichChatResult(String content, String reasoning, String finishReason, boolean visionUsed, String model) {}
 
     /**
-     * 原生非流式富文本调用：不设 max_tokens 上限（交由模型原生上限），保留 reasoning_content 思考过程；
-     * Markdown 长文若触发 finish_reason=length 自动无缝续写最多 4 次；支持本地题图转 base64 视觉输入。
+     * 富文本调用可选参数：为「短 JSON 结构化任务」与「长篇思考/写作任务」提供不同开销边界。
+     * 默认 defaults() 完全保持旧行为（不设 max_tokens、由模型默认思考强度、超时 600s、最多续写 4 次）；
+     * structuredFast() 面向选句/拆条/核对等短 JSON 任务（限制 maxTokens、低思考强度、超时 90s、不续写），
+     * 避免 DeepSeek 系模型默认 high 思考链在非流式请求里长考一分钟以上。
      */
+    public record RichCallOptions(Integer maxTokens, String reasoningEffort, Boolean thinkingEnabled,
+                                  Integer timeoutSeconds, Double temperature, Integer maxContinueRounds) {
+        public static RichCallOptions defaults() {
+            return new RichCallOptions(null, null, null, 600, null, 4);
+        }
+        public static RichCallOptions structuredFast() {
+            return new RichCallOptions(4096, "low", null, 90, 0.3, 0);
+        }
+    }
+
     public RichChatResult callRich(ProviderConfig cfg, String systemPrompt, String userPrompt, List<String> imageUrls, boolean jsonMode) {
+        return callRich(cfg, systemPrompt, userPrompt, imageUrls, jsonMode, RichCallOptions.defaults());
+    }
+
+    /**
+     * 原生非流式富文本调用：默认不设 max_tokens 上限，保留 reasoning_content 思考过程；
+     * Markdown 长文若触发 finish_reason=length 自动无缝续写（次数由 options.maxContinueRounds 控制）；
+     * 遇到提供商不识别 thinking/reasoning_effort/max_tokens 参数时自动剥离该参数重试，保证跨厂商兼容。
+     */
+    public RichChatResult callRich(ProviderConfig cfg, String systemPrompt, String userPrompt, List<String> imageUrls,
+                                   boolean jsonMode, RichCallOptions options) {
+        RichCallOptions opts = options == null ? RichCallOptions.defaults() : options;
         if (cfg == null || cfg.apiKey() == null || cfg.apiKey().isBlank()) {
             throw new BizException(NO_PRIVATE_KEY_MSG);
         }
@@ -160,7 +183,7 @@ public class AiEngine {
                 com.fasterxml.jackson.databind.node.ObjectNode um = mapper.createObjectNode().put("role", "user");
                 if (useImages) um.set("content", userContentArr); else um.put("content", userPrompt == null ? "" : userPrompt);
                 msgs.add(um);
-                return executeRichLoop(http, url, cfg, mapper, msgs, jsonMode, useImages);
+                return executeRichLoop(http, url, cfg, mapper, msgs, jsonMode, useImages, opts);
             } catch (BizException be) {
                 String msg = String.valueOf(be.getMessage());
                 if (useImages && attempt == 0 && (msg.contains("image") || msg.contains("vision") || msg.contains("400") || msg.contains("content"))) {
@@ -168,7 +191,7 @@ public class AiEngine {
                     continue;
                 }
                 if (jsonMode && attempt <= 1 && msg.contains("response_format")) {
-                    return executeRichLoop(http, url, cfg, mapper, buildPlainMsgs(mapper, systemPrompt, userPrompt), false, false);
+                    return executeRichLoop(http, url, cfg, mapper, buildPlainMsgs(mapper, systemPrompt, userPrompt), false, false, opts);
                 }
                 throw be;
             }
@@ -186,29 +209,64 @@ public class AiEngine {
     private RichChatResult executeRichLoop(java.net.http.HttpClient http, String url, ProviderConfig cfg,
                                            com.fasterxml.jackson.databind.ObjectMapper mapper,
                                            List<com.fasterxml.jackson.databind.node.ObjectNode> initialMsgs,
-                                           boolean jsonMode, boolean visionUsed) {
+                                           boolean jsonMode, boolean visionUsed, RichCallOptions opts) {
         List<com.fasterxml.jackson.databind.node.ObjectNode> msgs = new ArrayList<>(initialMsgs);
         StringBuilder allContent = new StringBuilder();
         StringBuilder allReason = new StringBuilder();
         String finish = "stop";
         boolean vis = visionUsed;
-        for (int round = 0; round < 5; round++) {
+        int maxContinue = opts.maxContinueRounds() != null ? Math.max(0, opts.maxContinueRounds()) : 4;
+        int timeoutSec = opts.timeoutSeconds() != null && opts.timeoutSeconds() > 0 ? opts.timeoutSeconds() : 600;
+        boolean useMaxTokens = opts.maxTokens() != null && opts.maxTokens() > 0;
+        boolean useReasoningParams = opts.reasoningEffort() != null || opts.thinkingEnabled() != null;
+        boolean maxTokensAsCompletion = false;
+        for (int round = 0; round <= maxContinue; round++) {
             try {
-                com.fasterxml.jackson.databind.node.ObjectNode req = mapper.createObjectNode();
-                req.put("model", cfg.model());
-                req.put("stream", false);
-                if (jsonMode) req.putObject("response_format").put("type", "json_object");
-                com.fasterxml.jackson.databind.node.ArrayNode arr = req.putArray("messages");
-                for (var m : msgs) arr.add(m);
-                byte[] payload = req.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                java.net.http.HttpRequest hreq = java.net.http.HttpRequest.newBuilder()
-                        .uri(java.net.URI.create(url))
-                        .header("Authorization", "Bearer " + cfg.apiKey())
-                        .header("Content-Type", "application/json")
-                        .timeout(Duration.ofSeconds(600))
-                        .POST(java.net.http.HttpRequest.BodyPublishers.ofByteArray(payload))
-                        .build();
-                java.net.http.HttpResponse<String> resp = http.send(hreq, java.net.http.HttpResponse.BodyHandlers.ofString(java.nio.charset.StandardCharsets.UTF_8));
+                java.net.http.HttpResponse<String> resp = null;
+                for (int paramTry = 0; paramTry < 3; paramTry++) {
+                    com.fasterxml.jackson.databind.node.ObjectNode req = mapper.createObjectNode();
+                    req.put("model", cfg.model());
+                    req.put("stream", false);
+                    if (jsonMode) req.putObject("response_format").put("type", "json_object");
+                    if (useMaxTokens) {
+                        req.put(maxTokensAsCompletion ? "max_completion_tokens" : "max_tokens", opts.maxTokens());
+                    }
+                    if (opts.temperature() != null) req.put("temperature", opts.temperature());
+                    if (useReasoningParams) {
+                        if (opts.reasoningEffort() != null) req.put("reasoning_effort", opts.reasoningEffort());
+                        if (opts.thinkingEnabled() != null) {
+                            req.putObject("thinking").put("type", opts.thinkingEnabled() ? "enabled" : "disabled");
+                        }
+                    }
+                    com.fasterxml.jackson.databind.node.ArrayNode arr = req.putArray("messages");
+                    for (var m : msgs) arr.add(m);
+                    byte[] payload = req.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    java.net.http.HttpRequest hreq = java.net.http.HttpRequest.newBuilder()
+                            .uri(java.net.URI.create(url))
+                            .header("Authorization", "Bearer " + cfg.apiKey())
+                            .header("Content-Type", "application/json")
+                            .timeout(Duration.ofSeconds(timeoutSec))
+                            .POST(java.net.http.HttpRequest.BodyPublishers.ofByteArray(payload))
+                            .build();
+                    resp = http.send(hreq, java.net.http.HttpResponse.BodyHandlers.ofString(java.nio.charset.StandardCharsets.UTF_8));
+                    String errBody = resp.body() == null ? "" : resp.body();
+                    if (resp.statusCode() == 400 && useReasoningParams
+                            && (errBody.contains("reasoning_effort") || errBody.contains("thinking"))) {
+                        useReasoningParams = false;
+                        org.slf4j.LoggerFactory.getLogger(AiEngine.class)
+                                .warn("模型提供商不识别 reasoning_effort/thinking 参数，已自动剥离后重试（model={}）", cfg.model());
+                        continue;
+                    }
+                    if (resp.statusCode() == 400 && useMaxTokens && errBody.contains("max_tokens")) {
+                        if (!maxTokensAsCompletion && errBody.contains("max_completion_tokens")) {
+                            maxTokensAsCompletion = true;
+                        } else {
+                            useMaxTokens = false;
+                        }
+                        continue;
+                    }
+                    break;
+                }
                 if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
                     String body = resp.body() == null ? "" : resp.body();
                     if (jsonMode && jsonModeSupportRetryNeeded(body, resp.statusCode())) {
@@ -223,13 +281,15 @@ public class AiEngine {
                 finish = c0.path("finish_reason").asText("stop");
                 allContent.append(content);
                 allReason.append(reason);
-                if (!"length".equals(finish) || jsonMode) break;
+                if (!"length".equals(finish) || jsonMode || maxContinue == 0) break;
                 msgs.add(mapper.createObjectNode().put("role", "assistant").put("content", content));
                 msgs.add(mapper.createObjectNode().put("role", "user").put("content",
                         "请紧接着上文末尾继续输出剩余部分，直接从断点处续写，不要重复已经写过的任何句子，也不要加开场白。"));
             } catch (BizException be) {
                 if (String.valueOf(be.getMessage()).startsWith("__NO_JSON_FORMAT__")) {
-                    return executeRichLoop(http, url, cfg, mapper, initialMsgs, false, visionUsed);
+                    return executeRichLoop(http, url, cfg, mapper, initialMsgs, false, visionUsed,
+                            new RichCallOptions(opts.maxTokens(), opts.reasoningEffort(), opts.thinkingEnabled(),
+                                    opts.timeoutSeconds(), opts.temperature(), opts.maxContinueRounds()));
                 }
                 throw be;
             } catch (Exception e) {

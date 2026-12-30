@@ -26,6 +26,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 
 /**
@@ -187,7 +191,7 @@ public class DailyService {
             vars.put("characterName", str(r.get("character_name")));
             vars.put("source", str(r.get("source")));
             PromptService.RenderedPrompt rp = promptService.render("daily_comment", vars);
-            String content = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false).content();
+            String content = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false, AiEngine.RichCallOptions.structuredFast()).content();
             String clean = content == null ? "" : content.trim();
             if (clean.startsWith("「") && clean.endsWith("」") && clean.length() > 2) clean = clean.substring(1, clean.length() - 1).trim();
             if (clean.startsWith("\"") && clean.endsWith("\"") && clean.length() > 2) clean = clean.substring(1, clean.length() - 1).trim();
@@ -913,6 +917,18 @@ public class DailyService {
                                QuoteReferenceResolver.CharacterReference charRef,
                                String referenceSource, String notice) {}
 
+    private QuoteReferenceResolver.CharacterReference resolveGroundedCharacter(String themeClean, String selectedCatCode) {
+        if (themeClean == null || themeClean.isEmpty()) return null;
+        QuoteReferenceResolver.CharacterReference exact = quoteReferenceResolver.lookupCharacterExact(themeClean, selectedCatCode);
+        if (exact != null) return exact;
+        // 非精确角色名先查主题原句池：主题词命中 ≥2 句真实原台词即按主题处理，
+        // 严禁把普通主题词因只差 1 个字劫持成近名角色（如下雨→甘雨、可乐→可莉）。
+        QuoteReferenceResolver.ThemeReference pool = quoteReferenceResolver.lookupThemePool(themeClean, selectedCatCode);
+        if (pool != null && pool.entries() != null && pool.entries().size() >= 2) return null;
+        // 主题词命中极少（如错字「哥伦比亚」基本不出现在台词正文），再启用编辑距离容错纠正角色名。
+        return quoteReferenceResolver.lookupCharacter(themeClean, selectedCatCode);
+    }
+
     private PreparedGen prepareGen(String requesterUid, Map<String, Object> body, String targetScope) {
         boolean canWrite = hasAuthority("content:write") || hasAuthority("system:admin");
         String ownerUid = targetOwnerUid(targetScope, requesterUid, canWrite);
@@ -920,7 +936,7 @@ public class DailyService {
         int count = clamp(body.get("count") != null ? inum(body.get("count")) : 2, 1, 3);
         String themeInput = cut(str(body.get("theme")).trim(), 255);
         String themeClean = QuoteReferenceResolver.cleanTheme(themeInput);
-        QuoteReferenceResolver.CharacterReference charRef = themeClean.isEmpty() ? null : quoteReferenceResolver.lookupCharacter(themeClean);
+        QuoteReferenceResolver.CharacterReference charRef = resolveGroundedCharacter(themeClean, str(selectedCat.get("code")));
 
         Map<String, String> effectiveCat = selectedCat;
         String referenceSource = "";
@@ -1008,10 +1024,13 @@ public class DailyService {
         try {
             Map<String, Object> result = executeGenPipeline(prep, cfg, (p, msg) -> updateGenJobProgress(jobKey, p, msg));
             int count = inum(result.get("count"));
-            String detail = "已生成 " + count + " 条新候选，全部经句库去重与逐字核验";
+            String noticeText = str(result.get("notice"));
+            String detail = count > 0
+                    ? "已生成 " + count + " 条新候选，全部经句库去重与逐字核验"
+                    : cut(noticeText.isEmpty() ? "本次未产出新的未收录原句，可换个主题重试" : "本次无新增候选：" + noticeText, 255);
             jdbc.update("UPDATE studio_daily_gen_job SET status='SUCCESS', percent=100, detail=?, reference_source=?, notice=?, "
                             + "result_json=?, finished_at=NOW(3), updated_at=NOW(3), seen=0 WHERE job_key=? AND status='RUNNING'",
-                    cut(detail, 255), cut(str(result.get("referenceSource")), 255), cut(str(result.get("notice")), 500),
+                    detail, cut(str(result.get("referenceSource")), 255), cut(noticeText, 500),
                     objectMapper.writeValueAsString(result), jobKey);
         } catch (Exception e) {
             LOG.warn("每日一句 AI 候选后台生成失败 job={}: {}", jobKey, e.getMessage());
@@ -1131,11 +1150,11 @@ public class DailyService {
             int want = inum(r.get("want_count"));
             String status = str(r.get("status"));
             String err = str(r.get("error_message"));
-            String resultCount = "";
+            int rc = 0;
             if (!str(r.get("result_json")).isEmpty()) {
                 try {
                     Map<?, ?> res = objectMapper.readValue(str(r.get("result_json")), Map.class);
-                    resultCount = String.valueOf(inum(res.get("count")));
+                    rc = inum(res.get("count"));
                 } catch (Exception ignored) {}
             }
             Map<String, Object> t = new LinkedHashMap<>();
@@ -1149,7 +1168,9 @@ public class DailyService {
             t.put("subtitle", scopeLabel + " · " + str(r.get("effective_category_label")) + " · 请求 " + want + " 条"
                     + (theme.isEmpty() ? "" : " · 主题：" + cut(theme, 24)));
             t.put("detail", "SUCCESS".equals(status)
-                    ? ("生成 " + resultCount + " 条候选" + (str(r.get("reference_source")).isEmpty() ? "" : " · 参考：" + str(r.get("reference_source"))))
+                    ? (rc > 0
+                        ? "生成 " + rc + " 条候选" + (str(r.get("reference_source")).isEmpty() ? "" : " · 参考：" + str(r.get("reference_source")))
+                        : (str(r.get("notice")).isEmpty() ? "本次无新增候选（相关原句均已收录）" : cut(str(r.get("notice")), 120)))
                     : err);
             t.put("notice", str(r.get("notice")));
             t.put("error", err);
@@ -1226,7 +1247,7 @@ public class DailyService {
     private List<Long> generateAndStore(String catCode, String catLabel, int count, String theme, AiEngine.ProviderConfig cfg, String ownerUid) {
         List<Long> createdIds = new ArrayList<>();
         String cleanTheme = QuoteReferenceResolver.cleanTheme(theme);
-        QuoteReferenceResolver.CharacterReference charRef = cleanTheme.isEmpty() ? null : quoteReferenceResolver.lookupCharacter(cleanTheme);
+        QuoteReferenceResolver.CharacterReference charRef = resolveGroundedCharacter(cleanTheme, catCode);
         String editorUid = ownerUid == null || ownerUid.isEmpty() ? CurrentUser.uid() : ownerUid;
         Map<String, String> selCat = new LinkedHashMap<>();
         selCat.put("code", catCode);
@@ -1263,34 +1284,90 @@ public class DailyService {
         return createdIds;
     }
 
+    private record GroundedLine(String text, String characterName, String source) {}
+
+    private static final ScheduledExecutorService GEN_HEARTBEAT_EXEC = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "daily-gen-heartbeat");
+        t.setDaemon(true);
+        return t;
+    });
+
+    /** AI 调用期间按已等待秒数轻量推进进度与说明，消除长时间卡在固定百分比的「假死」观感。 */
+    private ScheduledFuture<?> startAiProgressHeartbeat(BiConsumer<Integer, String> progress, boolean hasPool, long aiStart) {
+        if (progress == null) return null;
+        AtomicInteger pct = new AtomicInteger(45);
+        return GEN_HEARTBEAT_EXEC.scheduleAtFixedRate(() -> {
+            try {
+                long sec = (System.currentTimeMillis() - aiStart) / 1000;
+                int p = Math.min(80, pct.getAndAdd(2));
+                String prefix = hasPool ? "AI 正从原台词参考池挑选并撰写点题" : "AI 正在构思与核对原句";
+                progress.accept(p, prefix + "（已等待 " + sec + " 秒）…");
+            } catch (Exception ignored) {}
+        }, 4, 4, TimeUnit.SECONDS);
+    }
+
     /**
      * 统一生成流水线：AI 负责选句与点题，代码负责真实性兜底、规范角色/出处覆写、去重与条数硬上限。
-     * 有角色原台词白名单时：非清单原句一律剔除；清单内新句不足时从剩余未收录原句中直接补足，绝不报错交白卷。
+     * 白名单来源两类：① 单一角色原台词参考（原神 BWIKI / 王者荣耀官网语音）；② 非角色主题检索到的多角色真实原句池。
+     * 有参考池时：非池内原句一律剔除、角色与出处按池内逐行真实归属覆写、池内未收录句不足时本地补足，绝不交白卷；
+     * AI 调用统一走低思考强度、有 maxTokens 与超时边界的短结构化参数，避免模型长考一分钟以上。
      */
     private Map<String, Object> executeGenPipeline(PreparedGen prep, AiEngine.ProviderConfig cfg, BiConsumer<Integer, String> progress) {
         String catCode = prep.effectiveCat().get("code");
         String catLabel = prep.effectiveCat().get("label");
         QuoteReferenceResolver.CharacterReference charRef = prep.charRef();
-        String referenceBlock = charRef != null ? charRef.promptBlock() : "无";
+
+        QuoteReferenceResolver.ThemeReference themePool = null;
+        if (charRef == null && !prep.themeClean().isEmpty()) {
+            if (progress != null) progress.accept(22, "正在检索与主题相关的真实原句参考…");
+            themePool = quoteReferenceResolver.lookupThemePool(prep.themeClean(), catCode);
+        }
+
+        List<GroundedLine> pool = new ArrayList<>();
+        String referenceBlock = "无";
+        String referenceSource = prep.referenceSource();
+        List<String> extraNotes = new ArrayList<>();
+        if (!prep.notice().isEmpty()) extraNotes.add(prep.notice());
+
+        if (charRef != null) {
+            for (String s : charRef.lines()) pool.add(new GroundedLine(s, charRef.canonicalName(), charRef.workLabel()));
+            referenceBlock = charRef.promptBlock();
+            if (referenceSource == null || referenceSource.isEmpty()) referenceSource = charRef.sourceLabel();
+        } else if (themePool != null && !themePool.entries().isEmpty()) {
+            for (QuoteReferenceResolver.ThemeLine e : themePool.entries()) {
+                pool.add(new GroundedLine(e.text(), e.characterName(), e.source()));
+            }
+            referenceBlock = themePool.promptBlock();
+            referenceSource = themePool.sourceLabel();
+            extraNotes.add("已从" + themePool.workLabel() + "语音资料检索到 " + pool.size() + " 句主题相关真实原句作为选句依据");
+        }
+
         String varsTheme = charRef != null ? charRef.canonicalName() : prep.themeClean();
         Map<String, Object> vars = buildGenVariables(catCode, prep.count(), varsTheme, prep.ownerUid(), prep.requesterUid(), referenceBlock);
         PromptService.RenderedPrompt rp = promptService.renderForLearner("daily_generate", vars, prep.requesterUid(), true);
 
-        if (progress != null) progress.accept(45, "AI 正在挑选原句与撰写点题（最多 " + prep.count() + " 条）…");
+        long aiStart = System.currentTimeMillis();
+        ScheduledFuture<?> heartbeat = startAiProgressHeartbeat(progress, !pool.isEmpty(), aiStart);
+        if (progress != null) progress.accept(45, pool.isEmpty()
+                ? "AI 正在构思并核对原句（最多 " + prep.count() + " 条）…"
+                : "AI 正在从参考池挑选原句与撰写点题（最多 " + prep.count() + " 条）…");
         List<Map<String, Object>> raw = List.of();
         boolean aiFailed = false;
         String aiErrorMsg = "";
         try {
-            String content = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false).content();
+            String content = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false,
+                    AiEngine.RichCallOptions.structuredFast()).content();
             raw = extractItems(content);
         } catch (Exception e) {
-            if (charRef == null) {
+            if (pool.isEmpty()) {
                 if (e instanceof BizException be) throw be;
                 throw new BizException("AI 调用失败：" + briefError(e));
             }
             aiFailed = true;
             aiErrorMsg = briefError(e);
-            LOG.warn("每日一句角色选句 AI 调用异常，改用本地参考池直选（theme={}）：{}", prep.themeClean(), e.getMessage());
+            LOG.warn("每日一句 AI 选句接口异常，改用本地参考池直选（theme={}）：{}", prep.themeClean(), e.getMessage());
+        } finally {
+            if (heartbeat != null) heartbeat.cancel(false);
         }
         if (progress != null) progress.accept(82, "正在核对原台词逐字一致性并过滤句库已有句…");
 
@@ -1299,55 +1376,59 @@ public class DailyService {
         Set<String> seenBatch = new HashSet<>();
         List<Map<String, Object>> out = new ArrayList<>();
         int rejected = 0;
+        int ownedSkipped = 0;
         int toppedUp = 0;
 
-        if (charRef != null) {
-            Map<String, String> refByNorm = new HashMap<>();
-            for (String line : charRef.lines()) refByNorm.putIfAbsent(DailyLibrarySeeder.normText(line), line);
+        if (!pool.isEmpty()) {
+            Map<String, GroundedLine> byNorm = new LinkedHashMap<>();
+            for (GroundedLine gl : pool) byNorm.putIfAbsent(DailyLibrarySeeder.normText(gl.text()), gl);
             for (Map<String, Object> m : raw) {
                 if (out.size() >= prep.count()) break;
                 String cand = cleanCandidateText(str(m.get("text")));
-                String canonical = refByNorm.get(DailyLibrarySeeder.normText(cand));
+                GroundedLine canonical = byNorm.get(DailyLibrarySeeder.normText(cand));
                 if (canonical == null) { rejected++; continue; }
-                String nh = DailyLibrarySeeder.normHash(canonical);
-                if (!seenBatch.add(nh) || ownedHashes.contains(nh)) continue;
+                String nh = DailyLibrarySeeder.normHash(canonical.text());
+                if (!seenBatch.add(nh)) continue;
+                if (ownedHashes.contains(nh)) { ownedSkipped++; continue; }
                 Map<String, Object> item = normalizeCandidate(m, catCode);
-                item.put("text", canonical);
-                item.put("origText", canonical);
-                item.put("characterName", charRef.canonicalName());
-                item.put("source", charRef.workLabel());
+                item.put("text", canonical.text());
+                item.put("origText", canonical.text());
+                item.put("characterName", canonical.characterName());
+                item.put("source", canonical.source());
                 item.put("grounded", true);
-                annotateCandidateDup(item, canonical, nh, prep.ownerUid(), pubIdx);
+                annotateCandidateDup(item, canonical.text(), nh, prep.ownerUid(), pubIdx);
                 out.add(item);
             }
             if (out.size() < prep.count()) {
-                List<String> preferred = new ArrayList<>(), rest = new ArrayList<>();
-                for (String s : charRef.lines()) (s.length() >= 10 && s.length() <= 90 ? preferred : rest).add(s);
-                Collections.shuffle(preferred);
-                Collections.shuffle(rest);
-                preferred.addAll(rest);
-                for (String line : preferred) {
-                    if (out.size() >= prep.count()) break;
-                    String nh = DailyLibrarySeeder.normHash(line);
-                    if (!seenBatch.add(nh) || ownedHashes.contains(nh)) continue;
-                    Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("text", line);
-                    m.put("characterName", charRef.canonicalName());
-                    m.put("source", charRef.workLabel());
-                    m.put("note", "");
-                    Map<String, Object> item = normalizeCandidate(m, catCode);
-                    item.put("origText", line);
-                    item.put("grounded", true);
-                    annotateCandidateDup(item, line, nh, prep.ownerUid(), pubIdx);
-                    out.add(item);
-                    toppedUp++;
+                List<GroundedLine> ordered = new ArrayList<>(pool);
+                if (charRef != null) Collections.shuffle(ordered);
+                Set<String> usedChars = new HashSet<>();
+                for (Map<String, Object> it : out) usedChars.add(str(it.get("characterName")));
+                for (int pass = 0; pass < 2 && out.size() < prep.count(); pass++) {
+                    for (GroundedLine gl : ordered) {
+                        if (out.size() >= prep.count()) break;
+                        if (gl.text().length() < 8 || gl.text().length() > 95) {
+                            if (pass == 0) continue;
+                        }
+                        String nh = DailyLibrarySeeder.normHash(gl.text());
+                        if (!seenBatch.add(nh) || ownedHashes.contains(nh)) continue;
+                        if (pass == 0 && usedChars.contains(gl.characterName())) continue;
+                        usedChars.add(gl.characterName());
+                        Map<String, Object> m = new LinkedHashMap<>();
+                        m.put("text", gl.text());
+                        m.put("characterName", gl.characterName());
+                        m.put("source", gl.source());
+                        m.put("note", "");
+                        Map<String, Object> item = normalizeCandidate(m, catCode);
+                        item.put("origText", gl.text());
+                        item.put("grounded", true);
+                        annotateCandidateDup(item, gl.text(), nh, prep.ownerUid(), pubIdx);
+                        out.add(item);
+                        toppedUp++;
+                    }
                 }
             }
-            if (out.isEmpty()) {
-                throw new BizException("角色「" + charRef.canonicalName() + "」语音页原台词中的句子均已收录在你的句库里，没有更多未收录的新句了");
-            }
         } else {
-            int ownedSkipped = 0;
             for (Map<String, Object> m : raw) {
                 if (out.size() >= prep.count()) break;
                 String text = cleanCandidateText(str(m.get("text")));
@@ -1361,22 +1442,40 @@ public class DailyService {
                 annotateCandidateDup(item, text, normHash, prep.ownerUid(), pubIdx);
                 out.add(item);
             }
-            if (out.isEmpty()) {
-                if (ownedSkipped > 0) {
-                    throw new BizException("本次 AI 给出的 " + ownedSkipped + " 句均已收录在你的句库里，没有更多新句；可换个主题或稍后重试");
-                }
-                if (!prep.themeClean().isEmpty()) throw new BizException("AI 未返回既符合主题「" + cut(prep.themeClean(), 40) + "」又确信准确的原句；可换更明确的角色名或放宽主题要求后重试");
-                throw new BizException("AI 未返回可解析的原句条目（请检查提示词是否要求输出 JSON 数组）");
-            }
         }
 
-        List<String> extraNotes = new ArrayList<>();
-        if (!prep.notice().isEmpty()) extraNotes.add(prep.notice());
+        LOG.info("每日一句选句统计 theme={} raw={} pool={} rejected={} toppedUp={} out={} aiMs={}",
+                prep.themeClean(), raw.size(), pool.size(), rejected, toppedUp, out.size(), System.currentTimeMillis() - aiStart);
+        if (out.isEmpty()) {
+            String libWord = (prep.ownerUid() == null || prep.ownerUid().isEmpty()) ? "句库" : "你的句库";
+            String msg;
+            if (!pool.isEmpty() || ownedSkipped > 0) {
+                msg = "检索到的相关原台词均已收录在" + libWord + "，本次没有更多新句；可换个主题词再生成";
+            } else {
+                msg = "AI 未返回确信准确且切题的原句，本次未产出候选；建议换更具体的角色名或经典主题词重试";
+            }
+            List<String> notes = new ArrayList<>(extraNotes);
+            notes.add(msg);
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("items", List.of());
+            result.put("count", 0);
+            result.put("categoryCode", catCode);
+            result.put("categoryLabel", catLabel);
+            result.put("selectedCategoryCode", prep.selectedCat().get("code"));
+            result.put("selectedCategoryLabel", prep.selectedCat().get("label"));
+            result.put("themeClean", charRef != null ? charRef.canonicalName() : prep.themeClean());
+            result.put("referenceSource", referenceSource == null ? "" : referenceSource);
+            result.put("notice", String.join("；", notes));
+            return result;
+        }
+
         if (charRef != null && (toppedUp > 0 || aiFailed || rejected > 0)) {
-            extraNotes.add("已自动剔除不在角色原台词清单或你已收录的句子，并直接从「" + charRef.canonicalName() + "」语音页补足未收录的真实原句");
+            extraNotes.add("已自动剔除不在角色原台词清单或你已收录的句子，并直接从「" + charRef.canonicalName() + "」参考池补足未收录的真实原句");
+        } else if (themePool != null && (toppedUp > 0 || rejected > 0)) {
+            extraNotes.add("已逐字校验参考池并跳过句库已有句，部分候选由参考池直接精选补足");
         }
         if (aiFailed && !aiErrorMsg.isEmpty()) {
-            extraNotes.add("本次 AI 选句接口异常（" + aiErrorMsg + "），候选由系统直接从原台词库精选");
+            extraNotes.add("本次 AI 选句接口异常（" + aiErrorMsg + "），候选由系统直接从原台词池精选");
         }
         if (progress != null) progress.accept(94, "正在整理候选结果…");
         Map<String, Object> result = new LinkedHashMap<>();
@@ -1387,7 +1486,7 @@ public class DailyService {
         result.put("selectedCategoryCode", prep.selectedCat().get("code"));
         result.put("selectedCategoryLabel", prep.selectedCat().get("label"));
         result.put("themeClean", charRef != null ? charRef.canonicalName() : prep.themeClean());
-        result.put("referenceSource", prep.referenceSource());
+        result.put("referenceSource", referenceSource == null ? "" : referenceSource);
         result.put("notice", String.join("；", extraNotes));
         return result;
     }
@@ -1435,8 +1534,8 @@ public class DailyService {
                 ? jdbc.queryForList("SELECT character_name FROM studio_daily_line WHERE category_code=? AND (uid='' OR uid=?) AND origin='ai' AND character_name<>'' GROUP BY character_name ORDER BY MAX(id) DESC LIMIT 15", String.class, catCode, ownerUid)
                 : jdbc.queryForList("SELECT character_name FROM studio_daily_line WHERE category_code=? AND uid='' AND origin='ai' AND character_name<>'' GROUP BY character_name ORDER BY MAX(id) DESC LIMIT 15", String.class, catCode);
         List<String> queue = priv
-                ? jdbc.queryForList("SELECT text FROM studio_daily_line WHERE category_code=? AND (uid='' OR uid=?) ORDER BY id DESC LIMIT 500", String.class, catCode, ownerUid)
-                : jdbc.queryForList("SELECT text FROM studio_daily_line WHERE category_code=? AND uid='' ORDER BY id DESC LIMIT 500", String.class, catCode);
+                ? jdbc.queryForList("SELECT text FROM studio_daily_line WHERE category_code=? AND (uid='' OR uid=?) ORDER BY id DESC LIMIT 60", String.class, catCode, ownerUid)
+                : jdbc.queryForList("SELECT text FROM studio_daily_line WHERE category_code=? AND uid='' ORDER BY id DESC LIMIT 60", String.class, catCode);
         StringBuilder queueText = new StringBuilder();
         for (int i = 0; i < queue.size(); i++) queueText.append(i + 1).append(". ").append(queue.get(i)).append("\n");
 
@@ -1460,7 +1559,7 @@ public class DailyService {
         if (raw.length() > 12000) throw new BizException("原文请控制在 12000 字以内分批导入");
         AiEngine.ProviderConfig cfg = requireProvider();
         PromptService.RenderedPrompt rp = promptService.render("daily_parse", Map.of("rawText", raw));
-        String out = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false).content();
+        String out = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false, AiEngine.RichCallOptions.structuredFast()).content();
         List<Map<String, Object>> rawItems = extractItems(out);
         List<Map<String, Object>> items = new ArrayList<>();
         Set<String> seen = new HashSet<>();
@@ -1569,7 +1668,7 @@ public class DailyService {
             catch (Exception e) { throw new BizException("构造核对请求失败"); }
             PromptService.RenderedPrompt rp = promptService.render("daily_check", Map.of("itemsJson", itemsJson));
 
-            String out = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false).content();
+            String out = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false, AiEngine.RichCallOptions.structuredFast()).content();
             List<Map<String, Object>> results = extractItems(out);
             Map<Long, Map<String, Object>> byId = new HashMap<>();
             for (Map<String, Object> r : results) {
@@ -1712,7 +1811,7 @@ public class DailyService {
         try { itemsJson = objectMapper.writeValueAsString(List.of(p)); }
         catch (Exception e) { throw new BizException("构造核对请求失败"); }
         PromptService.RenderedPrompt rp = promptService.render("daily_check", Map.of("itemsJson", itemsJson));
-        String out = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false).content();
+        String out = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false, AiEngine.RichCallOptions.structuredFast()).content();
         List<Map<String, Object>> results = extractItems(out);
         Map<String, Object> hit = results.isEmpty() ? null : results.get(0);
         for (Map<String, Object> r : results) {

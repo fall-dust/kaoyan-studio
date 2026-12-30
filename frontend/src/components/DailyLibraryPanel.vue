@@ -1230,7 +1230,7 @@ onBeforeUnmount(stopGenPolling)
                 </NForm>
                 <NButton type="primary" block :loading="genLoading" :disabled="genLoading || !genCatOptions.length" @click="runGenPreview">生成候选预览（不落库）</NButton>
                 <div class="muted-sm" style="margin-top: 6px; line-height: 1.6">
-                  支持直接填角色名（如「玛薇卡」「**哥伦比娅**」都能自动识别清洗）：自动对齐所属作品分类、从角色语音页抓真实台词逐字核对并跳过句库已有句；后台运行，完成或失败都会弹全局通知并可在顶栏任务中心随时查看。
+                  填角色名（如「玛薇卡」「哥伦比娅」「李白」）自动识别所属作品分类并只出该角色原句；填普通主题词（如「下雨」）也会优先检索作品真实语音原句池再选句，逐字核对并跳过句库已有句。后台运行，完成或失败均弹全局通知。
                 </div>
                 <NProgress v-if="genLoading" :percentage="genPercent" :height="6" :show-indicator="false" status="info" :processing="true" style="margin-top: 8px" />
                 <NAlert v-if="genError" type="error" closable :show-icon="true" style="margin-top: 10px" title="生成失败（记录已保留）" @close="genError = ''">
