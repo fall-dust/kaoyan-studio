@@ -23,7 +23,7 @@ $env:KAOYAN_STUDIO_REPORT_ENG_DIR = "$dataRoot\报告\考研英语"
 Get-CimInstance Win32_Process -Filter "Name='java.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -like '*kaoyan-studio-backend*' } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-Start-Sleep -Seconds 2
+Start-Sleep -Seconds 3
 
 $pidFile = "$dataRoot\studio-$Port.pid"
 New-Item -ItemType Directory -Force -Path "$dataRoot\tmp", "$dataRoot\logs", "$dataRoot\data\uploads", "$dataRoot\报告" | Out-Null
@@ -41,14 +41,14 @@ foreach ($lf in @($outLogFile, $errLogFile)) {
         Move-Item -LiteralPath $lf -Destination "$lf.1" -Force
     }
 }
-# 启动命令写入 .cmd 文件交给 cmd 执行：批处理内的 > 重定向稳定生效。
-# 之前把整条命令连同重定向塞进 cmd /c 的多层引号里，在含空格的路径下会偶发重定向未绑定，
-# 表现为 out.log 被创建但 0 字节；改用脚本文件后不再依赖引号解析。
-$launchCmd = "$dataRoot\tmp\start-backend-$Port.cmd"
-$launchBody = "@echo off`r`n`"$javaExe`" $argLine > `"$outLogFile`" 2> `"$errLogFile`"`r`n"
-Set-Content -LiteralPath $launchCmd -Value $launchBody -Encoding Default -NoNewline
-$proc = Start-Process -FilePath $env:ComSpec `
-    -ArgumentList @('/d', '/c', "`"$launchCmd`"") `
+# 主日志由 Logback 通过 KAOYAN_LOG_FILE 直接写滚动文件，与控制台无关；
+# 这里用 PowerShell 原生重定向接住控制台兜底输出（启动 banner / JVM 级崩溃）。
+# 不要改回 cmd /d /c 拼命令或批处理文件：在含空格与中文的路径下，cmd 会 strip 外层引号后按空格拆词，
+# 命令静默不执行（现象：out/err 被创建但 0 字节、java 根本没起来），2026-12-30 已踩过。
+$proc = Start-Process -FilePath $javaExe `
+    -ArgumentList $argLine `
+    -RedirectStandardOutput $outLogFile `
+    -RedirectStandardError $errLogFile `
     -WorkingDirectory "$dataRoot" -WindowStyle Hidden -PassThru
 $proc.Id | Set-Content $pidFile
 Write-Output "Started backend API PID=$($proc.Id) on http://127.0.0.1:$Port (data: $dataRoot)"
