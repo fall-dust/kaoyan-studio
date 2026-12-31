@@ -3,8 +3,9 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   NButton, NCheckbox, NDrawer, NDrawerContent, NEmpty, NImage, NImageGroup, NInput, NProgress,
-  NRadioButton, NRadioGroup, NSelect, NSpace, NSpin, NTag, useDialog, useMessage,
+  NSelect, NSpace, NSpin, NTag, useDialog, useMessage,
 } from 'naive-ui'
+import SegmentedSlider from '@/components/SegmentedSlider.vue'
 import { drillRoundApi, questionApi, studyApi } from '@/api'
 import ArchiveQuestionCard from '@/components/ArchiveQuestionCard.vue'
 import AppEmpty from '@/components/AppEmpty.vue'
@@ -81,6 +82,14 @@ const historyLoading = ref(false)
 const historyQid = ref<number | null>(null)
 const historyList = ref<any[]>([])
 const historySourceFilter = ref<'ALL' | 'DRILL' | 'FIRST' | 'STUDY' | 'REDO'>('ALL')
+// 作答历史来源页签：带各类计数
+const historySourceItems = computed(() => [
+  { value: 'ALL' as const, label: `全部（${historyList.value.length}）` },
+  { value: 'FIRST' as const, label: `首刷（${historyFirstCount.value}）` },
+  { value: 'STUDY' as const, label: `研习（${historyStudyCount.value}）` },
+  { value: 'REDO' as const, label: `重刷（${historyRedoCount.value}）` },
+  { value: 'DRILL' as const, label: `复现（${historyDrillCount.value}）` },
+])
 
 const detailDrawerShow = ref(false)
 const detailDrawerQid = ref<number | null>(null)
@@ -979,13 +988,7 @@ onBeforeUnmount(() => {
               <NTag size="tiny" :bordered="true" :color="stateTagColor(stateOf(historyItem))">{{ stateMeta(stateOf(historyItem)).label }}</NTag>
               <span class="drp-muted">首刷、研习与复现共用同一份作答历史，每次作答单独记录，作答原文不可更改；跳过不是作答、不写历史。</span>
             </div>
-            <NRadioGroup v-model:value="historySourceFilter" size="small">
-              <NRadioButton value="ALL">全部（{{ historyList.length }}）</NRadioButton>
-              <NRadioButton value="FIRST">首刷（{{ historyFirstCount }}）</NRadioButton>
-              <NRadioButton value="STUDY">研习（{{ historyStudyCount }}）</NRadioButton>
-              <NRadioButton value="REDO">重刷（{{ historyRedoCount }}）</NRadioButton>
-              <NRadioButton value="DRILL">复现（{{ historyDrillCount }}）</NRadioButton>
-            </NRadioGroup>
+            <SegmentedSlider v-model="historySourceFilter" :items="historySourceItems" />
           </div>
 
           <AppEmpty v-if="!filteredHistoryList.length && !historyLoading" size="small" description="该来源下暂无作答历史记录" style="padding:24px 0" />

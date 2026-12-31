@@ -24,10 +24,11 @@ public class AiService {
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final AuditService auditService;
+    private final KbContextService kbContextService;
 
     public AiService(AiProviderMapper providerMapper, CryptoUtil crypto, AiEngine engine,
                      PromptService promptService, JdbcTemplate jdbc, ObjectMapper objectMapper,
-                     AuditService auditService, AiServiceProviderHolder holder) {
+                     AuditService auditService, AiServiceProviderHolder holder, KbContextService kbContextService) {
         this.providerMapper = providerMapper;
         this.crypto = crypto;
         this.engine = engine;
@@ -35,7 +36,28 @@ public class AiService {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.auditService = auditService;
+        this.kbContextService = kbContextService;
         holder.setAiService(this);
+    }
+
+    /**
+     * 判分前注入知识库上下文（同章节题目、相关笔记），让 AI 判分口径与用户自己的知识体系一致。
+     * 任一环节失败都直接跳过，知识层不得成为判分可用性的瓶颈。
+     */
+    private String withKbForGrade(String systemPrompt, Object question) {
+        try {
+            String query = "";
+            if (question instanceof com.kaoyan.studio.modules.bank.entity.Question q) {
+                query = (q.getChapterName() == null ? "" : q.getChapterName()) + " "
+                        + (q.getSubjectCode() == null ? "" : q.getSubjectCode()) + " "
+                        + (q.getQid() == null ? "" : q.getQid());
+            }
+            if (query.isBlank()) return systemPrompt;
+            KbContextService.Context ctx = kbContextService.build("GRADE", query, 700);
+            return ctx.empty() ? systemPrompt : systemPrompt + "\n\n" + ctx.promptText();
+        } catch (Exception e) {
+            return systemPrompt;
+        }
     }
 
     /** 按需查看本人已存密钥明文：严格校验本人归属（含管理员也不可查看他人），仅审计记录操作行为不记明文 */
@@ -45,7 +67,7 @@ public class AiService {
         String plain = crypto.decrypt(p.getApiKeyCipher());
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("name", p.getName());
-        auditService.record("AI_PROVIDER_KEY_REVEAL", "ai_provider", String.valueOf(id), detail);
+        auditService.record("ai.key-reveal", "ai_provider", String.valueOf(id), detail);
         return plain;
     }
 
@@ -346,7 +368,7 @@ public class AiService {
         vars.put("imageNote", imageNote);
         vars.put("subjectCode", q.getSubjectCode());
         PromptService.RenderedPrompt rp = promptService.render(slot, vars);
-        String sys = rp.system();
+        String sys = withKbForGrade(rp.system(), q);
         String prompt = rp.user();
         AiEngine.RichCallOptions opts = new AiEngine.RichCallOptions(8192, "medium", null, 180, GRADING_TEMPERATURE, 0);
         AiEngine.RichChatResult rr;
@@ -446,7 +468,7 @@ public class AiService {
         AiEngine.RichCallOptions opts = new AiEngine.RichCallOptions(4096, "low", null, 90, GRADING_TEMPERATURE, 0);
         String out;
         try {
-            AiEngine.RichChatResult rr = engine.callGradingJson(rp.system(), rp.user(), images, opts);
+            AiEngine.RichChatResult rr = engine.callGradingJson(withKbForGrade(rp.system(), q), rp.user(), images, opts);
             out = requireGradingContent(rr, "AI 看图识别作答");
         } catch (BizException e) {
             throw e;

@@ -74,10 +74,6 @@ public class AuditService {
         return "%" + raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
     }
 
-    public Page<AuditLog> pageQuery(long current, long size, String action, String keyword) {
-        return pageQuery(current, size, action, keyword, null);
-    }
-
     public Page<AuditLog> pageQuery(long current, long size, String action, String keyword, String userId) {
         LambdaQueryWrapper<AuditLog> q = new LambdaQueryWrapper<>();
         if (action != null && !action.isBlank()) {

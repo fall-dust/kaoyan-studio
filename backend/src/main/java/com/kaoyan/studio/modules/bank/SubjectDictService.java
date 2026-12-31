@@ -22,6 +22,14 @@ public class SubjectDictService {
     private static final Pattern TAG_TYPES = Pattern.compile("^(info|success|warning|error|#[0-9A-Fa-f]{6})$");
     private static final Set<String> FIXED_QTYPE_CODES = Set.of("choice", "multi", "fill", "essay");
 
+    /** 新用户初始科目模板；同时作为「公共空间绑定科目」自动补齐时的名称与配色来源。 */
+    private static final List<Map<String, Object>> DEFAULT_SUBJECTS = List.of(
+            seedRow("408", "计算机学科专业基础", "info", 10),
+            seedRow("302", "数学（二）", "success", 20),
+            seedRow("db", "数据库", "warning", 30),
+            seedRow("204", "英语（二）", "info", 40)
+    );
+
     private final JdbcTemplate jdbc;
     private final AuditService auditService;
     private final OwnershipGuard guard;
@@ -53,6 +61,7 @@ public class SubjectDictService {
 
     public Map<String, Object> catalog() {
         String uid = CurrentUser.uidOrNull();
+        if (uid != null) ensureBoundSubjects(uid);
         List<Map<String, Object>> subjects = uid == null ? List.of() : subjectsOf(uid);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("subjects", subjects);
@@ -65,16 +74,81 @@ public class SubjectDictService {
     @Transactional
     public void seedDefaultsForUser(String uid) {
         if (uid == null || uid.isBlank()) return;
-        List<Map<String, Object>> defaults = List.of(
-                seedRow("408", "计算机学科专业基础", "info", 10),
-                seedRow("302", "数学（二）", "success", 20),
-                seedRow("db", "数据库", "warning", 30),
-                seedRow("204", "英语（二）", "info", 40)
-        );
-        for (Map<String, Object> d : defaults) {
+        for (Map<String, Object> d : DEFAULT_SUBJECTS) {
             jdbc.update("INSERT IGNORE INTO studio_user_subject(uid, code, name, tag_type, sort_order) VALUES(?,?,?,?,?)",
                     uid, d.get("code"), d.get("name"), d.get("tagType"), d.get("sortOrder"));
         }
+    }
+
+    /**
+     * 公共空间的环境变量 scope 是对全体用户生效的科目口径：一旦某个 ACTIVE 的公共空间绑定了科目，
+     * 该科目必须出现在每个用户的「我的科目」里（缺失即按内置模板补齐），否则用户在自己的空间里无科目可选。
+     * 只有该空间改为私有（或删除）后，科目才从公共绑定中释放，用户才能自行删除。
+     *
+     * @return 本次为新补齐的科目数量
+     */
+    public int ensureBoundSubjects(String uid) {
+        if (uid == null || uid.isBlank()) return 0;
+        int created = 0;
+        for (String code : publicBoundCodes()) {
+            if (ownsCode(uid, code)) continue;
+            if (insertBoundSubject(uid, code)) created++;
+        }
+        return created;
+    }
+
+    /** 公共空间（visibility=PUBLIC 且 ACTIVE）已绑定的科目代码集合，已归一化并去重。 */
+    public List<String> publicBoundCodes() {
+        LinkedHashSet<String> codes = new LinkedHashSet<>();
+        for (Map<String, Object> r : publicScopeRefs()) {
+            String sc = r.get("sc") == null ? null : String.valueOf(r.get("sc"));
+            String code = SubjectCodes.normalizeScopeFilter(sc);
+            if (code != null && SubjectCodes.isValidCode(code)) codes.add(code);
+        }
+        return new ArrayList<>(codes);
+    }
+
+    /** 绑定了指定科目的公共空间名称（用于删除阻断与前端提示）。 */
+    private List<String> publicSpacesBinding(String code) {
+        List<String> names = new ArrayList<>();
+        for (Map<String, Object> r : publicScopeRefs()) {
+            String sc = SubjectCodes.normalizeScopeFilter(r.get("sc") == null ? null : String.valueOf(r.get("sc")));
+            if (code.equals(sc)) names.add(String.valueOf(r.get("name")));
+        }
+        return names;
+    }
+
+    private List<Map<String, Object>> publicScopeRefs() {
+        return jdbc.queryForList("SELECT name, JSON_UNQUOTE(JSON_EXTRACT(settings_json, '$.env.scope')) AS sc "
+                + "FROM studio_subsystem WHERE status='ACTIVE' AND visibility='PUBLIC'");
+    }
+
+    /** 按内置模板补齐一条用户科目；同名科目已被本人占用时换一个可辨识的名称，保证代码一定落地。 */
+    private boolean insertBoundSubject(String uid, String code) {
+        Map<String, Object> tpl = DEFAULT_SUBJECTS.stream()
+                .filter(d -> code.equals(String.valueOf(d.get("code")))).findFirst().orElse(null);
+        String name = tpl == null ? code : String.valueOf(tpl.get("name"));
+        String tag = tpl == null ? "info" : String.valueOf(tpl.get("tagType"));
+        Integer max = jdbc.queryForObject("SELECT COALESCE(MAX(sort_order), 100) FROM studio_user_subject WHERE uid=?", Integer.class, uid);
+        int sortOrder = (max == null ? 100 : max) + 10;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            String candidate = attempt == 0 ? name : fitName(name, "（" + code + "）");
+            try {
+                jdbc.update("INSERT INTO studio_user_subject(uid, code, name, tag_type, sort_order) VALUES(?,?,?,?,?)",
+                        uid, code, candidate, tag, sortOrder);
+                return true;
+            } catch (DuplicateKeyException e) {
+                if (ownsCode(uid, code)) return false; // 并发补齐或已存在，无需再插
+            }
+        }
+        return false;
+    }
+
+    private static String fitName(String base, String suffix) {
+        int max = 60;
+        if (suffix.length() >= max) return suffix.substring(0, max);
+        if (base.length() + suffix.length() <= max) return base + suffix;
+        return base.substring(0, max - suffix.length()) + suffix;
     }
 
     private static Map<String, Object> seedRow(String code, String name, String tag, int sort) {
@@ -95,10 +169,12 @@ public class SubjectDictService {
     /**
      * 管理列表：
      * - questionCount / spaceCount 展示「当前账号可见/可访问」的题目与空间引用计数（与左侧空间轨可见口径一致）。
-     * - canDelete / deleteBlockReasons 仅阻断「本人本地题」与「本人私有空间」引用，不因公共题或公共空间而剥夺用户删除自己科目的权利。
+     * - canDelete / deleteBlockReasons 阻断三类占用：本人本地题、本人私有空间、公共空间绑定的科目。
+     *   其中公共空间绑定由管理员设置，用户无权单方面解除；只有空间被改为私有后，该科目才可由用户删除。
      */
     public List<Map<String, Object>> manageList() {
         String uid = CurrentUser.uid();
+        ensureBoundSubjects(uid);
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT id, code, name, tag_type, sort_order FROM studio_user_subject WHERE uid=? ORDER BY sort_order, id", uid);
         List<Map<String, Object>> spaceRefs = jdbc.queryForList(
@@ -112,24 +188,25 @@ public class SubjectDictService {
                     "SELECT qid FROM studio_question WHERE scope_type='USER' AND uid=? AND subject_code=? ORDER BY id LIMIT 5", String.class, uid, code);
             List<String> spaces = new ArrayList<>();
             List<String> mySpaces = new ArrayList<>();
-            List<String> otherSpaces = new ArrayList<>();
+            List<String> publicSpaces = new ArrayList<>();
             for (Map<String, Object> s : spaceRefs) {
                 String sc = SubjectCodes.normalizeScopeFilter(s.get("sc") == null ? null : String.valueOf(s.get("sc")));
                 if (code.equals(sc)) {
                     String sName = String.valueOf(s.get("name"));
                     spaces.add(sName);
-                    // 只有本人的私有空间才构成删除阻断；公共空间（即使历史数据里记了创建者 uid）归入其它/公共引用
-                    boolean myPrivateSpace = !"PUBLIC".equals(String.valueOf(s.get("visibility"))) && uid.equals(s.get("uid"));
-                    if (myPrivateSpace) mySpaces.add(sName);
-                    else otherSpaces.add(sName);
+                    boolean isPublic = "PUBLIC".equals(String.valueOf(s.get("visibility")));
+                    if (isPublic) publicSpaces.add(sName);
+                    // 只有本人的私有空间才构成个人侧删除阻断；公共空间由管理员治理，另行阻断
+                    else if (uid.equals(s.get("uid"))) mySpaces.add(sName);
                 }
             }
-            List<String> reasons = blockReasons(localQCount, sampleQids, mySpaces);
+            List<String> reasons = blockReasons(localQCount, sampleQids, mySpaces, publicSpaces);
             m.put("sampleQids", sampleQids);
             m.put("spaceCount", spaces.size());
             m.put("spaceRefs", spaces);
             m.put("mySpaceCount", mySpaces.size());
-            m.put("otherSpaceRefs", otherSpaces);
+            m.put("publicSpaceRefs", publicSpaces);
+            m.put("boundByPublicSpace", !publicSpaces.isEmpty());
             m.put("canDelete", reasons.isEmpty());
             m.put("deleteBlockReasons", reasons);
             out.add(m);
@@ -137,11 +214,13 @@ public class SubjectDictService {
         return out;
     }
 
-    private List<String> blockReasons(int qCount, List<String> sampleQids, List<String> spaces) {
+    private List<String> blockReasons(int qCount, List<String> sampleQids, List<String> mySpaces, List<String> publicSpaces) {
         List<String> reasons = new ArrayList<>();
         if (qCount > 0) reasons.add("有 " + qCount + " 道我的本地题目正在使用此科目"
                 + (sampleQids.isEmpty() ? "" : "（样例题号：" + String.join("、", sampleQids) + "）") + "，请先批量改到其他科目。");
-        if (!spaces.isEmpty()) reasons.add("有 " + spaces.size() + " 个我的空间把此科目设为范围（" + String.join("、", spaces.stream().limit(3).toList()) + "），请先调整这些空间的 env.scope。");
+        if (!mySpaces.isEmpty()) reasons.add("有 " + mySpaces.size() + " 个我的空间把此科目设为范围（" + String.join("、", mySpaces.stream().limit(3).toList()) + "），请先调整这些空间的 env.scope。");
+        if (!publicSpaces.isEmpty()) reasons.add("该科目已被 " + publicSpaces.size() + " 个公共空间设为范围（" + String.join("、", publicSpaces.stream().limit(3).toList())
+                + "）。公共空间由管理员维护，需管理员把空间改为私有（或取消 scope）后，你才能删除该科目。");
         return reasons;
     }
 
@@ -228,7 +307,9 @@ public class SubjectDictService {
             String sc = SubjectCodes.normalizeScopeFilter(s.get("sc") == null ? null : String.valueOf(s.get("sc")));
             if (code.equals(sc)) spaces.add(String.valueOf(s.get("name")));
         }
-        List<String> reasons = blockReasons(qCount == null ? 0 : qCount, sampleQids, spaces);
+        // 公共空间绑定了该科目时，科目对全体用户是必备项，用户无权单方面删除
+        List<String> publicSpaces = publicSpacesBinding(code);
+        List<String> reasons = blockReasons(qCount == null ? 0 : qCount, sampleQids, spaces, publicSpaces);
         if (!reasons.isEmpty()) {
             throw new BizException(409, "科目「" + name + "」不能删除：" + String.join(" ", reasons));
         }

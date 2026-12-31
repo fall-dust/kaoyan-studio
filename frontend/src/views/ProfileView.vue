@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import {
   NInput, NSelect, NDatePicker, NInputNumber, NButton, NTag, NAvatar, NEmpty,
-  NForm, NFormItem, NCollapse, NCollapseItem, NSpin, NUpload, NAlert, useMessage,
+  NForm, NFormItem, NCollapse, NCollapseItem, NSpin, NUpload, NAlert, NModal, NCheckbox, useMessage,
 } from 'naive-ui'
 import { authApi, opsApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
@@ -115,6 +115,10 @@ function normalizeSubjects(raw: any): string[] {
 function applyData(data: any) {
   const p = data?.profile || {}
   account.value = data?.account || { roles: [] }
+  cancelInfo.requested = !!account.value.cancelEffectiveAt
+  cancelInfo.effectiveAt = account.value.cancelEffectiveAt || null
+  cancelInfo.requestedAt = account.value.cancelRequestedAt || null
+  cancelInfo.coolingDays = Number(account.value.cancelCoolingDays ?? 3)
   form.displayName = account.value.displayName || ''
   for (const k of textFields) form[k] = p[k] ?? null
   form.dailyGoalHours = p.dailyGoalHours != null && p.dailyGoalHours !== '' ? Number(p.dailyGoalHours) : null
@@ -381,6 +385,61 @@ const quickLinks = computed(() => {
   )
   return items
 })
+
+// ---------------- 账号注销（冷静期内可撤销） ----------------
+const cancelInfo = reactive({ requested: false, requestedAt: null as any, effectiveAt: null as any, coolingDays: 3 })
+const showCancelModal = ref(false)
+const cancelPwd = ref('')
+const cancelAck = ref(false)
+const cancelSubmitting = ref(false)
+const cancelEffectiveText = computed(() => fmtTime(cancelInfo.effectiveAt))
+const cancelRemainText = computed(() => {
+  if (!cancelInfo.effectiveAt) return ''
+  const left = new Date(String(cancelInfo.effectiveAt)).getTime() - Date.now()
+  if (!Number.isFinite(left) || left <= 0) return '已到期'
+  const days = Math.floor(left / 86400000)
+  const hours = Math.floor((left % 86400000) / 3600000)
+  if (days > 0) return `${days} 天 ${hours} 小时`
+  return `${Math.max(1, Math.floor(left / 60000))} 分钟`
+})
+
+function openCancelModal() {
+  cancelPwd.value = ''
+  cancelAck.value = false
+  showCancelModal.value = true
+}
+
+async function submitCancel() {
+  if (!cancelPwd.value) { message.warning('请输入当前登录密码以确认身份'); return }
+  if (!cancelAck.value) { message.warning('请先勾选确认：已知悉注销后数据不可恢复'); return }
+  cancelSubmitting.value = true
+  try {
+    const res: any = await authApi.requestAccountCancel(cancelPwd.value)
+    showCancelModal.value = false
+    if (res?.purged) {
+      message.success('账号已注销，相关数据已清除')
+      await auth.logout()
+      router.replace('/login')
+      return
+    }
+    if (res?.coolingDays === 0) {
+      message.success('注销申请已生效')
+    } else {
+      message.success(`注销申请已提交，${res?.coolingDays ?? cancelInfo.coolingDays} 天冷静期后可撤销`)
+    }
+    await load()
+  } finally { cancelSubmitting.value = false }
+}
+
+const revokeSubmitting = ref(false)
+async function revokeCancel() {
+  revokeSubmitting.value = true
+  try {
+    await authApi.revokeAccountCancel()
+    message.success('已撤销注销申请，账号已恢复正常')
+    await load()
+  } finally { revokeSubmitting.value = false }
+}
 </script>
 
 <template>
@@ -613,6 +672,40 @@ const quickLinks = computed(() => {
           </NForm>
         </section>
 
+        <!-- 5.1 账号注销 -->
+        <section v-if="!mustChangeMode" class="paper-card pc-card pc-danger-card">
+          <div class="pc-card-head pc-danger-head">
+            <AppIcon name="AlertTriangle" :size="17" />
+            <div>
+              <div class="pc-card-title">注销账号</div>
+              <div class="pc-card-sub">注销将彻底清除你的全部私有数据，且无法恢复</div>
+            </div>
+          </div>
+
+          <NAlert v-if="cancelInfo.requested" type="warning" :bordered="false" class="pc-cancel-alert">
+            <template #header>注销申请已提交，冷静期内可随时撤销</template>
+            生效时间 <b>{{ cancelEffectiveText }}</b>（约剩 {{ cancelRemainText }}）。到期后账号与全部私有数据将被自动清除；
+            你已发布的共享题库包会被撤回并归档，其他同学已引入的副本不受影响。
+          </NAlert>
+
+          <ul class="pc-cancel-list">
+            <li>私有题目、自建题库、视图与标签、笔记、收藏、错题与答题记录、学习流水、导出报告、AI 会话与密钥等将被逐表删除。</li>
+            <li>已发布的共享题库包：撤回并归档，包内容与资产保留给已引入者，作者署名置为「已注销用户」。</li>
+            <li>冷静期由管理员配置（当前 <b>{{ cancelInfo.coolingDays }}</b> 天，0 表示提交后立即注销）。</li>
+          </ul>
+
+          <div class="pc-cancel-actions">
+            <template v-if="cancelInfo.requested">
+              <NButton type="primary" :loading="revokeSubmitting" @click="revokeCancel">撤销注销申请</NButton>
+              <span class="muted-sm">撤销后账号立即恢复正常，数据保持原样。</span>
+            </template>
+            <template v-else>
+              <NButton type="error" secondary @click="openCancelModal">申请注销账号</NButton>
+              <span class="muted-sm">需再次输入登录密码确认。</span>
+            </template>
+          </div>
+        </section>
+
         <!-- 6 偏好与快捷入口 + 高级扩展 -->
         <section v-if="!mustChangeMode" class="paper-card pc-card">
           <div class="pc-card-head">
@@ -670,12 +763,42 @@ const quickLinks = computed(() => {
         </section>
       </div>
     </NSpin>
+
+    <!-- 注销申请确认：二次输入登录密码 + 明确知悉不可恢复 -->
+    <NModal v-model:show="showCancelModal" preset="card" title="确认申请注销账号" style="max-width:520px"
+            :mask-closable="!cancelSubmitting" :closable="!cancelSubmitting">
+      <NAlert type="error" :bordered="false" style="margin-bottom:14px">
+        注销 {{ cancelInfo.coolingDays > 0 ? `将在 ${cancelInfo.coolingDays} 天冷静期后生效` : '将立即生效' }}，
+        届时你的私有题目、题库、笔记、收藏、学习记录等数据会被彻底清除且无法恢复。
+      </NAlert>
+      <NForm label-placement="top">
+        <NFormItem label="登录密码">
+          <NInput v-model:value="cancelPwd" type="password" show-password-on="click" placeholder="输入当前登录密码以确认身份"
+                  :input-props="{ autocomplete: 'current-password' }" @keydown.enter="submitCancel" />
+        </NFormItem>
+        <NFormItem :show-label="false">
+          <NCheckbox v-model:checked="cancelAck">我已了解注销后数据不可恢复，并确认继续</NCheckbox>
+        </NFormItem>
+      </NForm>
+      <template #footer>
+        <div style="display:flex; justify-content:flex-end; gap:8px">
+          <NButton secondary :disabled="cancelSubmitting" @click="showCancelModal = false">再想想</NButton>
+          <NButton type="error" :loading="cancelSubmitting" @click="submitCancel">确认申请注销</NButton>
+        </div>
+      </template>
+    </NModal>
   </div>
 </template>
 
 <style scoped>
 .pc-wrap { max-width: 1440px; }
 .pc-head-actions { display: flex; align-items: center; gap: 8px; }
+
+.pc-danger-card { border-color: rgba(208, 48, 80, .28); }
+.pc-danger-head { color: #d03050; }
+.pc-cancel-alert { margin-bottom: 12px; }
+.pc-cancel-list { margin: 0 0 12px; padding-left: 18px; font-size: 12.5px; line-height: 1.9; color: var(--ink-secondary); }
+.pc-cancel-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: auto; }
 
 .pc-banner {
   display: flex; justify-content: space-between; align-items: stretch; gap: 24px;

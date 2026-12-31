@@ -46,8 +46,16 @@ class V64FlywayMigrationTest {
     }
 
     private void importBaseline(String db) throws Exception {
+        importResource(db, "db/init/01-schema.sql");
+    }
+
+    private void importSeed(String db) throws Exception {
+        importResource(db, "db/init/02-seed.sql");
+    }
+
+    private void importResource(String db, String path) throws Exception {
         String sql;
-        try (var in = new ClassPathResource("db/init/01-schema.sql").getInputStream()) {
+        try (var in = new ClassPathResource(path).getInputStream()) {
             sql = StreamUtils.copyToString(in, StandardCharsets.UTF_8);
         }
         try (Connection c = conn(db); Statement st = c.createStatement()) {
@@ -65,13 +73,14 @@ class V64FlywayMigrationTest {
     }
 
     @Test
-    void freshInitBaseline74PlusFlywayAndV64BackfillIdempotent() throws Exception {
+    void freshInitBaseline84PlusFlywayAndV64BackfillIdempotent() throws Exception {
         String db = "bg_sandbox_v64";
         createDb(db);
         try {
-            // 路径 1：全新空库导入 V74 基线 01-schema.sql（已含 V62/V63/V64 与 V74 的终态结构），
+            // 路径 1：全新空库导入 V84 基线 01-schema.sql（已含 V62/V63/V64 至 V84 的终态结构），
             // Flyway 必须只认这条 BASELINE 记录、不再重跑任何历史迁移
             importBaseline(db);
+            importSeed(db);
             flyway(db).migrate();
 
             try (Connection c = conn(db); Statement st = c.createStatement()) {
@@ -86,8 +95,11 @@ class V64FlywayMigrationTest {
                         baselineVersion = rs.getString("version");
                     }
                 }
-                assertEquals(1, rows, "V74 基线之上不应再追加任何迁移记录（否则说明基线版本号与最新迁移不一致）");
-                assertEquals("74", baselineVersion, "基线记录版本必须等于最新迁移版本 74");
+                assertEquals(1, rows, "V84 基线之上不应再追加任何迁移记录（否则说明基线版本号与最新迁移不一致）");
+                assertEquals("84", baselineVersion, "基线记录版本必须等于最新迁移版本 84");
+                assertEquals("3", queryScalar(c, "SELECT setting_value FROM studio_sys_setting "
+                                + "WHERE setting_key='account.cancel.cooling-days'"),
+                        "空库种子必须与 V76 历史升级库一样写入注销冷静期默认值");
 
                 ResultSet ukBi = st.executeQuery("SELECT COUNT(*) FROM information_schema.STATISTICS "
                         + "WHERE TABLE_SCHEMA='" + db + "' AND TABLE_NAME='studio_bank_item' "

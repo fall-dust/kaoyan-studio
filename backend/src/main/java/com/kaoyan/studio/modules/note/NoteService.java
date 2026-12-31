@@ -82,7 +82,7 @@ public class NoteService {
         List<Object> args = new ArrayList<>(noteIds);
         args.addAll(rc.args());
         List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT nq.note_id AS noteId, q.id, q.qid, q.q_type AS qType, q.subject_code AS subjectCode, q.chapter_name AS chapterName, " +
+                "SELECT nq.note_id AS noteId, q.id, q.qid, q.sub_no AS subNo, q.q_type AS qType, q.subject_code AS subjectCode, q.chapter_name AS chapterName, " +
                         "q.book_name AS bookName, LEFT(REPLACE(REPLACE(q.stem_md, '\\n', ' '), '\\r', ' '), 90) AS stemBrief " +
                         "FROM studio_note_question nq JOIN studio_question q ON q.id=nq.question_id " +
                         "WHERE nq.note_id IN " + in + " AND " + rc.sql() +

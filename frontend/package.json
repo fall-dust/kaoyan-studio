@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5188",
-    "build": "vue-tsc --noEmit && vite build",
+    "build": "node ../tools/build-frontend.mjs",
     "preview": "vite preview --host 127.0.0.1 --port 5180 --strictPort",
     "typecheck": "vue-tsc --noEmit"
   },

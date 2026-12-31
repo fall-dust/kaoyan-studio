@@ -2,9 +2,10 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  NAlert, NButton, NForm, NFormItem, NInput, NModal, NRadioButton, NRadioGroup,
+  NAlert, NButton, NForm, NFormItem, NInput, NModal,
   NSelect, NSpace, NSwitch, NTag, useMessage,
 } from 'naive-ui'
+import SegmentedSlider from '@/components/SegmentedSlider.vue'
 import AppEmpty from '@/components/AppEmpty.vue'
 import PromptSandboxDrawer from '@/components/PromptSandboxDrawer.vue'
 import { promptPersonalApi } from '@/api'
@@ -27,6 +28,11 @@ const groupFilter = ref('all')
 const detail = ref<any>(null)
 const activePersonalVer = ref<any>(null)
 const viewMode = ref<'edit' | 'preview' | 'versions'>('edit')
+const viewModeItems = computed(() => [
+  { value: 'edit' as const, label: '② 私有副本编辑' },
+  { value: 'preview' as const, label: '当前对我生效预览' },
+  { value: 'versions' as const, label: `个人版本记录（${detail.value?.personal?.versions?.length || 0}）` },
+])
 
 const extraDraft = ref('')
 const extraSaved = ref('')
@@ -434,11 +440,7 @@ onMounted(() => loadOverview(true))
         <!-- 私有副本 -->
         <div v-if="detail" class="mp-card mp-editor-card">
           <div class="mp-mode-bar">
-            <NRadioGroup v-model:value="viewMode" size="small" type="button">
-              <NRadioButton value="edit">② 私有副本编辑</NRadioButton>
-              <NRadioButton value="preview">当前对我生效预览</NRadioButton>
-              <NRadioButton value="versions">个人版本记录（{{ detail.personal?.versions?.length || 0 }}）</NRadioButton>
-            </NRadioGroup>
+            <SegmentedSlider v-model="viewMode" :items="viewModeItems" />
             <NSpace size="small" align="center">
               <span class="mp-muted">启用我的私有副本覆盖全局模板</span>
               <NSwitch

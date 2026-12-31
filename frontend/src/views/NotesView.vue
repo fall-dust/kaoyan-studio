@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   NButton, NInput, NSelect, NTag, NSpin, NPagination, NEmpty, NTabs, NTab, NPopconfirm, useMessage, useDialog,
@@ -82,6 +82,20 @@ function stemBrief(s: any) { return plainText(s).slice(0, 80) }
 function fmtTime(v: any) { return String(v || '').replace('T', ' ').slice(0, 16) }
 function qTypeLabel(t?: string) { return t === 'choice' ? '选择题' : t === 'fill' ? '填空题' : '主观/综合题' }
 
+// 本组件自身改写 URL 时记录下来，避免路由监听把用户正在编辑的表单重置
+let selfWrittenQuery = ''
+function serializeQuery(q: Record<string, any>) {
+  return Object.keys(q)
+    .filter(k => q[k] !== undefined && q[k] !== null && q[k] !== '')
+    .sort()
+    .map(k => `${k}=${Array.isArray(q[k]) ? q[k].join(',') : q[k]}`)
+    .join('&')
+}
+function replaceUrl(query: Record<string, any> = {}) {
+  selfWrittenQuery = serializeQuery(query)
+  router.replace({ path: '/notes', query })
+}
+
 async function loadOverview() {
   try { overview.value = (await noteApi.overview()) || { total: 0, questionCount: 0 } } catch { /* ignore */ }
 }
@@ -121,13 +135,13 @@ function goList() {
   mode.value = 'list'
   detail.value = null
   dialog.destroyAll()
-  router.replace({ path: '/notes', query: qFilter.value?.id ? { questionId: String(qFilter.value.id) } : {} })
+  replaceUrl(qFilter.value?.id ? { questionId: String(qFilter.value.id) } : {})
   loadOverview(); loadList()
 }
 
 function clearQuestionFilter() {
   qFilter.value = null
-  router.replace({ path: '/notes' })
+  replaceUrl({})
   loadList(true)
 }
 
@@ -137,27 +151,28 @@ async function openDetail(id: number) {
   mode.value = 'detail'
   try {
     detail.value = await noteApi.detail(id)
-    router.replace({ path: '/notes', query: { open: String(id) } })
+    replaceUrl({ open: String(id) })
   } catch (e: any) {
     message.error(e?.message || '打开笔记失败')
     goList()
   } finally { detailLoading.value = false }
 }
 
-async function openNew(preset?: { id: number; qid?: string; chapterName?: string; qType?: string; stemBrief?: string }) {
+async function openNew(preset?: { id: number; qid?: string; subNo?: string; chapterName?: string; qType?: string; stemBrief?: string }) {
   form.id = null
   form.title = ''
   form.contentMd = ''
   form.linked = preset ? [{
     id: preset.id,
     qid: preset.qid || `#${preset.id}`,
+    subNo: preset.subNo || '',
     chapterName: preset.chapterName || '',
     qType: preset.qType || '',
     stemBrief: preset.stemBrief || '',
   }] : []
   detail.value = null
   mode.value = 'edit'
-  router.replace({ path: '/notes', query: preset ? { newFor: String(preset.id), qid: preset.qid || '' } : { new: '1' } })
+  replaceUrl(preset ? { newFor: String(preset.id), qid: preset.qid || '' } : { new: '1' })
 }
 
 function openEdit() {
@@ -167,13 +182,13 @@ function openEdit() {
   form.contentMd = detail.value.contentMd || ''
   form.linked = (detail.value.linkedQuestions || []).map((q: any) => ({ ...q }))
   mode.value = 'edit'
-  router.replace({ path: '/notes', query: { open: String(detail.value.id), edit: '1' } })
+  replaceUrl({ open: String(detail.value.id), edit: '1' })
 }
 
 function cancelEdit() {
   if (form.id && detail.value) {
     mode.value = 'detail'
-    router.replace({ path: '/notes', query: { open: String(detail.value.id) } })
+    replaceUrl({ open: String(detail.value.id) })
   } else {
     goList()
   }
@@ -186,20 +201,22 @@ async function onPickQuestions(ids: number[]) {
   const addIds = ids.filter((id: number) => !exist.has(Number(id)))
   if (!addIds.length) { message.info('所选题目都已关联到本篇笔记'); return }
   const added: any[] = []
-  for (const id of addIds) {
-    try {
-      const d: any = await questionApi.detail(id)
-      added.push({
-        id: Number(d.id),
-        qid: d.qid,
-        chapterName: d.chapterName || '',
-        qType: d.qType,
-        stemBrief: stemBrief(d.stemMd),
-      })
-    } catch { /* 不可读题目跳过 */ }
+  // 并行读取题目详情：关联较多题目时避免逐个串行等待，导致用户以为「没反应」
+  const details = await Promise.all(addIds.map((id: number) => questionApi.detail(id).catch(() => null)))
+  for (const d of details as any[]) {
+    if (!d) continue
+    added.push({
+      id: Number(d.id),
+      qid: d.qid,
+      subNo: d.subNo || '',
+      chapterName: d.chapterName || '',
+      qType: d.qType,
+      stemBrief: stemBrief(d.stemMd),
+    })
   }
   form.linked.push(...added)
-  if (added.length < addIds.length) message.warning('部分题目不可读，已跳过')
+  if (!added.length) message.error('所选题目读取失败，未关联成功；请刷新页面后重试')
+  else if (added.length < addIds.length) message.warning('部分题目不可读，已跳过')
 }
 
 function removeLinked(id: number) {
@@ -223,7 +240,7 @@ async function save() {
     detail.value = res
     form.id = Number(res.id)
     mode.value = 'detail'
-    router.replace({ path: '/notes', query: { open: String(res.id) } })
+    replaceUrl({ open: String(res.id) })
     await refreshAll()
   } catch (e: any) {
     message.error(e?.message || '保存笔记失败')
@@ -244,7 +261,7 @@ function confirmDelete() {
         message.success('笔记已删除，可在右上角撤回恢复')
         mode.value = 'list'
         detail.value = null
-        router.replace({ path: '/notes', query: qFilter.value?.id ? { questionId: String(qFilter.value.id) } : {} })
+        replaceUrl(qFilter.value?.id ? { questionId: String(qFilter.value.id) } : {})
         await refreshAll()
       } catch (e: any) { message.error(e?.message || '删除笔记失败') }
     },
@@ -268,7 +285,7 @@ async function handleRouteInit() {
     let preset: any = { id: Number(q.newFor), qid }
     try {
       const d: any = await questionApi.detail(Number(q.newFor))
-      preset = { id: Number(d.id), qid: d.qid, chapterName: d.chapterName || '', qType: d.qType, stemBrief: stemBrief(d.stemMd) }
+      preset = { id: Number(d.id), qid: d.qid, subNo: d.subNo || '', chapterName: d.chapterName || '', qType: d.qType, stemBrief: stemBrief(d.stemMd) }
     } catch { /* 用 query 里的 qid 兜底 */ }
     await openNew(preset)
     return
@@ -284,6 +301,8 @@ async function handleRouteInit() {
   }
   if (q.new) { openNew(); return }
   if (q.keyword) { keyword.value = String(q.keyword) }
+  // 浏览器前进/后退回到无参数地址时退回列表，避免停留在上一次的编辑/阅读视图
+  if (mode.value !== 'list') { mode.value = 'list'; detail.value = null }
   loadList(true)
 }
 
@@ -291,6 +310,13 @@ onMounted(async () => {
   ensureBanks()
   await loadOverview()
   await handleRouteInit()
+})
+
+// 从题卡抽屉 / 题目详情等外部入口跳转到 /notes?newFor=… 时，组件可能已挂载，
+// 仅靠 onMounted 不会重新初始化，表现为「点了写笔记却没反应」；这里补上路由参数监听。
+watch(() => serializeQuery(route.query as Record<string, any>), (q) => {
+  if (q === selfWrittenQuery) return
+  handleRouteInit()
 })
 </script>
 
@@ -414,6 +440,7 @@ onMounted(async () => {
               <button v-for="q in detail.linkedQuestions" :key="q.id" type="button" class="nl-item" @click="openQuestion(Number(q.id))">
                 <div class="nl-top">
                   <b>{{ q.qid }}</b>
+                  <NTag v-if="q.subNo" size="tiny" :bordered="false">小题 {{ q.subNo }}</NTag>
                   <NTag size="tiny" :bordered="false" type="info">{{ qTypeLabel(q.qType) }}</NTag>
                   <span v-if="q.chapterName" class="muted-sm nl-chapter">{{ q.chapterName }}</span>
                 </div>
@@ -448,6 +475,7 @@ onMounted(async () => {
             <div v-if="form.linked.length" class="linked-list">
               <div v-for="q in form.linked" :key="q.id" class="linked-item">
                 <b>{{ q.qid }}</b>
+                <NTag v-if="q.subNo" size="tiny" :bordered="false">小题 {{ q.subNo }}</NTag>
                 <NTag v-if="q.qType" size="tiny" :bordered="false" type="info">{{ qTypeLabel(q.qType) }}</NTag>
                 <span v-if="q.chapterName" class="muted-sm">{{ q.chapterName }}</span>
                 <span class="li-stem">{{ q.stemBrief || '' }}</span>

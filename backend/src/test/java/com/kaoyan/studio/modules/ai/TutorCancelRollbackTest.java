@@ -34,7 +34,8 @@ class TutorCancelRollbackTest {
         guard = mock(OwnershipGuard.class);
         QuestionMapper questionMapper = mock(QuestionMapper.class);
         PlatformTransactionManager ptm = mock(PlatformTransactionManager.class);
-        service = new TutorService(jdbc, questionMapper, mock(AiEngine.class), mock(AiService.class), guard, new ObjectMapper(), ptm, mock(PromptService.class));
+        service = new TutorService(jdbc, questionMapper, mock(AiEngine.class), mock(AiService.class), guard, new ObjectMapper(), ptm, mock(PromptService.class),
+                new KbContextService(mock(com.kaoyan.studio.modules.kb.KbSearchService.class)));
         StudioPrincipal sp = new StudioPrincipal("u1", "tester", "测试用户", "", true, List.of());
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(sp, null, sp.getAuthorities()));
     }

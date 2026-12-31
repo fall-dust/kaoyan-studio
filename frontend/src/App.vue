@@ -13,8 +13,8 @@ const themeOverrides = computed(() => themeStore.themeOverrides)
   <NConfigProvider :theme="themeStore.naiveTheme" :theme-overrides="themeOverrides" :locale="zhCN" :date-locale="dateZhCN">
     <NLoadingBarProvider>
       <NDialogProvider>
-        <NNotificationProvider>
-          <NMessageProvider>
+        <NNotificationProvider placement="top-right" :max="3">
+          <NMessageProvider placement="top" :max="3" container-style="top: 64px">
             <router-view />
             <DangerConfirmModal />
             <GlobalTaskBridge />

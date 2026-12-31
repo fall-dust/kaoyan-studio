@@ -2,9 +2,10 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  NButton, NSpace, NTag, NModal, NInput, NSpin, NResult, NRadioGroup, NRadioButton,
+  NButton, NSpace, NTag, NModal, NInput, NSpin, NResult,
   NSelect, NSwitch, NCheckbox, NForm, NFormItem, NCard, NAlert, NInputNumber, useMessage,
 } from 'naive-ui'
+import SegmentedSlider from '@/components/SegmentedSlider.vue'
 import AppEmpty from '@/components/AppEmpty.vue'
 import PromptSandboxDrawer from '@/components/PromptSandboxDrawer.vue'
 import { aiApi } from '@/api'
@@ -67,6 +68,19 @@ const viewVersion = ref<any>(null)
 const createModalShow = ref(false)
 const createSaving = ref(false)
 const createForm = ref<any>({ objectType: 'CUSTOM', title: '', slotKey: '', groupSel: '', content: '', userTemplate: '', note: '' })
+const modeModelItems = [
+  { value: 'view' as const, label: '模板与变量' },
+  { value: 'edit' as const, label: '在线编辑新版本' },
+  { value: 'compare' as const, label: '版本对比' },
+]
+const compareFieldItems = [
+  { value: 'system' as const, label: '对比 System 模板' },
+  { value: 'user' as const, label: '对比 User 模板' },
+]
+const objectTypeItems = [
+  { value: 'CUSTOM' as const, label: '自定义提示词' },
+  { value: 'FRAGMENT' as const, label: '共享规则片段' },
+]
 
 // 档案编辑弹窗
 const metaModalShow = ref(false)
@@ -801,11 +815,7 @@ onMounted(() => { if (canManage.value) loadPrompts() })
               </NAlert>
 
               <div class="pg-mode-bar">
-                <NRadioGroup v-model:value="modeModel" size="small" type="button">
-                  <NRadioButton value="view">模板与变量</NRadioButton>
-                  <NRadioButton value="edit">在线编辑新版本</NRadioButton>
-                  <NRadioButton value="compare">版本对比</NRadioButton>
-                </NRadioGroup>
+                <SegmentedSlider v-model="modeModel" :items="modeModelItems" />
                 <div class="pg-sub-actions">
                   <NSpace v-if="!current.isBuiltin" size="small" align="center">
                     <span class="pg-muted">对象启用状态</span>
@@ -937,10 +947,7 @@ onMounted(() => { if (canManage.value) loadPrompts() })
                   <NSelect v-model:value="compareTargetKey" size="small" :options="versionOptions" style="min-width: 230px; flex: 1" />
                 </div>
                 <div class="pg-compare-sub">
-                  <NRadioGroup v-if="current.objectType !== 'FRAGMENT'" v-model:value="compareField" size="small" type="button">
-                    <NRadioButton value="system">对比 System 模板</NRadioButton>
-                    <NRadioButton value="user">对比 User 模板</NRadioButton>
-                  </NRadioGroup>
+                  <SegmentedSlider v-if="current.objectType !== 'FRAGMENT'" v-model="compareField" :items="compareFieldItems" />
                   <NCheckbox :checked="compactSame" @update:checked="(v: boolean) => compactSame = v">折叠相同行</NCheckbox>
                   <span class="pg-stat-add">+{{ diffResult.add }} 行</span>
                   <span class="pg-stat-del">-{{ diffResult.del }} 行</span>
@@ -999,10 +1006,7 @@ onMounted(() => { if (canManage.value) loadPrompts() })
       <NModal v-model:show="createModalShow" preset="card" title="新建提示词对象" style="width:min(760px,94vw)" :bordered="false">
         <NForm label-placement="top" size="small">
           <NFormItem label="对象类型">
-            <NRadioGroup v-model:value="createForm.objectType" type="button">
-              <NRadioButton value="CUSTOM">自定义提示词</NRadioButton>
-              <NRadioButton value="FRAGMENT">共享规则片段</NRadioButton>
-            </NRadioGroup>
+            <SegmentedSlider v-model="createForm.objectType" :items="objectTypeItems" />
             <div class="pg-muted" style="margin-top:6px; width:100%" v-text="createForm.objectType === 'FRAGMENT' ? ('片段可被其他模板的 ' + fragSyntaxHint + ' 原位引用；被引用期间系统会自动保护禁止删除并列出引用方。') : '自定义提示词可启停、可复制、未被引用时可删除；用于手工试验、沙盒调用或另存对比底稿。业务 RUNTIME 槽位必须与后端代码绑定，不支持凭空新建。'" />
           <div style="display:none"></div>
           </NFormItem>

@@ -1,11 +1,10 @@
 package com.kaoyan.studio.modules.bank.mapper;
 
-import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.kaoyan.studio.modules.bank.entity.QuestionTag;
 import org.apache.ibatis.annotations.*;
 
 @Mapper
-public interface QuestionTagMapper extends BaseMapper<QuestionTag> {
+public interface QuestionTagMapper {
     @Insert("INSERT IGNORE INTO studio_question_tag(uid, question_id, tag_id) VALUES(#{uid}, #{questionId}, #{tagId})")
     void link(@Param("uid") String uid, @Param("questionId") Long questionId, @Param("tagId") Long tagId);
 

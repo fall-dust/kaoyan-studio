@@ -32,11 +32,12 @@ class BuiltinRoleMatrixContractTest {
     private static final String V65_RESOURCE = "/db/migration/V65__admin_role_minimize.sql";
 
     private static final Set<String> ADMIN_CODES = Set.of(
-            "ai:use", "content:read", "content:write", "library:own", "study:self");
+            "ai:memory", "ai:use", "content:read", "content:write", "kb:read", "kb:sync", "kb:write",
+            "library:own", "study:self");
     private static final Set<String> GATE_CODES = Set.of(
-            "ai:use", "content:read", "content:write", "ops:system", "study:self");
+            "ai:memory", "ai:use", "content:read", "content:write", "kb:read", "ops:system", "study:self");
     private static final Set<String> LEARNER_CODES = Set.of(
-            "ai:use", "content:read", "library:own", "study:self");
+            "ai:memory", "ai:use", "content:read", "kb:read", "kb:sync", "kb:write", "library:own", "study:self");
 
     private String readSeed() throws Exception {
         Path path = Path.of(SEED_PATH);

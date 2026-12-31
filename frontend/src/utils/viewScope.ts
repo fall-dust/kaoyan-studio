@@ -75,5 +75,11 @@ export const SYSTEM_PAGE_OPTIONS: { label: string; value: string }[] = [
   { label: 'AI 工作台', value: 'ai-chat' },
   { label: 'AI 工坊', value: 'ai-studio' },
   { label: '提示词治理', value: 'ai-prompts' },
+  // 知识库各页都是独立功能页，逐个登记；菜单只负责挂载，不共享同一个 view_key
+  { label: '知识总览', value: 'kb-home' },
+  { label: '文档库', value: 'kb-docs' },
+  { label: '知识检索', value: 'kb-search' },
+  { label: '索引同步', value: 'kb-sync' },
+  { label: '公共知识治理', value: 'kb-system' },
   { label: '运行日志', value: 'logs' },
 ]

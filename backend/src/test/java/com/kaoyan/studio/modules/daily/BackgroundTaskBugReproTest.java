@@ -46,7 +46,8 @@ class BackgroundTaskBugReproTest {
 
         AiService aiService = mock(AiService.class);
         tutorService = new TutorService(jdbc, mock(QuestionMapper.class), mock(AiEngine.class), aiService,
-                mock(OwnershipGuard.class), new ObjectMapper(), ptm, promptService);
+                mock(OwnershipGuard.class), new ObjectMapper(), ptm, promptService,
+                new com.kaoyan.studio.modules.ai.KbContextService(mock(com.kaoyan.studio.modules.kb.KbSearchService.class)));
 
         StudioPrincipal sp = new StudioPrincipal("u1", "tester", "测试用户", "", true, List.of("study:self", "ai:use"));
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(sp, null, sp.getAuthorities()));

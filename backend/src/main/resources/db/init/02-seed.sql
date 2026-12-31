@@ -2,7 +2,7 @@
 -- 考研书斋（kaoyan-studio）系统基础种子数据  [02-seed.sql]
 -- ----------------------------------------------------------------------------
 -- 依赖：先导入 01-schema.sql（或已存在完整表结构）
--- 内容：内置角色（ADMIN / GATE / LEARNER / OWNER）、权限字典、角色-权限矩阵。
+-- 内容：内置角色（ADMIN / GATE / LEARNER / OWNER）、权限字典、角色-权限矩阵、系统参数默认值。
 -- 说明：
 --   1. 本脚本可重复执行（INSERT IGNORE），不会覆盖已有角色或权限配置。
 --   2. 不包含任何用户账号或密码；owner 账号由后端首次启动读取环境变量
@@ -18,7 +18,7 @@ INSERT IGNORE INTO studio_sys_role (id, code, name, descr, builtin, sort_order) 
   (3, 'LEARNER', '考生',       '日常学习角色：作答研习、错题复现、笔记与计时，查看本人报告与个人每日一句，使用 AI 对话与精讲，并可管理本人私有题库与视图', 1, 0),
   (4, 'OWNER',   '所有者',     '隐式持有全部权限，不可编辑、不可删除、不可通过接口分配', 1, 0);
 
--- 2. 权限字典（与 PermissionCatalog.ALL_CODES 一致的 11 个有效权限码；
+-- 2. 权限字典（与 PermissionCatalog.ALL_CODES 一致的 15 个有效权限码；
 --    label 为界面短名，descr 为一句话说明，detail 为 Markdown 能力清单；
 --    口径与 V66__permission_semantic_catalog.sql 保持一致，由契约测试锁定）
 INSERT IGNORE INTO studio_sys_permission (code, grp, label, descr, detail) VALUES
@@ -54,7 +54,19 @@ INSERT IGNORE INTO studio_sys_permission (code, grp, label, descr, detail) VALUE
    '**可以做**\n- 创建和管理本人的私有题库、题组、题目与试卷视图（研习卷）\n- 管理私有视图的题目项、排序与菜单挂载\n- 上传本人使用的文件资产\n\n**边界**\n- 只能操作归属本人的资源\n- 不能修改公共（SYSTEM）内容（需 `content:write`），也不能操作他人私有内容\n- 不含学习作答数据（`study:self`）'),
   ('ai:use', '智能能力', 'AI 对话与精讲',
    '使用 AI 对话/工作台、AI 精讲生成与全站共享、每日一句 AI 生成、个人提示词试跑；不含系统提示词治理',
-   '**可以做**\n- 使用 AI 对话、AI 工作台与 AI 工坊\n- 生成 AI 精讲（个人版本）、使用每日一句 AI 生成\n- 试跑个人提示词、配置个人 AI 提供商与密钥\n\n**边界**\n- 全站共享 AI 精讲发布需 `content:write`\n- 系统级提示词模板治理需 `system:admin`\n- 不含任何账号、角色或审计管理权限')
+   '**可以做**\n- 使用 AI 对话、AI 工作台与 AI 工坊\n- 生成 AI 精讲（个人版本）、使用每日一句 AI 生成\n- 试跑个人提示词、配置个人 AI 提供商与密钥\n\n**边界**\n- 全站共享 AI 精讲发布需 `content:write`\n- 系统级提示词模板治理需 `system:admin`\n- 不含任何账号、角色或审计管理权限'),
+  ('kb:read', '智能能力', '知识库浏览与检索',
+   '浏览公共与本人知识文档、检索知识片段、查看索引同步状态；不含任何写入',
+   '**可以做**\n- 浏览公共（`SYSTEM`）与本人的知识库文档，查看分块与原文\n- 在「知识库 · 知识检索」按关键词与维度检索，结果自动按可见性过滤\n- 让 AI 在回答前自动检索知识库并标注 `[K1]` 形式的引用来源\n\n**边界**\n- 只能看到本人文档与公共文档；他人私有文档一律不命中，直连接口返回 403\n- 不含上传、编辑、删除文档（`kb:write`）与业务索引重建（`kb:sync`）'),
+  ('kb:write', '智能能力', '知识文档维护',
+   '上传、粘贴、编辑、删除本人的知识库文档并重建本篇分块索引；不能改他人文档',
+   '**可以做**\n- 上传 PDF/Word/Markdown/HTML/TXT/CSV 文档，或直接粘贴 Markdown 新建文档\n- 编辑、重命名、删除本人文档，重建本篇分块索引\n- 通过 AI 助手代建或改写知识文档（与界面走同一套鉴权与归属校验）\n\n**边界**\n- 只能操作归属本人的文档；公共知识由内容管理员维护\n- 不含全量业务索引重建（`kb:sync`）'),
+  ('kb:sync', '智能能力', '知识索引重建',
+   '把系统业务数据（题目/笔记/视图/共享包/统计）编入知识索引，执行增量或全量重建',
+   '**可以做**\n- 把本人可见的题目、笔记、研习视图、共享包与学习统计编入知识索引\n- 执行增量同步或全量重建，并查看任务进度与失败原因\n\n**边界**\n- 只索引当前账号有权查看的数据，不越权编入他人私有内容\n- 不含文档内容编辑（`kb:write`）'),
+  ('ai:memory', '智能能力', 'AI 记忆管理',
+   '查看、编辑、删除与暂停本人 AI 长期记忆；记忆严格按账号隔离',
+   '**可以做**\n- 查看、编辑、删除本人的 AI 长期记忆（偏好、事实、薄弱点摘要）\n- 暂停或恢复记忆注入，让 AI 回答不携带历史记忆\n\n**边界**\n- 记忆严格按账号隔离，任何人（含管理员）不能读取他人记忆\n- 不含 AI 对话与精讲的使用权限（`ai:use`）')
 ON DUPLICATE KEY UPDATE
   grp = VALUES(grp),
   label = VALUES(label),
@@ -65,20 +77,25 @@ ON DUPLICATE KEY UPDATE
 INSERT IGNORE INTO studio_sys_role_permission (role_id, permission_code)
 SELECT r.id, p.code FROM studio_sys_role r JOIN studio_sys_permission p
 WHERE r.code = 'ADMIN'
-  AND p.code IN ('ai:use', 'content:read', 'content:write',
-                 'library:own', 'study:self');
+  AND p.code IN ('ai:memory', 'ai:use', 'content:read', 'content:write',
+                 'kb:read', 'kb:sync', 'kb:write', 'library:own', 'study:self');
 
 INSERT IGNORE INTO studio_sys_role_permission (role_id, permission_code)
 SELECT r.id, p.code FROM studio_sys_role r JOIN studio_sys_permission p
 WHERE r.code = 'GATE'
-  AND p.code IN ('ai:use', 'content:read', 'content:write',
-                 'ops:system', 'study:self');
+  AND p.code IN ('ai:memory', 'ai:use', 'content:read', 'content:write',
+                 'kb:read', 'ops:system', 'study:self');
 
 INSERT IGNORE INTO studio_sys_role_permission (role_id, permission_code)
 SELECT r.id, p.code FROM studio_sys_role r JOIN studio_sys_permission p
 WHERE r.code = 'LEARNER'
-  AND p.code IN ('ai:use', 'content:read', 'library:own', 'study:self');
+  AND p.code IN ('ai:memory', 'ai:use', 'content:read', 'kb:read', 'kb:sync', 'kb:write',
+                 'library:own', 'study:self');
 
 INSERT IGNORE INTO studio_sys_role_permission (role_id, permission_code)
 SELECT r.id, p.code FROM studio_sys_role r CROSS JOIN studio_sys_permission p
 WHERE r.code = 'OWNER';
+
+-- 4. 系统参数默认值（与 V76 历史升级路径一致）
+INSERT IGNORE INTO studio_sys_setting (setting_key, setting_value)
+VALUES ('account.cancel.cooling-days', '3');

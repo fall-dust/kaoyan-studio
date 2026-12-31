@@ -21,8 +21,7 @@ import java.util.stream.Collectors;
 @Service
 public class QuestionService {
     private final QuestionMapper questionMapper;
-
-private final QuestionUserMetaMapper metaMapper;
+    private final QuestionUserMetaMapper metaMapper;
     private final BankService bankService;
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
@@ -422,9 +421,36 @@ private final QuestionUserMetaMapper metaMapper;
         return body;
     }
 
+    /**
+     * 批量修改科目：只作用于本人的私有题，目标科目必须是「我的科目」中已存在的代码。
+     * 返回实际更新数与因非本人题目被跳过的数量，供前端给出准确提示。
+     */
+    @Transactional
+    public Map<String, Object> changeSubjectBatch(List<Long> ids, String rawSubjectCode) {
+        String uid = CurrentUser.uidOrNull();
+        if (uid == null || uid.isBlank()) throw new BizException(401, "请先登录");
+        String code = subjectDictService.normalizeAndRequireRegistered(rawSubjectCode);
+        List<Long> targets = ids == null ? List.of()
+                : ids.stream().filter(Objects::nonNull).distinct().toList();
+        if (targets.isEmpty()) throw new BizException(400, "请先勾选要修改科目的题目");
+        if (targets.size() > 500) throw new BizException(400, "一次最多批量修改 500 道题，请分批处理");
+        String in = "(" + String.join(",", Collections.nCopies(targets.size(), "?")) + ")";
+        List<Object> args = new ArrayList<>();
+        args.add(code);
+        args.add(uid);
+        args.addAll(targets);
+        int updated = jdbc.update("UPDATE studio_question SET subject_code=?, qrev=qrev+1 WHERE scope_type='USER' AND uid=? AND id IN " + in,
+                args.toArray());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("subjectCode", code);
+        out.put("subjectName", subjectDictService.labelOf(uid, code));
+        out.put("updated", updated);
+        out.put("skipped", targets.size() - updated);
+        return out;
+    }
+
     /** 私有题 qid 加归属前缀，避免不同用户自定义编号撞全局 UNIQUE 约束 */
-    private String privateQid(String uid, String custom) {
-        String cleanUid = (uid == null ? "anon" : uid).replaceAll("[^A-Za-z0-9]", "");
+    private String privateQid(String uid, String custom) {        String cleanUid = (uid == null ? "anon" : uid).replaceAll("[^A-Za-z0-9]", "");
         String prefix = "u" + cleanUid.substring(0, Math.min(8, cleanUid.length())) + "-";
         String base = custom.isEmpty() ? "q" + UUID.randomUUID().toString().replace("-", "").substring(0, 8) : custom;
         for (int i = 0; i < 10; i++) {
@@ -552,5 +578,5 @@ private final QuestionUserMetaMapper metaMapper;
             default -> throw new BizException("不支持的错题池动作：" + action);
         }
     }
-    }
+}
 

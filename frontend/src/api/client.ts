@@ -7,7 +7,10 @@ declare module 'axios' {
   }
 }
 
-const { message } = createDiscreteApi(['message'])
+// 统一放在顶部居中：右下角被后台任务条、上传进度等浮层占用，提示会被遮住；同屏最多 3 条
+const { message } = createDiscreteApi(['message'], {
+  messageProviderProps: { placement: 'top', max: 3, duration: 4000, containerStyle: 'top: 64px' },
+})
 
 export const http = axios.create({
   baseURL: '',
@@ -83,11 +86,15 @@ http.interceptors.response.use(
         onUnauthorized?.()
       }
     }
-    const rawMsg = data?.message || err.message || '网络请求失败'
+    const rawMsg = data?.message
+      || (typeof data === 'string' && data.trim() ? data.trim().slice(0, 200) : '')
+      || (status ? `操作未完成（HTTP ${status}），请刷新页面后重试` : (err.code === 'ECONNABORTED' ? '请求超时，请稍后重试' : '网络连接失败，请检查后端服务是否已启动'))
     if (status === 403 && data?.message?.includes('CSRF')) {
       await ensureCsrf(true).catch(() => '')
     }
     if (!silent) notifyError(rawMsg)
+    // 让调用方 catch 到的 message 也是同一句友好文案，避免各处直接把 "Network Error" 弹给用户
+    try { (err as any).message = rawMsg } catch { /* 只读错误对象时忽略 */ }
     return Promise.reject(err)
   },
 )

@@ -215,7 +215,7 @@ watch(() => [appStore.batchTaskDrawerShow, appStore.tutorBatchId], ([show, id]) 
     <NDrawerContent
       :title="`题目 AI 精讲${appStore.tutorTaskQuestionId ? ' · #' + appStore.tutorTaskQuestionId : ''}`"
       closable
-      body-content-style="padding: 0 0 20px"
+      body-content-style="padding: 0 22px 24px"
     >
       <TutorPanel
         v-if="appStore.tutorTaskQuestionId"

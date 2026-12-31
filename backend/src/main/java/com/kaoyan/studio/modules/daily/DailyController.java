@@ -17,6 +17,8 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/daily")
 public class DailyController {
+    /** 生成任务 jobKey 形状（UUID 去横线）：路径变量加约束后，旧版 /gen/jobs/latest* 兼容路由会自然 404 而不是被当作 jobKey 空转。 */
+    static final String JOB_KEY = "[0-9a-f]{32}";
     private final DailyService dailyService;
     private final UndoService undoService;
 
@@ -93,15 +95,14 @@ public class DailyController {
 
     @GetMapping("/lines")
     @PreAuthorize("hasAuthority('study:self')")
-    public ApiResult<Map<String, Object>> lines(@RequestParam(required = false) Long categoryId,
-                                               @RequestParam(required = false) String categoryCode,
-                                               @RequestParam(required = false) String status,
-                                               @RequestParam(required = false) String origin,
-                                               @RequestParam(required = false) String keyword,
-                                               @RequestParam(required = false, defaultValue = "public") String scope,
-                                               @RequestParam(defaultValue = "1") int page,
-                                               @RequestParam(defaultValue = "20") int size) {
-        return ApiResult.ok(dailyService.listLines(categoryId, categoryCode, status, origin, keyword, scope, page, size));
+    public ApiResult<Map<String, Object>> lines(@RequestParam(required = false) String categoryCode,
+                                                @RequestParam(required = false) String status,
+                                                @RequestParam(required = false) String origin,
+                                                @RequestParam(required = false) String keyword,
+                                                @RequestParam(required = false, defaultValue = "public") String scope,
+                                                @RequestParam(defaultValue = "1") int page,
+                                                @RequestParam(defaultValue = "20") int size) {
+        return ApiResult.ok(dailyService.listLines(categoryCode, status, origin, keyword, scope, page, size));
     }
 
     @PostMapping("/lines")
@@ -129,6 +130,13 @@ public class DailyController {
         return ApiResult.ok(dailyService.batchAddLines(body));
     }
 
+    /** 采纳/批量入库前的相似句预检：命中近似已存在句时返回给前端确认，避免「只差几个字」的重复入库。 */
+    @PostMapping("/lines/similar-preview")
+    @PreAuthorize("hasAuthority('study:self')")
+    public ApiResult<Map<String, Object>> similarPreview(@RequestBody(required = false) Map<String, Object> body) {
+        return ApiResult.ok(dailyService.similarPreview(body == null ? Map.of() : body));
+    }
+
     @DeleteMapping("/lines/{id}")
     @PreAuthorize("hasAuthority('study:self')")
     public ApiResult<Map<String, Object>> deleteLine(@PathVariable Long id) {
@@ -140,14 +148,6 @@ public class DailyController {
     public ApiResult<Map<String, Object>> recommendLine(@PathVariable Long id, @RequestBody(required = false) Map<String, Object> body) {
         String action = body != null && body.get("action") != null ? String.valueOf(body.get("action")) : "request";
         return ApiResult.ok(dailyService.recommendLine(id, action));
-    }
-
-    @PostMapping("/lines/{id}/adopt")
-    @PreAuthorize("hasAuthority('content:write')")
-    public ApiResult<Map<String, Object>> adoptLine(@PathVariable Long id, @RequestBody(required = false) Map<String, Object> body) {
-        String catCode = body != null && body.get("categoryCode") != null ? String.valueOf(body.get("categoryCode")) : null;
-        boolean forceNew = body != null && "true".equals(String.valueOf(body.get("forceNew")));
-        return ApiResult.ok(dailyService.publishToPublic(id, catCode, false, forceNew));
     }
 
     /** 内容管理员将私有句直接发布进全站公共句库（不必先投稿再收编），自动同步分类并可选入公共库后立即 AI 核对。 */
@@ -202,48 +202,33 @@ public class DailyController {
     }
 
     /** 按 jobKey 精确获取某次生成任务（含候选结果、通知说明、错误原因），供通知点击与重开恢复。 */
-    @GetMapping("/gen/jobs/{jobKey}")
+    @GetMapping("/gen/jobs/{jobKey:" + DailyController.JOB_KEY + "}")
     @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
     public ApiResult<Map<String, Object>> getGenJob(@PathVariable String jobKey) {
         return ApiResult.ok(dailyService.getGenJob(jobKey));
     }
 
     /** 标记某次已完成任务已读（查看结果后消除未读提示）。 */
-    @PostMapping("/gen/jobs/{jobKey}/seen")
+    @PostMapping("/gen/jobs/{jobKey:" + DailyController.JOB_KEY + "}/seen")
     @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
     public ApiResult<Void> markGenJobSeen(@PathVariable String jobKey) {
         dailyService.markGenJobSeen(jobKey);
         return ApiResult.ok();
     }
 
-    /** 采纳候选后回写任务结果状态（可指定 jobKey，持久化到数据库）。 */
-    @PostMapping("/gen/jobs/{jobKey}/adopted")
+    /** 采纳候选后回写任务结果状态（按 jobKey 精确定位，持久化到数据库）。 */
+    @PostMapping("/gen/jobs/{jobKey:" + DailyController.JOB_KEY + "}/adopted")
     @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
     public ApiResult<Void> patchGenJobById(@PathVariable String jobKey, @RequestBody(required = false) Map<String, Object> body) {
         dailyService.patchGenJob(jobKey, body == null ? Map.of() : body);
         return ApiResult.ok();
     }
 
-    /** 兼容旧版前端调用：仅更新最近一次任务采纳状态。 */
-    @PostMapping("/gen/jobs/latest/adopted")
-    @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
-    public ApiResult<Void> patchGenJob(@RequestBody(required = false) Map<String, Object> body) {
-        dailyService.patchGenJob(null, body == null ? Map.of() : body);
-        return ApiResult.ok();
-    }
-
     /** 仅用户显式删除时才删除指定任务记录（运行中任务不可删除）。 */
-    @DeleteMapping("/gen/jobs/{jobKey}")
+    @DeleteMapping("/gen/jobs/{jobKey:" + DailyController.JOB_KEY + "}")
     @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
     public ApiResult<Void> deleteGenJob(@PathVariable String jobKey) {
         dailyService.deleteGenJob(jobKey);
-        return ApiResult.ok();
-    }
-
-    /** 保留路由兼容旧缓存页面：不再允许隐式删除任务（失败记录必须保留可见）。 */
-    @DeleteMapping("/gen/jobs/latest")
-    @PreAuthorize("hasAuthority('study:self') and hasAuthority('ai:use')")
-    public ApiResult<Void> clearGenJob() {
         return ApiResult.ok();
     }
 

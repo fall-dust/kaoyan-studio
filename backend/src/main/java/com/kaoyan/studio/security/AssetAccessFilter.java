@@ -219,6 +219,14 @@ public class AssetAccessFilter extends OncePerRequestFilter {
         return auth != null && auth.getAuthorities().stream().anyMatch(a -> code.equals(a.getAuthority()));
     }
 
+    public String getUploadDir() {
+        return uploadDir;
+    }
+
+    public String getReportDir() {
+        return reportDir;
+    }
+
     /** 避免循环依赖的内部工具：通过 SecurityContextHolder 读取 StudioPrincipal uid */
     private static class CurrentUserSafe {
         static String uid() {

@@ -19,12 +19,19 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   // 账号管理
   'user.create': '创建账号',
   'user.update': '修改账号信息/状态',
-  'user.reset_password': '重置密码',
+  'user.reset-password': '重置密码',
   'user.unlock': '解除账号锁定',
   'user.kick': '强制踢下线',
+  'user.purge': '注销账号（彻底清除数据）',
+  // 账号注销
+  'account.cancel.request': '申请注销账号',
+  'account.cancel.revoke': '撤销注销申请',
+  // 角色
   'role.create': '创建角色',
   'role.update': '修改角色',
   'role.delete': '删除角色',
+  // 系统设置
+  'setting.account-cancel.update': '修改注销冷静期',
   // 个人资料
   'profile.update': '修改个人资料',
   'profile.avatar.update': '更新头像',
@@ -32,6 +39,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   // 题库与题目
   'question.create': '新增题目',
   'question.update': '修改题目',
+  'question.batch-subject': '批量修改题目科目',
   // 菜单与子系统
   'menu.save': '保存菜单',
   'menu.delete': '删除菜单',
@@ -64,7 +72,28 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   'undo.execute': '执行撤销删除',
   'undo.restore': '恢复删除内容',
   // AI
-  'AI_PROVIDER_KEY_REVEAL': '查看 AI 密钥',
+  'ai.key-reveal': '查看 AI 密钥',
+}
+
+/** 审计目标类型的统一中文名（targetType 存的是英文表意串）。 */
+export const AUDIT_TARGET_LABELS: Record<string, string> = {
+  user: '账号',
+  role: '角色',
+  menu: '菜单',
+  subsystem: '子系统',
+  setting: '系统设置',
+  share_pack: '共享包',
+  question: '题目',
+  tag: '标签',
+  tag_category: '标签分类',
+  user_subject: '个人科目',
+  ai_provider: 'AI 服务商',
+}
+
+/** 返回目标类型的中文名，未收录时原样返回。 */
+export function auditTargetLabel(targetType: string | null | undefined): string {
+  const t = String(targetType || '')
+  return AUDIT_TARGET_LABELS[t] || t
 }
 
 /** 返回动作的中文名，未收录时原样返回英文动作名。 */
@@ -75,11 +104,11 @@ export function auditActionLabel(action: string | null | undefined): string {
 
 export type AuditTagType = 'error' | 'warning' | 'success' | 'info'
 
-/** 审计动作标签的语义配色：失败/删除/撤回 红，登录/创建/发布 绿，修改/撤销/归档 橙，其余 蓝。 */
+/** 审计动作标签的语义配色：失败/删除/撤回/注销 红，登录/创建/发布 绿，修改/撤销/归档 橙，其余 蓝。 */
 export function auditActionTagType(action: string | null | undefined): AuditTagType {
   const a = String(action || '').toLowerCase()
-  if (/fail|delete|remove|withdraw/.test(a)) return 'error'
+  if (/fail|delete|remove|withdraw|purge/.test(a)) return 'error'
   if (/login|create|publish|register/.test(a)) return 'success'
-  if (/update|undo|reset|archive|change|kick|unlock/.test(a)) return 'warning'
+  if (/update|undo|reset|archive|change|kick|unlock|cancel/.test(a)) return 'warning'
   return 'info'
 }

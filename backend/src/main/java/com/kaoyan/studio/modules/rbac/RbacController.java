@@ -19,13 +19,19 @@ public class RbacController {
     private final SysPermissionMapper permMapper;
     private final AuditService auditService;
     private final UserAdminQueryService userAdminQueryService;
+    private final com.kaoyan.studio.modules.account.AccountCancelService accountCancelService;
+    private final com.kaoyan.studio.modules.setting.SystemSettingService systemSettingService;
 
     public RbacController(RbacService rbacService, SysPermissionMapper permMapper, AuditService auditService,
-                          UserAdminQueryService userAdminQueryService) {
+                          UserAdminQueryService userAdminQueryService,
+                          com.kaoyan.studio.modules.account.AccountCancelService accountCancelService,
+                          com.kaoyan.studio.modules.setting.SystemSettingService systemSettingService) {
         this.rbacService = rbacService;
         this.permMapper = permMapper;
         this.auditService = auditService;
         this.userAdminQueryService = userAdminQueryService;
+        this.accountCancelService = accountCancelService;
+        this.systemSettingService = systemSettingService;
     }
 
     @GetMapping("/api/users")
@@ -57,7 +63,7 @@ public class RbacController {
         Object raw = payload.containsKey("password") ? payload.get("password") : payload.get("newPassword");
         String password = raw == null ? "" : String.valueOf(raw);
         String temp = rbacService.resetPassword(id, password);
-        auditService.record("user.reset_password", "user", id, null);
+        auditService.record("user.reset-password", "user", id, null);
         return ApiResult.ok(temp == null ? Map.of() : Map.of("temporaryPassword", temp));
     }
 
@@ -81,12 +87,6 @@ public class RbacController {
     @PreAuthorize("hasAuthority('role:manage') or hasAuthority('user:manage') or hasAuthority('system:admin')")
     public ApiResult<Map<String, Object>> rbac() {
         return ApiResult.ok(Map.of("roles", rbacService.listRoles(), "permissions", permMapper.selectList(null)));
-    }
-
-    @GetMapping("/api/rbac/permissions")
-    @PreAuthorize("hasAuthority('role:manage') or hasAuthority('user:manage') or hasAuthority('system:admin')")
-    public ApiResult<List<SysPermission>> permissions() {
-        return ApiResult.ok(permMapper.selectList(null));
     }
 
     /**
@@ -123,5 +123,48 @@ public class RbacController {
         rbacService.deleteRole(id);
         auditService.record("role.delete", "role", String.valueOf(id), null);
         return ApiResult.ok();
+    }
+
+    // ==================== 账号注销（管理员侧） ====================
+
+    /** 冷静期天数配置：0 表示申请后立即注销。 */
+    @GetMapping("/api/users/account-cancel-setting")
+    @PreAuthorize("hasAuthority('user:manage') or hasAuthority('system:admin')")
+    public ApiResult<Map<String, Object>> accountCancelSetting() {
+        return ApiResult.ok(systemSettingService.accountCancelSetting());
+    }
+
+    @PutMapping("/api/users/account-cancel-setting")
+    @PreAuthorize("hasAuthority('user:manage') or hasAuthority('system:admin')")
+    public ApiResult<Map<String, Object>> updateAccountCancelSetting(@RequestBody Map<String, Object> body) {
+        Object raw = body == null ? null : body.get("coolingDays");
+        Integer days = null;
+        if (raw instanceof Number n) days = n.intValue();
+        else if (raw != null && !String.valueOf(raw).isBlank()) {
+            try {
+                days = Integer.parseInt(String.valueOf(raw).trim());
+            } catch (NumberFormatException e) {
+                throw new com.kaoyan.studio.common.BizException(400, "冷静期天数必须是整数");
+            }
+        }
+        systemSettingService.updateCancelCoolingDays(days, com.kaoyan.studio.common.CurrentUser.uidOrNull());
+        auditService.record("setting.account-cancel.update", "setting",
+                com.kaoyan.studio.modules.setting.SystemSettingService.KEY_CANCEL_COOLING_DAYS,
+                Map.of("coolingDays", String.valueOf(days)));
+        return ApiResult.ok(systemSettingService.accountCancelSetting());
+    }
+
+    /**
+     * 管理员立即注销：不等冷静期，直接彻底清理该账号的全部数据。
+     * 所有者账号与当前登录账号自身受保护，不可通过该入口注销。
+     */
+    @PostMapping("/api/users/{id}/purge")
+    @PreAuthorize("hasAuthority('user:manage') or hasAuthority('system:admin')")
+    public ApiResult<Map<String, Object>> purgeUser(@PathVariable String id) {
+        String me = com.kaoyan.studio.common.CurrentUser.uidOrNull();
+        if (me != null && me.equals(id)) {
+            throw new com.kaoyan.studio.common.BizException(400, "不能注销当前登录的账号，请改用个人中心的「申请注销」");
+        }
+        return ApiResult.ok(accountCancelService.purgeUser(id, "admin", "管理员立即注销"));
     }
 }

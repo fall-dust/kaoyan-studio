@@ -2,8 +2,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
-  NButton, NTag, NModal, NInputNumber, NInput, NSelect, NSkeleton, NSpin, NDescriptions, NDescriptionsItem, NAlert, NTabs, NTab, NPopconfirm, NRadioGroup, NRadioButton, useMessage, useDialog,
+  NButton, NTag, NModal, NInputNumber, NInput, NSelect, NSkeleton, NSpin, NDescriptions, NDescriptionsItem, NAlert, NTabs, NTab, NPopconfirm, useMessage, useDialog,
 } from 'naive-ui'
+import SegmentedSlider from '@/components/SegmentedSlider.vue'
 import AppEmpty from '@/components/AppEmpty.vue'
 import { questionApi, studyApi, noteApi, sessionApi } from '@/api'
 import FavoriteButton from './FavoriteButton.vue'
@@ -454,6 +455,11 @@ const canEditJudgeNote = computed(() => !props.drillContext && !!props.sessionId
 const showNoteModal = ref(false)
 const noteEditVal = ref('')
 const noteEditMode = ref<'edit' | 'split' | 'preview'>('split')
+const noteEditModeItems = [
+  { value: 'edit' as const, label: '编辑' },
+  { value: 'split' as const, label: '分屏预览' },
+  { value: 'preview' as const, label: '预览' },
+]
 const noteEditSaving = ref(false)
 function openNoteEdit() {
   // 编辑器载入「判卷依据」整块内容：正文 + 旧 AI 详细判分解析（HTML→Markdown）+ 未并入正文的失分点
@@ -895,11 +901,7 @@ function onHeaderClick() { emit('toggle') }
         <p class="muted-sm" style="margin:0; line-height:1.7">
           以下已载入本题「判卷依据」整块内容：讲评正文、详细判分解析与具体失分点，统一按 Markdown 编辑并支持粘贴外部批改报告。保存后判卷依据页按此 Markdown <b>原样渲染</b>（标题、加粗、列表、表格、公式等样式完全由你写的 Markdown 决定，不再套用卡片或固定区域标题）；只更新讲评文字，<b>不改动得分、对错、作答原文与批次封存状态</b>。
         </p>
-        <NRadioGroup v-model:value="noteEditMode" size="small" class="note-edit-mode">
-          <NRadioButton value="edit">编辑</NRadioButton>
-          <NRadioButton value="split">分屏预览</NRadioButton>
-          <NRadioButton value="preview">预览</NRadioButton>
-        </NRadioGroup>
+        <SegmentedSlider v-model="noteEditMode" :items="noteEditModeItems" class="note-edit-mode" />
       </div>
       <div class="note-edit-grid" :class="'mode-' + noteEditMode">
         <div v-show="noteEditMode !== 'preview'" class="note-edit-pane">

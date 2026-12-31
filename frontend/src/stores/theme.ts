@@ -193,6 +193,13 @@ function rgba(hex: string, a: number): string {
   return `rgba(${c[0]}, ${c[1]}, ${c[2]}, ${a})`
 }
 
+/** 取 "r, g, b" 片段，供层级阴影按主题色着色使用 */
+function tintOf(hex: string): string {
+  const c = parseColor(hex)
+  if (!c) return '34, 50, 45'
+  return `${c[0]}, ${c[1]}, ${c[2]}`
+}
+
 // 两个颜色按比例混合（t=0 取 a，t=1 取 b），支持 #hex 与 rgb(...)
 function mixColor(a: string, b: string, t: number): string {
   const ca = parseColor(a)
@@ -260,6 +267,12 @@ export interface ResolvedPalette {
   imgPaper: string
   tableHead: string
   tableHover: string
+  /** 主题专属光影与品牌渐变（主题卡预览、强调卡复用） */
+  elev1: string
+  elev2: string
+  elev3: string
+  gradBrand: string
+  glowBrand: string
   /** 可直接写入 :root 的 CSS 变量表 */
   vars: Record<string, string>
 }
@@ -353,6 +366,24 @@ export function resolvePalette(preset: SkinPreset, input: ThemeStateInput = {}):
   const tableHead = preset.tableHead || (dark ? cardHover : bgSoft)
   const tableHover = mixColor(cardHover, dark ? '#ffffff' : '#000000', dark ? 0.025 : 0.02)
 
+  // ---- 层级阴影 / 光泽 / 品牌渐变：让不同主题拥有各自的光影气质，而不是共用一套灰影 ----
+  const shadowInk = dark ? '0, 0, 0' : tintOf(primary)
+  const elev1 = dark
+    ? `0 1px 2px rgba(0,0,0,.34), 0 3px 10px rgba(0,0,0,.26)`
+    : `0 1px 2px rgba(${shadowInk},.055), 0 3px 9px rgba(${shadowInk},.05)`
+  const elev2 = dark
+    ? `0 2px 8px rgba(0,0,0,.36), 0 14px 30px rgba(0,0,0,.34)`
+    : `0 2px 6px rgba(${shadowInk},.06), 0 14px 30px rgba(${shadowInk},.09)`
+  const elev3 = dark
+    ? `0 8px 22px rgba(0,0,0,.42), 0 28px 60px rgba(0,0,0,.46)`
+    : `0 8px 18px rgba(${shadowInk},.09), 0 28px 58px rgba(${shadowInk},.13)`
+  const sheen = dark
+    ? `linear-gradient(135deg, ${rgba(primary, 0.16)}, transparent 52%)`
+    : `linear-gradient(135deg, rgba(255,255,255,.85), rgba(255,255,255,0) 48%)`
+  const sheenSoft = `linear-gradient(180deg, ${mixColor(card, primary, dark ? 0.06 : 0.035)}, ${card})`
+  const gradBrand = `linear-gradient(135deg, ${primary}, ${mixColor(primary, accent, dark ? 0.35 : 0.28)})`
+  const glowBrand = rgba(primary, dark ? 0.42 : 0.24)
+
   const vars: Record<string, string> = {
     '--paper-bg': bg,
     '--paper-bg-soft': bgSoft,
@@ -376,6 +407,14 @@ export function resolvePalette(preset: SkinPreset, input: ThemeStateInput = {}):
     '--ink-muted': inkMuted,
     '--border-soft': border,
     '--shadow-paper': shadow,
+    '--shadow-hover': elev3,
+    '--elev-1': elev1,
+    '--elev-2': elev2,
+    '--elev-3': elev3,
+    '--sheen': sheen,
+    '--sheen-soft': sheenSoft,
+    '--grad-brand': gradBrand,
+    '--glow-brand': glowBrand,
     '--img-paper': imgPaper,
     ...(dark ? DARK_STATUS : LIGHT_STATUS),
   }
@@ -389,6 +428,7 @@ export function resolvePalette(preset: SkinPreset, input: ThemeStateInput = {}):
     border, shadow,
     railBg, railInk, railActive, railActiveBg, railActiveInk,
     imgPaper, tableHead, tableHover,
+    elev1, elev2, elev3, gradBrand, glowBrand,
     vars,
   }
 }
@@ -476,6 +516,16 @@ export const useThemeStore = defineStore('theme', {
           colorEmbedded: p.bgSoft,
           borderColor: p.border,
           titleTextColor: p.inkPrimary,
+        },
+        Select: {
+          peers: {
+            InternalSelection: {
+              // 占位符/箭头用次级墨色，避免空选择器看起来像禁用态
+              placeholderColor: p.inkSecondary,
+              arrowColor: p.inkSecondary,
+              textColor: p.inkPrimary,
+            },
+          },
         },
         Tag: {
           colorPrimary: p.brandSoft,

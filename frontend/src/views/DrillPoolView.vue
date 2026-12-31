@@ -5,11 +5,15 @@ import { NButton, NCard, NEmpty, NSpin, NTag } from 'naive-ui'
 import DrillRoundPanel from '@/components/DrillRoundPanel.vue'
 import { poolApi } from '@/api'
 import { useSpaceEnv } from '@/utils/spaceEnv'
-import { SUBJECT_CODE_OPTIONS, SUBJECT_SCOPE_VALUES, normalizeSubjectCode } from '@/utils/subjectScope'
+import { SUBJECT_CODE_OPTIONS, isUserSubject, normalizeSubjectCode } from '@/utils/subjectScope'
 
+/**
+ * 空间环境变量 scope 是「展示口径」，恒定生效，不再要求该科目必须存在于用户的私有科目表。
+ * 否则用户把「我的科目」删空后，管理员预设的空间会既锁不住科目、又没有可选卡片，直接变成空页。
+ */
 function normSubject(raw: unknown): string {
   const s = normalizeSubjectCode(String(raw || ''))
-  return SUBJECT_SCOPE_VALUES.includes(s) ? s : ''
+  return s && s !== 'all' ? s : ''
 }
 
 const route = useRoute()
@@ -17,6 +21,8 @@ const router = useRouter()
 const { env } = useSpaceEnv()
 
 const spaceLockedSubject = computed(() => normSubject(env.value.scope))
+// 空间预设的科目可能还没进入「我的科目」（例如用户把科目删空了），此时给出补建入口而不是空页
+const spaceSubjectNotLocal = computed(() => !!spaceLockedSubject.value && !isUserSubject(spaceLockedSubject.value))
 const urlSubject = computed(() => normSubject(route.query.scope))
 const effectiveSubject = computed(() => spaceLockedSubject.value || urlSubject.value)
 
@@ -113,6 +119,9 @@ onMounted(loadSummary)
           </NTag>
           <span class="dpv-sub">不跨科混刷 · 四态：未复现 / 对 / 错 / 跳过</span>
           <NTag v-if="spaceLockedSubject" size="tiny" :bordered="true" :color="{ color: 'var(--brand-soft)', textColor: 'var(--brand)', borderColor: 'var(--brand-border)' }">科目由当前空间锁定</NTag>
+          <NButton v-if="spaceSubjectNotLocal" size="tiny" quaternary type="primary" @click="router.push('/subject-type-admin')">
+            该科目未加入我的科目，去创建
+          </NButton>
         </div>
         <div class="dpv-lock-actions">
           <NButton v-if="!spaceLockedSubject && effectiveSubject && !legacyViewId" size="tiny" quaternary @click="resetToSubjectPicker">返回选择科目</NButton>

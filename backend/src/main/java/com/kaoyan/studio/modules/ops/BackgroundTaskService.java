@@ -93,17 +93,36 @@ public class BackgroundTaskService {
         int fetch = Math.max(pageSize, 30);
         String uid = CurrentUser.uid();
         List<Map<String, Object>> merged = new ArrayList<>();
+        // 类型筛选先跳过无关数据源；状态筛选下推到各源 SQL，先筛再 LIMIT
+        // （否则「只看失败」会被大量近期成功任务挤占窗口，导致筛不出更早的失败记录）
+        boolean wantGen = kf.isEmpty() || "daily_gen_preview".equals(kf);
+        boolean wantRun = kf.isEmpty() || "tutor_run".equals(kf);
+        boolean wantBatch = kf.isEmpty() || "tutor_batch".equals(kf);
+        boolean wantCheck = kf.isEmpty() || "daily_auto_check".equals(kf);
+        String runStateSql = sf.isEmpty() ? "state IN ('SUCCESS','FAILED')" : "state=?";
+        String batchStateSql = "SUCCESS".equals(sf) ? "state='SUCCESS'"
+                : "FAILED".equals(sf) ? "state IN ('FAILED','PARTIAL')"
+                : "state IN ('SUCCESS','PARTIAL','FAILED')";
+        String checkStateSql = sf.isEmpty() ? "status IN ('SUCCESS','FAILED')" : "status=?";
 
-        for (Map<String, Object> t : dailyService.recentGenTasks(fetch)) {
-            t.put("partial", false);
-            t.put("canCancel", false);
-            merged.add(t);
+        if (wantGen) {
+            for (Map<String, Object> t : dailyService.recentGenTasks(fetch, sf)) {
+                t.put("partial", false);
+                t.put("canCancel", false);
+                merged.add(t);
+            }
         }
 
-        List<Map<String, Object>> runRows = jdbc.queryForList(
-                "SELECT id, uid, state, error_msg, started_at, finished_at, question_id, scope, doc_version_id "
-                        + "FROM studio_tutor_run WHERE uid=? AND batch_id IS NULL AND state IN ('SUCCESS','FAILED') ORDER BY id DESC LIMIT ?",
-                uid, fetch);
+        List<Map<String, Object>> runRows = wantRun ? (sf.isEmpty()
+                ? jdbc.queryForList(
+                        "SELECT id, uid, state, error_msg, started_at, finished_at, question_id, scope, doc_version_id "
+                                + "FROM studio_tutor_run WHERE uid=? AND batch_id IS NULL AND " + runStateSql + " ORDER BY id DESC LIMIT ?",
+                        uid, fetch)
+                : jdbc.queryForList(
+                        "SELECT id, uid, state, error_msg, started_at, finished_at, question_id, scope, doc_version_id "
+                                + "FROM studio_tutor_run WHERE uid=? AND batch_id IS NULL AND " + runStateSql + " ORDER BY id DESC LIMIT ?",
+                        uid, sf, fetch))
+                : List.of();
         if (!runRows.isEmpty()) {
             List<Long> qids = new ArrayList<>();
             for (Map<String, Object> r : runRows) if (r.get("question_id") instanceof Number n) qids.add(n.longValue());
@@ -142,10 +161,10 @@ public class BackgroundTaskService {
             }
         }
 
-        List<Map<String, Object>> batchRows = jdbc.queryForList(
+        List<Map<String, Object>> batchRows = wantBatch ? jdbc.queryForList(
                 "SELECT id, uid, scope, state, total_count, done_count, success_count, failed_count, skipped_count, detail_json, started_at, finished_at "
-                        + "FROM studio_tutor_batch WHERE uid=? AND state IN ('SUCCESS','PARTIAL','FAILED') ORDER BY id DESC LIMIT ?",
-                uid, fetch);
+                        + "FROM studio_tutor_batch WHERE uid=? AND " + batchStateSql + " ORDER BY id DESC LIMIT ?",
+                uid, fetch) : List.of();
         for (Map<String, Object> b : batchRows) {
             long bid = lnum(b.get("id"));
             String state = str(b.get("state"));
@@ -188,10 +207,16 @@ public class BackgroundTaskService {
             merged.add(t);
         }
 
-        List<Map<String, Object>> checkRows = jdbc.queryForList(
-                "SELECT id, uid, status, total, done, percent, detail, error_message, started_at, finished_at "
-                        + "FROM studio_daily_auto_check_job WHERE uid=? AND status IN ('SUCCESS','FAILED') ORDER BY id DESC LIMIT ?",
-                uid, fetch);
+        List<Map<String, Object>> checkRows = wantCheck ? (sf.isEmpty()
+                ? jdbc.queryForList(
+                        "SELECT id, uid, status, total, done, percent, detail, error_message, started_at, finished_at "
+                                + "FROM studio_daily_auto_check_job WHERE uid=? AND " + checkStateSql + " ORDER BY id DESC LIMIT ?",
+                        uid, fetch)
+                : jdbc.queryForList(
+                        "SELECT id, uid, status, total, done, percent, detail, error_message, started_at, finished_at "
+                                + "FROM studio_daily_auto_check_job WHERE uid=? AND " + checkStateSql + " ORDER BY id DESC LIMIT ?",
+                        uid, sf, fetch))
+                : List.of();
         for (Map<String, Object> r : checkRows) {
             long cid = lnum(r.get("id"));
             String st = str(r.get("status"));

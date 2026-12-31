@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { NButton, NInput, NSelect, NSpace, NTag, NCheckbox, NModal, NForm, NFormItem, NDropdown, NSpin, NPagination, NTabs, NTabPane, NAlert, useMessage } from 'naive-ui'
+import { NButton, NInput, NSelect, NSpace, NTag, NCheckbox, NModal, NForm, NFormItem, NDropdown, NPopover, NSpin, NPagination, NTabs, NTabPane, NAlert, useMessage } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
 import AppColorPicker from '@/components/AppColorPicker.vue'
 import SubjectTag from '@/components/SubjectTag.vue'
@@ -15,7 +15,6 @@ import FavoriteButton from '@/components/FavoriteButton.vue'
 import CrossBankPickerModal from '@/components/CrossBankPickerModal.vue'
 import MoveQuestionToBankModal from '@/components/MoveQuestionToBankModal.vue'
 import TagManagePanel from '@/components/TagManagePanel.vue'
-import ResourceGroupSider from '@/components/ResourceGroupSider.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import SortModeSelect from '@/components/SortModeSelect.vue'
 import { sortByMode, pickSortOptions } from '@/utils/sortItems'
@@ -117,13 +116,13 @@ const deletableCheckedIds = computed(() =>
 const bankGroupSort = useSortMode('banks.groups', 'manual')
 const bankItemSort = useSortMode('banks.items', 'manual')
 const bankGroupSortOptions = pickSortOptions(
-  ['manual', '自定义顺序（可拖拽）'],
+  ['manual', '自定义顺序'],
   ['name-asc', '拼音 A → Z'], ['name-desc', '拼音 Z → A'],
   ['created-desc', '创建时间（新 → 旧）'], ['created-asc', '创建时间（旧 → 新）'],
   ['updated-desc', '最近更新'], ['count-desc', '题库数（多 → 少）'],
 )
 const bankItemSortOptions = pickSortOptions(
-  ['manual', '自定义顺序（可拖拽）'],
+  ['manual', '自定义顺序'],
   ['name-asc', '拼音 A → Z'], ['name-desc', '拼音 Z → A'],
   ['created-desc', '创建时间（新 → 旧）'], ['created-asc', '创建时间（旧 → 新）'],
   ['updated-desc', '最近更新'], ['count-desc', '题目数（多 → 少）'],
@@ -152,35 +151,51 @@ const groupSections = computed(() => {
   return list
 })
 
-// ================= 左侧分组与题库结构持久化（拖拽交互统一在 ResourceGroupSider 内处理） =================
-async function commitStructure(groupsPayload: any[], banksPayload: any[]) {
-  // 乐观更新：松手立即按新位置渲染，接口失败再回滚
-  const prevGroups = groups.value.map((g: any) => ({ ...g }))
-  const prevBanks = banks.value.map((b: any) => ({ ...b }))
-  if (groupsPayload.length) {
-    const soMap = new Map(groupsPayload.map((x: any) => [Number(x.id), Number(x.sortOrder)]))
-    groups.value = groups.value.map((g: any) => soMap.has(Number(g.id)) ? { ...g, sortOrder: soMap.get(Number(g.id)) } : g)
+// ================= 分类与题库结构（顶部工具条切换；持久化接口保留给批量排序/未来拖拽） =================
+/** 批量改科目的下拉带科目代码，避免同名科目难以区分 */
+const batchSubjectOptions = computed(() => SUBJECT_CODE_OPTIONS.map(o => ({ label: `${o.label}（${o.value}）`, value: o.value })))
+
+/** 顶部工具条：题库选择器（全部题目 / 未分库 / 分类 → 题库） */
+const bankPickerValue = computed(() => {
+  if (selectedBankId.value === VIRTUAL_ALL) return 'ALL'
+  if (selectedBankId.value === VIRTUAL_UNASSIGNED) return 'UNASSIGNED'
+  return selectedBankId.value
+})
+const bankPickerOptions = computed(() => {
+  const total = banks.value.reduce((n: number, b: any) => n + Number(b.questionCount || 0), 0)
+  const opts: any[] = [{ type: 'group', label: '常用', key: 'common', children: [
+    { label: `全部题目（${total} 题）`, value: 'ALL' },
+    { label: `未分库题目（${unassignedCount.value} 题）`, value: 'UNASSIGNED' },
+  ] }]
+  for (const s of groupSections.value) {
+    if (!s.banks.length) continue
+    opts.push({ type: 'group', label: s.title, key: 'g-' + s.key, children: s.banks.map(b => ({ label: `${b.name}（${b.questionCount ?? 0} 题）`, value: b.id })) })
   }
-  if (banksPayload.length) {
-    const bMap = new Map(banksPayload.map((x: any) => [Number(x.id), x]))
-    banks.value = banks.value.map((b: any) => {
-      const u: any = bMap.get(Number(b.id))
-      return u ? { ...b, groupId: u.groupId ?? null, sortOrder: Number(u.sortOrder ?? b.sortOrder) } : b
-    })
-  }
-  try {
-    await bankApi.reorderStructure({ groups: groupsPayload, banks: banksPayload })
-    await Promise.all([loadBanks(), appStore.loadBanks().catch(() => {})])
-  } catch (e: any) {
-    groups.value = prevGroups
-    banks.value = prevBanks
-    message.error(e?.message || '排序保存失败')
-    await loadBanks()
-  }
+  return opts
+})
+function onPickBank(v: any) {
+  if (v === 'ALL') { selectVirtual(VIRTUAL_ALL); return }
+  if (v === 'UNASSIGNED') { selectVirtual(VIRTUAL_UNASSIGNED); return }
+  const bank = banks.value.find((b: any) => Number(b.id) === Number(v))
+  if (bank) selectBank(bank)
 }
 
-async function onSiderCommitStructure(groupsPayload: any[], itemsPayload: any[]) {
-  await commitStructure(groupsPayload, itemsPayload)
+/** 顶部工具条：分类管理（重命名 / 解散） */
+const groupManageOptions = computed(() => {
+  if (!sortedBankGroups.value.length) return [{ label: '还没有分类', key: 'none', disabled: true }]
+  return sortedBankGroups.value.map(g => ({ label: g.name, key: 'g-' + g.id, children: [
+    { label: '重命名 / 改配色', key: 'rename-' + g.id },
+    { label: '解散分类（题库移入未分类，可回撤）', key: 'delete-' + g.id },
+  ] }))
+})
+function onGroupManage(key: string) {
+  if (key.startsWith('rename-')) {
+    const g = groups.value.find((x: any) => Number(x.id) === Number(key.slice(7)))
+    if (g) openEditGroup(g)
+  } else if (key.startsWith('delete-')) {
+    const g = groups.value.find((x: any) => Number(x.id) === Number(key.slice(7)))
+    if (g) deleteGroup(g)
+  }
 }
 
 const totalPages = computed(() => Math.max(1, Math.ceil(questions.value.length / pageSize.value)))
@@ -324,10 +339,13 @@ async function loadQuestions() {
 const tagOptions = computed(() => allTags.value.map(t => ({ label: `${t.name}`, value: t.id })))
 const groupOptions = computed(() => [{ label: '未分组', value: null }, ...sortedBankGroups.value.map(g => ({ label: g.name, value: g.id }))])
 
-function toggleSelectAllPage(checked: boolean) {
-  const ids = pagedQuestions.value.map(q => q.id)
-  if (checked) checkedIds.value = Array.from(new Set([...checkedIds.value, ...ids]))
-  else checkedIds.value = checkedIds.value.filter(id => !ids.includes(id))
+// 全选覆盖「当前筛选结果的全部题目」（不只当前页），未全选时显示半选态
+const checkedIdSet = computed(() => new Set(checkedIds.value))
+const allChecked = computed(() => questions.value.length > 0 && questions.value.every(q => checkedIdSet.value.has(q.id)))
+const partiallyChecked = computed(() => !allChecked.value && questions.value.some(q => checkedIdSet.value.has(q.id)))
+
+function toggleSelectAll(checked: boolean) {
+  checkedIds.value = checked ? questions.value.map(q => q.id) : []
 }
 
 function toggleOne(id: number, c: boolean) {
@@ -500,6 +518,33 @@ function openMountToView(qIds?: number[]) {
   showMountModal.value = true
 }
 
+// 批量修改科目：只作用于本人私有题，目标科目须已在「我的科目」中
+const showBatchSubjectModal = ref(false)
+const batchSubjectCode = ref<string | null>(null)
+const batchSubjectSaving = ref(false)
+
+function openBatchSubject() {
+  if (!checkedIds.value.length) { message.warning('请先勾选要改科目的题目'); return }
+  batchSubjectCode.value = subject.value || null
+  showBatchSubjectModal.value = true
+}
+
+async function submitBatchSubject() {
+  if (!batchSubjectCode.value) { message.warning('请选择目标科目'); return }
+  if (batchSubjectSaving.value) return
+  batchSubjectSaving.value = true
+  try {
+    const r: any = await questionApi.batchSubject(checkedIds.value.slice(), batchSubjectCode.value)
+    const skipped = Number(r?.skipped || 0)
+    message.success(`已把 ${r?.updated ?? 0} 道题改为科目「${r?.subjectName || batchSubjectCode.value}」${skipped ? `，另有 ${skipped} 道非本人题目已跳过` : ''}`)
+    showBatchSubjectModal.value = false
+    checkedIds.value = []
+    await loadQuestions()
+  } finally {
+    batchSubjectSaving.value = false
+  }
+}
+
 async function submitMountToView() {
   if (!mountTargetViewId.value) { message.warning('请选择目标视图'); return }
   const data: any = {}
@@ -522,7 +567,7 @@ const viewOptions = computed(() => buildViewGroupOptions(
     <div class="page-head">
       <div>
         <h1 class="page-title">题库管理工作台</h1>
-        <div class="page-subtitle">题目是独立对象 · 题库只是普通收纳容器（试卷同名库也是普通题库）· 支持拖拽调整分类与题库顺序、自由组卷与挂载</div>
+        <div class="page-subtitle">题目是独立对象 · 题库只是普通收纳容器（试卷同名库也是普通题库）· 顶部工具条切换题库 / 排序，自由组卷与挂载</div>
       </div>
       <NSpace>
         <NButton @click="openNewGroup">
@@ -534,42 +579,40 @@ const viewOptions = computed(() => buildViewGroupOptions(
       </NSpace>
     </div>
 
-    <div class="bank-layout">
-      <!-- 左侧：与收藏/笔记统一的两级「自定义分类 → 题库」收纳组件 -->
-      <ResourceGroupSider
-        :groups="groups"
-        :items="displayedBanks"
-        :selected-id="selectedBankId"
-        all-label="全部题目"
-        :all-active="selectedBankId === VIRTUAL_ALL"
-        item-label="普通题库"
-        storage-key="banks"
-        :item-count-text="(b: any) => `${b.questionCount ?? 0} 题`"
-        :can-edit-item-fn="canEditBank"
-        :can-edit-group-fn="canEditGroup"
-        group-delete-label="解散此分类（题库移入未分类，可回撤）"
-        item-edit-label="重命名 / 移到其它分类"
-        item-delete-label="删除题库（危险·可回撤）"
-        @select="selectBank"
-        @select-all="selectVirtual(VIRTUAL_ALL)"
-        @edit-group="openEditGroup"
-        @delete-group="deleteGroup"
-        @edit-item="openEditBank"
-        @delete-item="deleteBank"
-        @commit-structure="onSiderCommitStructure"
-      >
-        <template #belowAll>
-          <div class="unassigned-entry" :class="{ active: selectedBankId === VIRTUAL_UNASSIGNED }" @click="selectVirtual(VIRTUAL_UNASSIGNED)">
-            <AppIcon name="Inbox" :size="14" style="color:var(--brand)" />
-            <div style="flex:1; min-width:0">
-              <div style="font-size:13px; font-weight:500">未分库题目</div>
-            </div>
-            <span class="unassigned-cnt">{{ unassignedCount }}</span>
+    <div class="paper-card bank-toolbar">
+      <div class="bank-toolbar-row">
+        <NSelect
+          :value="bankPickerValue"
+          :options="bankPickerOptions"
+          filterable
+          clearable
+          placeholder="选择题库 / 分类（可直接输入题库名搜索）"
+          style="width:min(340px, 46vw)"
+          @update:value="onPickBank"
+        />
+        <NDropdown trigger="click" :options="groupManageOptions" @select="onGroupManage">
+          <NButton size="small" secondary>
+            <template #icon><AppIcon name="Folder" :size="13" /></template>分类管理
+          </NButton>
+        </NDropdown>
+        <NButton v-if="currentBank && canEditBank(currentBank)" size="small" @click="openEditBank(currentBank)">重命名 / 移动</NButton>
+        <NButton v-if="currentBank && canEditBank(currentBank)" size="small" secondary type="error" @click="deleteBank(currentBank)">删除题库</NButton>
+        <NPopover trigger="click" placement="bottom-start">
+          <template #trigger>
+            <NButton size="small" secondary>排序方式</NButton>
+          </template>
+          <div class="bank-sort-panel">
+            <div class="bank-sort-label">分类顺序</div>
+            <NSelect v-model:value="bankGroupSort" size="small" :options="bankGroupSortOptions as any" />
+            <div class="bank-sort-label">题库顺序</div>
+            <NSelect v-model:value="bankItemSort" size="small" :options="bankItemSortOptions as any" />
           </div>
-        </template>
-      </ResourceGroupSider>
+        </NPopover>
+        <span class="muted-sm bank-toolbar-hint">题库只是普通收纳容器 · 切换后列表即时刷新</span>
+      </div>
+    </div>
 
-      <!-- 右侧：题库成员与题目管理 -->
+      <!-- 题库成员与题目管理 -->
       <section class="bank-main">
         <div v-if="currentBank || isVirtualView" class="paper-card bank-head-card">
           <div class="bank-head-top">
@@ -671,16 +714,30 @@ const viewOptions = computed(() => buildViewGroupOptions(
             </SubjectTag>
           </div>
 
-          <div v-if="checkedIds.length" class="batch-bar">
-            <span style="font-size:12.5px">已勾选 <strong>{{ checkedIds.length }}</strong> 题</span>
-            <NSpace size="small" :wrap="true">
-              <NButton size="tiny" type="primary" secondary @click="openMountToView(checkedIds)">挂载所选到视图</NButton>
-              <NButton v-if="currentBank && canEditBank(currentBank)" size="tiny" secondary type="info" @click="openMoveToBank(checkedIds)">移至其它题库</NButton>
-              <NButton v-if="currentBank && canEditBank(currentBank)" size="tiny" secondary type="warning" @click="removeFromBank(checkedIds)">从当前库移出（保留题目与错题状态）</NButton>
-              <NButton v-if="deletableCheckedIds.length" size="tiny" type="error" @click="deleteQuestions(deletableCheckedIds)">彻底删除所选（可回撤）</NButton>
-              <NButton size="tiny" quaternary @click="checkedIds = []">取消勾选</NButton>
-            </NSpace>
-          </div>
+        </div>
+
+        <!-- 列表操作栏：全选与批量操作紧贴题目列表，作用域一眼可见 -->
+        <div class="paper-card list-bar">
+          <NCheckbox
+            size="small"
+            :checked="allChecked"
+            :indeterminate="partiallyChecked"
+            :disabled="!questions.length"
+            @update:checked="toggleSelectAll"
+          >
+            全选当前筛选结果（{{ questions.length }} 题，跨页生效）
+          </NCheckbox>
+          <span class="muted-sm list-bar-hint">
+            {{ checkedIds.length ? `已勾选 ${checkedIds.length} 题` : '勾选后可批量挂载 / 改科目 / 移库 / 删除' }}
+          </span>
+          <NSpace v-if="checkedIds.length" size="small" :wrap="true" class="list-bar-ops">
+            <NButton size="tiny" type="primary" secondary @click="openMountToView(checkedIds)">挂载所选到视图</NButton>
+            <NButton size="tiny" secondary type="primary" @click="openBatchSubject">批量改科目</NButton>
+            <NButton v-if="currentBank && canEditBank(currentBank)" size="tiny" secondary type="info" @click="openMoveToBank(checkedIds)">移至其它题库</NButton>
+            <NButton v-if="currentBank && canEditBank(currentBank)" size="tiny" secondary type="warning" @click="removeFromBank(checkedIds)">从当前库移出</NButton>
+            <NButton v-if="deletableCheckedIds.length" size="tiny" type="error" @click="deleteQuestions(deletableCheckedIds)">彻底删除所选（可回撤）</NButton>
+            <NButton size="tiny" quaternary @click="checkedIds = []">取消勾选</NButton>
+          </NSpace>
         </div>
 
         <!-- 题目列表 -->
@@ -694,6 +751,7 @@ const viewOptions = computed(() => buildViewGroupOptions(
               <div class="q-body" @dblclick="openDetail(q)">
                 <div class="q-meta-row">
                   <NTag size="tiny" type="info" :bordered="false">{{ q.qid }}</NTag>
+                  <span v-if="q.subNo" class="sub-no" title="小题号 subNo">小题 {{ q.subNo }}</span>
                   <SubjectTag v-if="q.subjectCode" :subject-code="q.subjectCode" size="tiny" />
                   <NTag size="tiny" :bordered="false">{{ qTypeLabel(q.qType) }}</NTag>
                   <span class="muted-sm">{{ q.maxScore }} 分</span>
@@ -723,11 +781,21 @@ const viewOptions = computed(() => buildViewGroupOptions(
         </NSpin>
 
         <div style="display:flex; justify-content:flex-end; margin-top:16px">
-          <NPagination v-model:page="page" :page-count="totalPages" :page-size="pageSize" show-size-picker :page-sizes="[10, 15, 30, 50]" @update:page-size="(s) => { pageSize = s; page = 1 }" />
+          <NPagination
+            v-model:page="page"
+            :page-count="totalPages"
+            :page-size="pageSize"
+            :item-count="questions.length"
+            :page-slot="7"
+            show-quick-jumper
+            show-size-picker
+            :page-sizes="[10, 15, 30, 50, 100]"
+            @update:page-size="(s) => { pageSize = s; page = 1 }"
+          >
+            <template #prefix="{ itemCount }">共 {{ itemCount }} 题</template>
+          </NPagination>
         </div>
       </section>
-    </div>
-
     <!-- 新建/编辑题目 -->
     <QuestionEditModal v-model:show="showEditModal" :question="editingQuestion" :default-bank-id="currentBank ? currentBank.id : null" @saved="loadBanks(); loadQuestions()" />
 
@@ -803,6 +871,23 @@ const viewOptions = computed(() => buildViewGroupOptions(
       </template>
     </NModal>
 
+    <!-- 批量修改科目 -->
+    <NModal v-model:show="showBatchSubjectModal" preset="card" title="批量修改科目" style="width:min(460px,92vw)" :bordered="false">
+      <p class="muted" style="font-size:13px; margin-top:0">
+        把勾选的 <b>{{ checkedIds.length }}</b> 道题统一改为下列科目。只改科目标签，不影响题库归属、标签与错题状态；目标科目须已存在于「我的科目」中。
+      </p>
+      <NFormItem label="目标科目">
+        <NSelect v-model:value="batchSubjectCode" :options="batchSubjectOptions" filterable placeholder="选择目标科目（名称 + 代码）" />
+      </NFormItem>
+      <div class="muted-sm" style="font-size:12px">需要新科目请先到「我的科目」创建；确认后列表会立即刷新。</div>
+      <template #footer>
+        <NSpace justify="end">
+          <NButton @click="showBatchSubjectModal = false">取消</NButton>
+          <NButton type="primary" :loading="batchSubjectSaving" @click="submitBatchSubject">确认修改</NButton>
+        </NSpace>
+      </template>
+    </NModal>
+
     <NModal v-model:show="showTagManager" preset="card" title="标签管理" style="width:min(920px,94vw)" :bordered="false">
       <TagManagePanel @changed="onTagManagerChanged" />
     </NModal>
@@ -837,7 +922,11 @@ const viewOptions = computed(() => buildViewGroupOptions(
   font-weight: 600;
 }
 .bank-page { max-width: 1780px; }
-.bank-layout { display: grid; grid-template-columns: 292px 1fr; gap: 18px; align-items: start; }
+.bank-toolbar { padding: 10px 14px; margin-bottom: 12px; }
+.bank-toolbar-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.bank-toolbar-hint { margin-left: auto; font-size: 12px; }
+.bank-sort-panel { display: flex; flex-direction: column; gap: 8px; min-width: 240px; }
+.bank-sort-label { font-size: 12px; color: var(--ink-secondary); }
 .bank-sidebar { position: sticky; top: 4px; height: calc(100vh - 124px); display: flex; flex-direction: column; overflow: hidden; }
 .side-spin { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .side-spin :deep(.n-spin-content) { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -890,7 +979,11 @@ const viewOptions = computed(() => buildViewGroupOptions(
 .bank-actions-row { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--border-soft); }
 
 .filter-card { padding: 12px 14px; margin-bottom: 12px; }
-.batch-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border-soft); flex-wrap: wrap; }
+/* 列表操作栏：与题目卡片左对齐，全选紧贴列表 */
+.list-bar { display: flex; align-items: center; gap: 12px; padding: 9px 14px; margin-bottom: 10px; flex-wrap: wrap; }
+.list-bar-hint { font-size: 12px; }
+.list-bar-ops { margin-left: auto; }
+.sub-no { font-size: 11.5px; color: var(--ink-secondary); background: var(--paper-bg-soft); border: 1px solid var(--border-soft); border-radius: 5px; padding: 0 6px; line-height: 18px; font-variant-numeric: tabular-nums; }
 
 .q-list { display: flex; flex-direction: column; gap: 10px; }
 .q-card { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; transition: border-color .15s; }
@@ -903,6 +996,5 @@ const viewOptions = computed(() => buildViewGroupOptions(
 .star-mark { color: #d89614; font-size: 13px; }
 .q-ops { display: flex; flex-direction: column; gap: 5px; align-items: stretch; flex-shrink: 0; }
 
-@media (max-width: 920px) { .bank-layout { grid-template-columns: 1fr; } .bank-sidebar { position: sticky; height: 280px; max-height: 280px; } }
 </style>
 

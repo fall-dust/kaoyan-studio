@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, getCurrentInstance, reactive, ref, watch } from 'vue'
 import {
-  NButton, NTag, NAlert, NModal, NRadioGroup, NRadioButton, NInput, NEmpty, NSpace, NCollapseTransition, useMessage,
+  NButton, NTag, NAlert, NModal, NInput, NEmpty, NSpace, NCollapseTransition, useMessage,
 } from 'naive-ui'
+import SegmentedSlider from '@/components/SegmentedSlider.vue'
 import { dailyApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { useDanger } from '@/composables/useDanger'
@@ -25,6 +26,11 @@ const canEmitEdit = computed(() => isAdmin.value && !!instance?.vnode.props?.onE
 
 const current = ref<any>(null)
 const fbForm = reactive({ verdict: null as 'ok' | 'suspect' | null, note: '' })
+// 核对结论：不默认预选，未选择时滑块隐藏
+const verdictItems = [
+  { value: 'ok' as const, label: '确认无误' },
+  { value: 'suspect' as const, label: '存疑 / 有误' },
+]
 const fbAdviceLoading = ref(false)
 const fbSubmitting = ref(false)
 const fbWithdrawing = ref(false)
@@ -198,10 +204,7 @@ function openEdit() {
           <span style="font-size:13px; font-weight:600; color: var(--ink-primary)">{{ current.myFeedbackVerdict ? '修改我的核对意见' : '提交我的核对意见' }}</span>
           <NButton v-if="canAi" size="small" secondary :loading="fbAdviceLoading" @click="runAdvice">AI 帮我核对（参考填入）</NButton>
         </div>
-        <NRadioGroup v-model:value="fbForm.verdict" size="small" style="margin-bottom:8px">
-          <NRadioButton value="ok">确认无误</NRadioButton>
-          <NRadioButton value="suspect">存疑 / 有误</NRadioButton>
-        </NRadioGroup>
+        <SegmentedSlider v-model="fbForm.verdict" :items="verdictItems" style="margin-bottom:8px" />
         <div v-if="!fbForm.verdict" style="font-size:12px; color: var(--ink-muted); margin-bottom:8px">请主动选择核对结论（系统不默认预选，防止误点提交）</div>
         <NInput
           v-model:value="fbForm.note" type="textarea" :autosize="{ minRows: 3, maxRows: 5 }"

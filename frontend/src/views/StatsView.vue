@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { NSpin, NTag, NSelect, NTabs, NTab, NButton } from 'naive-ui'
+import { NSpin, NTag, NSelect, NButton } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
+import SegmentedSlider from '@/components/SegmentedSlider.vue'
 import * as echarts from 'echarts'
 import { opsApi, dictApi } from '@/api'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
@@ -61,6 +62,15 @@ function onModuleDimChange(v: string | number) {
   const s = String(v)
   moduleDim.value = s === 'section' || s === 'chapter' ? s : 'book'
 }
+const examModeItems: { value: 'source' | 'paper'; label: string }[] = [
+  { value: 'source', label: '来源年份掌握度' },
+  { value: 'paper', label: '真题整卷首刷' },
+]
+const moduleDimItems: { value: 'book' | 'section' | 'chapter'; label: string }[] = [
+  { value: 'book', label: '资料来源' },
+  { value: 'section', label: '板块' },
+  { value: 'chapter', label: '章节' },
+]
 
 const loading = ref(false)
 const d = ref<any>(null)
@@ -541,28 +551,29 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
   <div class="page-wrap stats-page">
     <div class="page-head">
       <div>
-        <h1 class="page-title">学习数据统计大盘</h1>
-        <div class="page-subtitle">指标实时聚合自判分投影与按次作答流水；真题年份只认扩展字段 exam 白名单，绝不从标题猜年份</div>
+        <h1 class="page-title">学习数据</h1>
+        <div class="page-subtitle">范围「{{ scopeLabel }}」的判分投影与作答流水实时聚合；真题年份只认扩展字段 exam 白名单</div>
       </div>
-      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap">
-        <NSelect :value="scope" :options="subjectOptions" size="small" style="width:220px" @update:value="onScopeChange" />
-        <NTag v-if="scopeFromEnv" size="small" type="info" :bordered="false" title="URL 未显式指定 scope，当前科目来自所在空间 settingsJson.env.scope">空间环境变量 scope={{ scope }}</NTag>
+      <div class="st-head-right">
+        <span class="ui-label">科目范围</span>
+        <NSelect :value="scope" :options="subjectOptions" size="small" style="width:200px" @update:value="onScopeChange" />
         <NButton
-          v-else-if="urlScopeExplicit && envScopeDefault && scope !== envScopeDefault"
-          text type="primary" size="tiny"
-          title="清除 URL 中临时指定的 scope，恢复使用当前空间环境变量 settingsJson.env.scope"
+          v-if="scopeFromEnv || (urlScopeExplicit && envScopeDefault && scope !== envScopeDefault)"
+          size="tiny" quaternary type="primary"
+          :title="scopeFromEnv ? '当前科目来自所在空间 settingsJson.env.scope' : '清除 URL 中临时指定的 scope，恢复使用空间环境变量'"
           @click="resetToEnvScope"
-        >恢复空间默认（{{ envScopeLabel }}）</NButton>
+        >{{ scopeFromEnv ? `空间默认 · ${envScopeLabel}` : `恢复默认（${envScopeLabel}）` }}</NButton>
       </div>
     </div>
 
     <NSpin :show="loading">
       <div v-if="d && loadedScope === scope">
-      <div class="st-kpis">
-        <div v-for="k in kpis" :key="k.label" class="paper-card st-kpi">
+      <div class="st-kpis ks-stagger">
+        <div v-for="(k, i) in kpis" :key="k.label" class="paper-card st-kpi ks-lift">
           <div class="stk-lab">{{ k.label }}</div>
-          <div class="stk-val">{{ k.val }}</div>
+          <div class="stk-val ks-num">{{ k.val }}</div>
           <div class="stk-sub">{{ k.sub }}</div>
+          <span class="stk-accent" :style="{ opacity: 0.28 + (i % 3) * 0.22 }" aria-hidden="true" />
         </div>
       </div>
 
@@ -574,18 +585,18 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
             <span class="muted-sm">{{ scope === 'all' ? '当前范围：全部科目 · 只统计题目扩展字段 exam 标记（PAST 真题 / PREDICT 预测 / MOCK 模拟）' : `当前范围：${activeExamSubjectLabel} · 只统计本科目扩展字段 exam 标记数据，不混入其它科目` }}</span>
           </div>
           <NTag v-if="scope !== 'all'" type="primary" :bordered="false" round>{{ activeExamSubjectLabel }}</NTag>
-          <NTabs v-else-if="examSubjectOptions.length" :value="effectiveExamSubject" size="small" type="segment" class="st-seg st-seg-subject" :tabs-padding="14" @update:value="onExamSubjectChange">
-            <NTab v-for="o in examSubjectOptions" :key="o.value" :name="o.value">{{ o.label }}</NTab>
-          </NTabs>
+          <SegmentedSlider
+            v-else-if="examSubjectOptions.length"
+            :model-value="effectiveExamSubject"
+            :items="examSubjectOptions"
+            @update:model-value="onExamSubjectChange"
+          />
         </div>
 
         <div class="st-exam-body">
           <div class="st-exam-trend">
             <div class="st-subbar">
-              <NTabs :value="examViewMode" size="small" type="segment" class="st-seg" :tabs-padding="14" @update:value="onExamModeChange">
-                <NTab name="source">来源年份掌握度</NTab>
-                <NTab name="paper">真题整卷首刷</NTab>
-              </NTabs>
+              <SegmentedSlider :model-value="examViewMode" :items="examModeItems" @update:model-value="onExamModeChange" />
               <span class="muted-sm">纵轴统一为得分率（0–100%）</span>
             </div>
             <div v-show="examViewMode === 'source' ? (activeExamTrack?.sourceYears || []).length : subjectPaperYears.length" :ref="setEl('examTrend')" class="st-chart" style="height:300px" />
@@ -640,11 +651,7 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
         <div class="paper-card st-panel">
           <div class="stp-head">
             <h3>模块得分率</h3>
-            <NTabs :value="moduleDim" size="small" type="line" animated @update:value="onModuleDimChange">
-              <NTab name="book">资料来源</NTab>
-              <NTab name="section">板块</NTab>
-              <NTab name="chapter">章节</NTab>
-            </NTabs>
+            <SegmentedSlider :model-value="moduleDim" :items="moduleDimItems" @update:model-value="onModuleDimChange" />
           </div>
           <div class="muted-sm" style="margin-bottom:6px">{{ moduleDimSub }}</div>
           <div v-show="moduleRows.length" :ref="setEl('module')" class="st-chart" style="height:340px" />
@@ -733,13 +740,15 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
 
 <style scoped>
 .stats-page .page-head { flex-wrap: wrap; gap: 12px; }
+.st-head-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .st-kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
 @media (max-width: 1680px) { .st-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 960px) { .st-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.st-kpi { padding: 14px 16px; min-width: 0; }
+.st-kpi { position: relative; padding: 14px 16px; min-width: 0; overflow: hidden; }
+.stk-accent { position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--grad-brand); }
 .stk-lab { font-size: 12px; color: var(--ink-muted); }
-.stk-val { font-size: 28px; font-weight: 700; font-family: var(--font-serif); color: var(--brand); margin: 4px 0; }
-.stk-sub { font-size: 11px; color: var(--ink-secondary); }
+.stk-val { font-size: 27px; font-weight: 700; font-family: var(--font-serif); color: var(--brand); margin: 4px 0; line-height: 1.15; }
+.stk-sub { font-size: 11px; color: var(--ink-secondary); line-height: 1.5; }
 .st-panel { padding: 16px 18px; min-width: 0; }
 .st-exam-panel { margin-bottom: 14px; }
 .st-exam-head { flex-wrap: wrap; gap: 10px; align-items: center; }
@@ -793,7 +802,8 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
 .st-subbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; font-size: 12px; }
 .st-subbar b { color: var(--ink-primary); font-size: 13px; }
 .st-mock-list { display: flex; flex-direction: column; gap: 8px; max-height: 300px; overflow-y: auto; }
-.st-mock-row { background: var(--paper-bg); border-radius: 8px; padding: 9px 11px; }
+.st-mock-row { background: color-mix(in srgb, var(--ink-primary) 3.5%, transparent); border-radius: 8px; padding: 9px 11px; transition: background var(--dur-base) ease, transform var(--dur-base) var(--ease-out); }
+.st-mock-row:hover { background: var(--brand-soft); transform: translateY(-1px); }
 .st-mock-top { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .st-mock-title { font-size: 12.5px; font-weight: 600; color: var(--ink-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-mock-meta { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; font-size: 11px; color: var(--ink-muted); }
@@ -808,7 +818,8 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
 .stp-head h3 { margin: 0; font-size: 15px; font-family: var(--font-serif); color: var(--ink-primary); }
 .st-chart { height: 280px; width: 100%; }
 .st-type-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 4px; }
-.st-type-cell { background: var(--paper-bg); border-radius: 8px; padding: 7px 10px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.st-type-cell { background: color-mix(in srgb, var(--ink-primary) 3.5%, transparent); border-radius: 8px; padding: 7px 10px; display: flex; flex-direction: column; gap: 2px; min-width: 0; transition: background var(--dur-base) ease; }
+.st-type-cell:hover { background: var(--brand-soft); }
 .st-type-cell b { font-size: 11.5px; color: var(--ink-secondary); font-weight: 500; }
 .st-type-cell span { font-size: 15px; font-weight: 700; color: var(--brand); }
 .st-type-cell small { font-size: 11px; color: var(--ink-muted); }
@@ -818,8 +829,8 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
 @media (max-width: 960px) { .st-tables { grid-template-columns: minmax(0, 1fr); } }
 .st-table-card { padding: 16px 18px; min-width: 0; }
 .tt-list { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.tt-row { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; background: var(--paper-bg); cursor: pointer; min-width: 0; }
-.tt-row:hover { background: var(--paper-card-hover); }
+.tt-row { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; background: color-mix(in srgb, var(--ink-primary) 3.5%, transparent); cursor: pointer; min-width: 0; transition: background var(--dur-base) ease, transform var(--dur-base) var(--ease-out); }
+.tt-row:hover { background: var(--brand-soft); transform: translateX(2px); }
 .tt-rank { width: 22px; flex-shrink: 0; font-weight: 700; color: var(--accent); font-family: var(--font-serif); text-align: center; }
 .tt-body { flex: 1; min-width: 0; font-size: 12.5px; color: var(--ink-primary); display: flex; gap: 8px; align-items: center; }
 .tt-prev { min-width: 0; flex: 1; color: var(--ink-muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

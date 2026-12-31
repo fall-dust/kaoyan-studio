@@ -31,6 +31,7 @@ public class ProfileService {
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final AuditService auditService;
+    private final com.kaoyan.studio.modules.setting.SystemSettingService systemSettingService;
 
     @Value("${kaoyan.upload-dir:data/uploads}")
     private String uploadDir;
@@ -58,12 +59,14 @@ public class ProfileService {
     );
 
     public ProfileService(ProfileMapper mapper, SysUserMapper userMapper, JdbcTemplate jdbc,
-                          ObjectMapper objectMapper, AuditService auditService) {
+                          ObjectMapper objectMapper, AuditService auditService,
+                          com.kaoyan.studio.modules.setting.SystemSettingService systemSettingService) {
         this.mapper = mapper;
         this.userMapper = userMapper;
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.auditService = auditService;
+        this.systemSettingService = systemSettingService;
     }
 
     public Profile getMine() {
@@ -92,6 +95,10 @@ public class ProfileService {
         account.put("status", u != null ? u.getStatus() : "ACTIVE");
         account.put("lastLoginAt", u != null ? u.getLastLoginAt() : null);
         account.put("createdAt", u != null ? u.getCreatedAt() : null);
+        // 注销冷静期：requested=true 时个人中心展示截止时间与撤销入口
+        account.put("cancelRequestedAt", u != null ? u.getCancelRequestedAt() : null);
+        account.put("cancelEffectiveAt", u != null ? u.getCancelEffectiveAt() : null);
+        account.put("cancelCoolingDays", systemSettingService.cancelCoolingDays());
         List<Map<String, Object>> roles = jdbc.queryForList(
                 "SELECT r.code, r.name FROM studio_sys_role r JOIN studio_sys_user_role ur ON ur.role_id = r.id " +
                         "WHERE ur.user_id = ? ORDER BY r.sort_order, r.id", uid);

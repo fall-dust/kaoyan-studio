@@ -62,6 +62,8 @@ public class RbacService {
             m.put("lastLoginAt", u.getLastLoginAt());
             m.put("lockedUntil", u.getLockedUntil());
             m.put("createdAt", u.getCreatedAt());
+            m.put("cancelRequestedAt", u.getCancelRequestedAt());
+            m.put("cancelEffectiveAt", u.getCancelEffectiveAt());
             List<Long> rids = roleMapper.findRoleIdsByUserId(u.getId());
             m.put("roleIds", rids);
             m.put("roles", roleMapper.findRoleCodesByUserId(u.getId()));

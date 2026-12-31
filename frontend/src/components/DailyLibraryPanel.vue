@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, h, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import {
   NDrawer, NDrawerContent, NTabs, NTabPane, NCard, NButton, NInput, NInputNumber, NSelect, NSwitch,
   NSpace, NTag, NTooltip, NModal, NForm, NFormItem, NGrid, NGridItem, NCheckbox, NCheckboxGroup, NPagination, NEmpty,
-  NRadioGroup, NRadioButton, NAlert, NProgress, NSpin, useMessage,
+  NAlert, NProgress, NSpin, useMessage, useDialog,
 } from 'naive-ui'
+import SegmentedSlider from '@/components/SegmentedSlider.vue'
 import { dailyApi } from '@/api'
 import AppColorPicker from '@/components/AppColorPicker.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -19,6 +20,7 @@ const emit = defineEmits<{ (e: 'update:show', v: boolean): void; (e: 'saved'): v
 const visible = computed({ get: () => props.show, set: v => emit('update:show', v) })
 
 const message = useMessage()
+const dialog = useDialog()
 const router = useRouter()
 const auth = useAuthStore()
 const { dangerConfirm, plainConfirm } = useDanger()
@@ -70,7 +72,12 @@ async function loadCategories() {
   loadingCats.value = true
   try {
     categories.value = await dailyApi.categories()
-    prefsCatIds.value = categories.value.filter(c => c.enabled).map(c => c.id)
+    // 仅在用户没有未保存的勾选改动时才回填勾选，避免「我的分类」开关把偏好页未保存的勾选静默重置
+    if (!prefsCatsDirty) {
+      applyingPrefsCats = true
+      prefsCatIds.value = categories.value.filter(c => c.enabled).map(c => c.id)
+      nextTick(() => { applyingPrefsCats = false })
+    }
     if (!genForm.categoryCode || !genCatOptions.value.some(o => o.value === genForm.categoryCode)) {
       genForm.categoryCode = genCatOptions.value[0]?.value
     }
@@ -184,6 +191,7 @@ watch([myFilterCat, myFilterStatus], () => { myPage.value = 1; mySelectedIds.val
 const checkingLineId = ref<number | null>(null)
 const batchChecking = ref(false)
 const myBatchChecking = ref(false)
+const myBatchClosed = ref(false)
 const myBatchDone = ref(0)
 const myBatchOk = ref(0)
 const myBatchSuspect = ref(0)
@@ -212,6 +220,7 @@ function checkMyBatch() {
 
 async function runCheckMyBatchLoop() {
   myBatchChecking.value = true
+  myBatchClosed.value = false
   myBatchDone.value = 0
   myBatchOk.value = 0
   myBatchSuspect.value = 0
@@ -247,6 +256,7 @@ const pubStatusOptions = computed(() => {
     { label: '全部状态', value: 'all' },
     { label: '已核', value: 'verified' },
     { label: '待核', value: 'pending' },
+    { label: '存疑', value: 'suspect' },
   ]
   if (canWrite.value) base.push({ label: '有未处理意见', value: 'feedback' })
   return base
@@ -275,7 +285,19 @@ async function loadLines() {
 }
 
 watch([filterCat, filterStatus, filterOrigin], () => { page.value = 1; loadLines() })
-function searchLines() { page.value = 1; loadLines() }
+function searchLines() {
+  if (pubKeywordTimer) { clearTimeout(pubKeywordTimer); pubKeywordTimer = null }
+  page.value = 1
+  loadLines()
+}
+// 公共句库关键词输入防抖：停止输入 320ms 后再查，避免逐字翻页式请求
+let pubKeywordTimer: any = null
+let suppressKeywordWatch = false
+watch(keyword, () => {
+  if (suppressKeywordWatch) return
+  if (pubKeywordTimer) clearTimeout(pubKeywordTimer)
+  pubKeywordTimer = setTimeout(() => { pubKeywordTimer = null; page.value = 1; loadLines() }, 320)
+})
 
 async function forkToMine(l: any) {
   if (forkingIds.value.includes(l.id)) return
@@ -468,7 +490,9 @@ function locatePublicLineInLibrary(pubLine: any) {
   pubCompareShow.value = false
   activeTab.value = 'public'
   filterCat.value = null
+  suppressKeywordWatch = true
   keyword.value = String(pubLine?.text || '').slice(0, 12)
+  nextTick(() => { suppressKeywordWatch = false })
   page.value = 1
   loadLines()
 }
@@ -637,6 +661,11 @@ watch(batchPublishShow, (v: boolean) => {
 
 /* ==================== AI 补句与原文导入 ==================== */
 const genTargetScope = ref<'mine' | 'public'>('mine')
+// 生成/导入写入目标（公共库仅管理员可见）
+const genTargetScopeItems = computed(() => [
+  { value: 'mine' as const, label: '我的私有句库（仅自己可见）' },
+  ...(canWrite.value ? [{ value: 'public' as const, label: '全站公共句库' }] : []),
+])
 const genForm = reactive({ categoryCode: undefined as string | undefined, count: 1, theme: '' })
 const genLoading = ref(false)
 const genAutoCheck = ref(true)
@@ -691,6 +720,7 @@ function similarBrief(s: any) {
 
 let applyingGenJobSnapshot = false
 let genPollTimer: any = null
+const seenJobIds = new Set<string>()
 const genJobId = ref('')
 const genPercent = ref(0)
 const genError = ref('')
@@ -706,7 +736,8 @@ function genJobDetailText(job: any) {
 }
 
 function markJobSeenAndRefresh(jid: string) {
-  if (!jid) return
+  if (!jid || seenJobIds.has(jid)) return
+  seenJobIds.add(jid)
   dailyApi.markGenJobSeen(jid).then(() => {
     try { window.dispatchEvent(new CustomEvent('studio-bg-tasks-refresh')) } catch { /* 忽略 */ }
   }).catch(() => {})
@@ -726,16 +757,19 @@ function syncGenFormFromJob(job: any) {
   nextTick(() => { applyingGenJobSnapshot = false })
 }
 
-function applyGenJobSnapshot(job: any, opts?: { silent?: boolean; switchTab?: boolean }) {
+function applyGenJobSnapshot(job: any, opts?: { silent?: boolean; switchTab?: boolean; syncForm?: boolean }) {
   if (!job) return
   const switchTab = opts?.switchTab !== false
   const status = String(job.status || '')
   const jid = String(job.jobId || '')
+  // 只有切换到「另一条任务」时才回填表单；同一任务重复恢复（重开抽屉/轮询完成）绝不覆盖用户正在输入的主题与条数
+  const syncForm = opts?.syncForm ?? (genJobId.value !== jid)
+  const applyForm = () => { if (syncForm) syncGenFormFromJob(job) }
   if (status === 'RUNNING') {
     const changed = genJobId.value !== jid
     if (changed) { genCandidates.value = []; genNotice.value = '' }
     genJobId.value = jid
-    syncGenFormFromJob(job)
+    applyForm()
     if (switchTab) activeTab.value = 'studio'
     genLoading.value = true
     genPercent.value = Math.max(5, Number(job.percent || 20))
@@ -749,7 +783,7 @@ function applyGenJobSnapshot(job: any, opts?: { silent?: boolean; switchTab?: bo
     genLoading.value = false
     genPercent.value = 100
     genJobId.value = jid
-    syncGenFormFromJob(job)
+    applyForm()
     if (switchTab) activeTab.value = 'studio'
     genError.value = ''
     const r = job.result || {}
@@ -773,7 +807,7 @@ function applyGenJobSnapshot(job: any, opts?: { silent?: boolean; switchTab?: bo
     genLoading.value = false
     genPercent.value = 0
     genJobId.value = jid
-    syncGenFormFromJob(job)
+    applyForm()
     if (switchTab) activeTab.value = 'studio'
     genNote.value = ''
     genError.value = String(job.error || job.detail || 'AI 生成失败，请点击下方「重试」重新生成')
@@ -821,7 +855,8 @@ async function restoreJobOnOpen() {
   try {
     if (props.jobId) {
       const job: any = await dailyApi.genJob(props.jobId)
-      applyGenJobSnapshot(job, { silent: true, switchTab: true })
+      // 从全局通知点「查看结果」进来：显式回填该任务的参数，便于对照重试
+      applyGenJobSnapshot(job, { silent: true, switchTab: true, syncForm: true })
       if (job.status === 'RUNNING') startGenPolling(String(job.jobId))
       return
     }
@@ -893,6 +928,36 @@ async function adoptGen() {
   if (!chosen.length || adoptingGen.value) return
   adoptingGen.value = true
   try {
+    // 入库前先做一次相似句预检：「只差几个字」的近似句交给用户决定，完全同句仍由后端自动跳过
+    const preview: any = await dailyApi
+      .similarPreview({ texts: chosen.map(c => c.text), targetScope: genTargetScope.value })
+      .catch(() => null)
+    const hits = ((preview?.items || []) as any[]).filter(i => i.exists || i.similars?.length)
+    if (hits.length) {
+      const rows = hits.slice(0, 6).map((it: any) => {
+        const s = it.similars?.[0]
+        const own = String(it.text || '').slice(0, 26)
+        if (!s) return `「${own}」：库中已有完全相同的句子，入库时会被自动跳过`
+        return `「${own}」≈ 库中「${String(s.text || '').slice(0, 26)}」（相似度 ${s.similarity}%）`
+      })
+      const ok = await new Promise<boolean>(resolve => {
+        dialog.warning({
+          title: `有 ${hits.length} 条与${genTargetScope.value === 'public' ? '全站公共句库' : '我的专属句库'}近似或重复`,
+          content: () => h('div', { style: 'line-height: 1.9; font-size: 13px' }, [
+            ...rows.map(t => h('div', t)),
+            h('div', { style: 'margin-top: 10px; color: #8a8a8a' },
+              '完全相同句会被自动跳过；近似句若确认是不同句子，可点「仍然入库」。'),
+          ]),
+          positiveText: '仍然入库',
+          negativeText: '取消',
+          onPositiveClick: () => resolve(true),
+          onNegativeClick: () => resolve(false),
+          onClose: () => resolve(false),
+          onMaskClick: () => resolve(false),
+        })
+      })
+      if (!ok) return
+    }
     const r: any = await dailyApi.batchAddLines({
       items: chosen.map(c => ({
         categoryCode: c.categoryCode || genForm.categoryCode, text: c.text, characterName: c.characterName,
@@ -913,12 +978,14 @@ async function adoptGen() {
       if (n > 0) { savedCount.set(k, n - 1); c.adopted = true }
       else { c.exists = true }
     })
-    dailyApi.patchGenJob({
-      jobId: genJobId.value || undefined,
-      updates: chosen.map(c => ({
-        origText: c._origText || c.text, text: c.text, adopted: !!c.adopted, exists: !!c.exists,
-      })),
-    }).catch(() => {})
+    if (genJobId.value) {
+      dailyApi.patchGenJob({
+        jobId: genJobId.value,
+        updates: chosen.map(c => ({
+          origText: c._origText || c.text, text: c.text, adopted: !!c.adopted, exists: !!c.exists,
+        })),
+      }).catch(() => {})
+    }
     await refreshLists(true)
     const toPublic = genTargetScope.value === 'public'
     const ids: number[] = (r.items || []).map((it: any) => it.id).filter(Boolean)
@@ -989,7 +1056,16 @@ async function adoptParse() {
 
 /* ==================== 偏好与提示词 ==================== */
 const prefsForm = reactive({ genEvery: 4, commentEnabled: true, autoCheckDaily: 2, drawScope: 'mix' })
+const drawScopeItems = [
+  { value: 'mix', label: '公共句库 + 我的私有句（混合）' },
+  { value: 'mine', label: '只抽我的私有句' },
+  { value: 'public', label: '只抽公共句库' },
+]
 const prefsCatIds = ref<number[]>([])
+// 偏好页勾选是否被用户改动：改动未保存时不被分类开关回填覆盖
+let prefsCatsDirty = false
+let applyingPrefsCats = false
+watch(prefsCatIds, () => { if (!applyingPrefsCats) prefsCatsDirty = true }, { deep: true })
 const savingPrefs = ref(false)
 const prompts = ref<any[]>([])
 
@@ -1006,13 +1082,17 @@ async function loadPrefsAndPrompts() {
 
 async function savePrefs(showTip = true) {
   if (savingPrefs.value) return
-  if (!prefsCatIds.value.length) { message.warning('请至少勾选一个「我的分类」用于抽取（若只抽公共句库也可保留 1 个勾选）'); return }
+  // 只抽公共句库时分类勾选与出句范围无关，不再强制要求勾选
+  if (prefsForm.drawScope !== 'public' && !prefsCatIds.value.length) {
+    message.warning('请至少勾选一个「我的分类」用于抽取')
+    return
+  }
   savingPrefs.value = true
   try {
-    await Promise.all([
-      dailyApi.savePrefs({ ...prefsForm }),
-      dailyApi.batchCategoryEnabled(prefsCatIds.value),
-    ])
+    const tasks: Promise<any>[] = [dailyApi.savePrefs({ ...prefsForm })]
+    if (prefsCatIds.value.length) tasks.push(dailyApi.batchCategoryEnabled(prefsCatIds.value))
+    await Promise.all(tasks)
+    prefsCatsDirty = false
     await loadCategories()
     if (showTip) message.success('出句偏好与分类勾选已保存，下次「换一句」起生效')
     emit('saved')
@@ -1032,22 +1112,22 @@ watch([() => props.show, () => props.openTick], ([v], [oldV]) => {
   if (!canWrite.value && genTargetScope.value === 'public') genTargetScope.value = 'mine'
   // 显式指定 tab（例如从全局通知点「查看结果」进入 studio）时立即切过去；普通重开保留上次停留的 tab
   if (props.jobId || v !== oldV) activeTab.value = props.initialTab || activeTab.value || 'mine'
-  loadCategories().then(() => {
+  // 打开抽屉只拉一轮：分类/公共分类/私有句/公共句/收编箱合并为一次并发刷新，不再散落 6 个请求
+  loadPrefsAndPrompts()
+  refreshLists(false).then(() => {
     if (!genForm.categoryCode || !genCatOptions.value.some(o => o.value === genForm.categoryCode)) {
       genForm.categoryCode = genCatOptions.value[0]?.value
     }
     if (!parseCatCode.value) parseCatCode.value = categories.value[0]?.code
     restoreJobOnOpen()
   })
-  loadPublicCatTags()
-  loadPrefsAndPrompts()
-  loadMyLines()
-  loadLines()
-  loadInbox()
 })
 watch(refreshTick, () => { if (props.show) refreshLists(false) })
 
-onBeforeUnmount(stopGenPolling)
+onBeforeUnmount(() => {
+  stopGenPolling()
+  if (pubKeywordTimer) clearTimeout(pubKeywordTimer)
+})
 </script>
 
 <template>
@@ -1139,18 +1219,21 @@ onBeforeUnmount(stopGenPolling)
             </NSpace>
           </div>
 
-          <div v-if="myBatchChecking || myBatchDone > 0" style="margin: 0 0 12px; padding: 10px 14px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--paper-bg-soft)">
+          <div v-if="(myBatchChecking || myBatchDone > 0) && !myBatchClosed" style="margin: 0 0 12px; padding: 10px 14px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--paper-bg-soft)">
             <NSpace justify="space-between" align="center" style="margin-bottom: 4px">
               <span class="muted-sm">{{ myBatchChecking ? '正在分批调用 AI 核对（每批 10 句），已通过核对的句子实时转为已核' : '最近一次一键核对汇总' }}</span>
-              <span style="font-size: 13px; font-weight: 600">已核对 {{ myBatchDone }} 句 · 通过 {{ myBatchOk }} · 存疑 {{ myBatchSuspect }}</span>
+              <NSpace align="center" :size="10">
+                <span style="font-size: 13px; font-weight: 600">已核对 {{ myBatchDone }} 句 · 通过 {{ myBatchOk }} · 存疑 {{ myBatchSuspect }}</span>
+                <NButton v-if="!myBatchChecking" text size="tiny" @click="myBatchClosed = true">关闭</NButton>
+              </NSpace>
             </NSpace>
-            <NProgress type="line" :percentage="myBatchPercent" :show-indicator="false" processing />
+            <NProgress type="line" :percentage="myBatchPercent" :show-indicator="false" :processing="myBatchChecking" :status="myBatchChecking ? 'info' : 'success'" />
           </div>
 
           <NCard size="small" :bordered="false" style="background: var(--paper-bg-soft); margin: 10px 0 12px">
             <div class="dl-filter-bar" key="my-filter-bar">
               <NSelect key="my-filter-cat" v-model:value="myFilterCat" clearable placeholder="全部分类" :options="myCatOptions" style="width: 150px" size="small" />
-              <NSelect key="my-filter-status" v-model:value="myFilterStatus" size="small" style="width: 118px" :options="[{ label: '全部状态', value: 'all' }, { label: '已核', value: 'verified' }, { label: '待核', value: 'pending' }]" />
+              <NSelect key="my-filter-status" v-model:value="myFilterStatus" size="small" style="width: 118px" :options="[{ label: '全部状态', value: 'all' }, { label: '已核', value: 'verified' }, { label: '待核', value: 'pending' }, { label: '存疑', value: 'suspect' }]" />
               <NInput key="my-filter-kw" v-model:value="myKeyword" size="small" clearable placeholder="搜索句子/作者/出处/标签" style="width: 220px" @keyup.enter="myPage = 1; loadMyLines()" />
               <NButton size="small" secondary @click="myPage = 1; loadMyLines()">查询</NButton>
               <span class="muted-sm" style="margin-left: auto">一键核对只处理你本人的待核私有句，不会触碰公共库</span>
@@ -1218,10 +1301,7 @@ onBeforeUnmount(stopGenPolling)
             <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap">
               <NSpace align="center" :size="10">
                 <span style="font-weight: 600; font-size: 13px">本次生成 / 导入写入：</span>
-                <NRadioGroup v-model:value="genTargetScope" size="small" type="button">
-                  <NRadioButton value="mine">我的私有句库（仅自己可见）</NRadioButton>
-                  <NRadioButton v-if="canWrite" value="public">全站公共句库</NRadioButton>
-                </NRadioGroup>
+                <SegmentedSlider v-model="genTargetScope" :items="genTargetScopeItems" />
               </NSpace>
               <span class="muted-sm">{{ genTargetScope === 'mine' ? '产物只进你的私有句库（AI 句默认待核，可用上方一键核对批量核对）；觉得好可再推荐或入公共库。' : '管理员专属：预览勾选后直接写入公共库，可立即 AI 核对转「已核」供全站抽取。' }}</span>
             </div>
@@ -1458,11 +1538,7 @@ onBeforeUnmount(stopGenPolling)
           <NCard size="small" title="我的出句偏好（按当前账号隔离保存）">
             <NForm label-placement="top" size="small">
               <NFormItem label="抽句来源（决定换一句从哪里抽）">
-                <NRadioGroup v-model:value="prefsForm.drawScope">
-                  <NRadioButton value="mix">公共句库 + 我的私有句（混合）</NRadioButton>
-                  <NRadioButton value="mine">只抽我的私有句</NRadioButton>
-                  <NRadioButton value="public">只抽公共句库</NRadioButton>
-                </NRadioGroup>
+                <SegmentedSlider v-model="prefsForm.drawScope" :items="drawScopeItems" />
               </NFormItem>
               <NFormItem label="个人想抽取的「我的分类」（只影响你自己的抽句范围）">
                 <NCheckboxGroup v-model:value="prefsCatIds" class="dl-cat-checks">

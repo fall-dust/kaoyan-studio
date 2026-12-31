@@ -64,7 +64,8 @@ class AuthControllerRegisterMvcTest {
         when(authManager.authenticate(any())).thenReturn(authenticated);
 
         AuthController controller = new AuthController(authManager, mock(PasswordEncoder.class), userMapper,
-                roleMapper, mock(SysPermissionMapper.class), auditService, null, rbacService, limiter);
+                roleMapper, mock(SysPermissionMapper.class), auditService, null, rbacService, limiter,
+                mock(com.kaoyan.studio.modules.account.AccountCancelService.class));
         ReflectionTestUtils.setField(controller, "registrationEnabled", true);
         mvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler())

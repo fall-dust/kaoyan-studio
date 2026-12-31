@@ -79,7 +79,7 @@ class BackgroundTaskServiceTest {
     @Test
     void recentMergesAllKindsWithFilterBeforeLimitAndStateOverrides() {
         login("u1", "study:self");
-        when(dailyService.recentGenTasks(anyInt())).thenReturn(List.of(
+        when(dailyService.recentGenTasks(anyInt(), anyString())).thenReturn(List.of(
                 mapOf("key", "daily-gen-jk1", "kind", "daily_gen_preview", "taskId", "jk1", "status", "SUCCESS",
                         "partial", false, "seen", false, "title", "生成", "finishedAt", "2026-12-30 11:00:00")
         ));

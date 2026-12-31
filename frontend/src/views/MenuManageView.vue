@@ -4,8 +4,9 @@ import type { VNodeChild } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   NTree, NButton, NModal, NForm, NFormItem, NInput, NSelect, NSpace, NTag, NSwitch,
-  NRadioGroup, NRadioButton, NAlert, NTooltip, NDropdown, useMessage,
+  NAlert, NTooltip, NDropdown, useMessage,
 } from 'naive-ui'
+import SegmentedSlider from '@/components/SegmentedSlider.vue'
 import AppEmpty from '@/components/AppEmpty.vue'
 import type { TreeOption, TreeDropInfo } from 'naive-ui'
 import { sysApi, viewApi } from '@/api'
@@ -514,6 +515,15 @@ async function confirmRemoveMenu() {
 // ================= 编辑弹窗 =================
 const showModal = ref(false)
 const editForm = ref<any>({})
+const nodeTypeItems = [
+  { value: 'PAGE', label: '可点击菜单项' },
+  { value: 'GROUP', label: '分组目录' },
+]
+const targetKindItems = [
+  { value: 'view', label: '挂载视图' },
+  { value: 'system', label: '系统内置页面' },
+  { value: 'url', label: '自定义路径' },
+]
 const editRawCfg = ref<any>({})
 const mountModalShow = ref(false)
 const mountPresetView = ref<any | null>(null)
@@ -721,7 +731,9 @@ function openMountModal(v?: any | null, parentId?: number | null) {
           </NSpace>
         </div>
         <div class="mm-tree-body">
+          <!-- 无节点时不渲染 NTree，避免它自带的「无数据」插画与下方 AppEmpty 叠加成两个空标记 -->
           <NTree
+            v-if="treeData.length"
             v-model:expanded-keys="expandedKeys"
             :data="treeData"
             :draggable="(canEditSpace || canUseLibrary) && rowDragEnabled"
@@ -735,7 +747,7 @@ function openMountModal(v?: any | null, parentId?: number | null) {
             @dragend="() => { draggingKey = null; rowDragEnabled = false }"
             @drop="onTreeDrop"
           />
-          <AppEmpty v-if="!treeData.length && !loading" description="该空间暂无菜单节点，点击右上角「新建分组」或「挂载视图」创建" style="padding:40px 0" />
+          <AppEmpty v-else-if="!loading" description="该空间暂无菜单节点，点击右上角「新建分组」或「挂载视图」创建" style="padding:40px 0" />
         </div>
         <div class="mm-tree-foot">
           操作提示：点击分组名称或小箭头展开/收起；按住名称左侧手柄拖拽排序或移入同层分组（公共骨架在前，「我的」个人菜单在后，互不干扰）
@@ -782,10 +794,7 @@ function openMountModal(v?: any | null, parentId?: number | null) {
       <NForm label-placement="top">
         <div style="display:grid; grid-template-columns: 1.2fr 1fr; gap:12px">
           <NFormItem label="节点类型">
-            <NRadioGroup v-model:value="editForm.nodeType" :disabled="!!editForm.id">
-              <NRadioButton value="PAGE">可点击菜单项</NRadioButton>
-              <NRadioButton value="GROUP">分组目录</NRadioButton>
-            </NRadioGroup>
+            <SegmentedSlider v-model="editForm.nodeType" :items="nodeTypeItems" :disabled="!!editForm.id" />
           </NFormItem>
           <NFormItem label="菜单所属空间" :feedback="editForm.id ? '已有菜单不跨空间迁移，避免子菜单归属错乱' : ''">
             <NSelect v-model:value="editForm.subsystemId" :options="editForm.scopeType === 'USER' ? subsystemOptions : writableSubsystemOptions" :disabled="!!editForm.id" @update:value="() => { editForm.parentId = null }" />
@@ -805,11 +814,7 @@ function openMountModal(v?: any | null, parentId?: number | null) {
 
         <template v-if="editForm.nodeType === 'PAGE'">
           <NFormItem label="菜单项点击后打开什么？">
-            <NRadioGroup v-model:value="editForm.targetKind">
-              <NRadioButton value="view">挂载视图</NRadioButton>
-              <NRadioButton value="system">系统内置页面</NRadioButton>
-              <NRadioButton value="url">自定义路径</NRadioButton>
-            </NRadioGroup>
+            <SegmentedSlider v-model="editForm.targetKind" :items="targetKindItems" />
           </NFormItem>
           <NFormItem v-if="editForm.targetKind === 'view'" label="选择要挂载的视图（菜单只是快捷方式：URL 使用视图数字 ID，可多处挂载并共享同一张卷）">
             <NSelect :value="editForm.viewKey || null" :options="editViewOptions" filterable placeholder="搜索视图名称…" @update:value="onPickView" />

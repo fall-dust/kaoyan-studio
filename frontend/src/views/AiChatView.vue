@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { NAlert, NButton, NInput, NSpace, NSpin, NModal, NList, NListItem, NSelect, NTag, useMessage } from 'naive-ui'
+import { NAlert, NButton, NInput, NSpace, NSpin, NModal, NList, NListItem, NSelect, NSwitch, NTag, useMessage } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
-import { aiApi, viewApi } from '@/api'
+import { aiApi, aiActionApi, undoApi, viewApi } from '@/api'
 import { buildViewGroupOptions } from '@/utils/viewScope'
 import MarkdownView from '@/components/MarkdownView.vue'
 import AppIcon from '@/components/AppIcon.vue'
@@ -31,6 +31,79 @@ const streaming = ref(false)
 const streamText = ref('')
 const scrollRef = ref<HTMLElement | null>(null)
 let evtSource: EventSource | null = null
+const pendingActions = ref<any[]>([])
+/** 知识库开关：关闭后本轮对话不检索、不注入引用（与后端 useKnowledge 对齐） */
+const useKnowledge = ref(localStorage.getItem('ks.ai.useKnowledge') !== '0')
+function persistUseKnowledge(v: boolean) {
+  useKnowledge.value = v
+  localStorage.setItem('ks.ai.useKnowledge', v ? '1' : '0')
+}
+
+/** 消息携带的引用来源与 AI 操作回执（流式时存内存，刷新后读 meta_json） */
+function metaOf(m: any): { citations: any[]; actions: any[] } {
+  if (!m) return { citations: [], actions: [] }
+  if (m.citations || m.actions) return { citations: m.citations || [], actions: m.actions || [] }
+  if (m.meta) {
+    try {
+      const parsed = typeof m.meta === 'string' ? JSON.parse(m.meta) : m.meta
+      return { citations: parsed?.citations || [], actions: parsed?.actions || [] }
+    } catch { return { citations: [], actions: [] } }
+  }
+  return { citations: [], actions: [] }
+}
+
+function citeLabel(c: any) {
+  if (c.refType === 'QUESTION') return `题目 ${c.refName || c.docTitle}`
+  if (c.refType === 'NOTE') return `笔记《${c.refName || c.docTitle}》`
+  if (c.refType === 'STATS') return '学习画像'
+  return `文档《${c.docTitle}》${c.heading ? ' · ' + c.heading : ''}`
+}
+
+function openCitation(c: any) {
+  if (c.refType === 'QUESTION' && c.refId) router.push({ path: '/bank-admin', query: { qid: c.refId } })
+  else if (c.refType === 'NOTE') router.push('/notes')
+  else if (c.docId) router.push(`/kb/docs/${c.docId}`)
+}
+
+async function confirmAction(action: any) {
+  try {
+    const res: any = await aiActionApi.execute(action.key, action.args || {}, true, activeId.value || undefined)
+    action.needConfirm = false
+    action.ok = !!res?.ok
+    action.undoBatchCode = res?.undoBatchCode || null
+    action.result = res?.result
+    if (!res?.ok) message.error(res?.error || '执行失败')
+    else message.success(`${action.title || action.key} 已执行${res?.undoBatchCode ? '，可点撤销' : ''}`)
+  } catch (e: any) {
+    message.error(e?.message || '执行失败')
+  }
+}
+
+async function undoAction(batchCode: string) {
+  try {
+    await undoApi.undo(batchCode)
+    message.success('已撤销本次 AI 操作')
+  } catch (e: any) {
+    message.error(e?.message || '撤销失败')
+  }
+}
+
+/** 补偿动作：如「撤回共享包」后用「重新上架」恢复 */
+async function runRevert(action: any) {
+  const revert = action?.result?.revert
+  if (!revert?.key) return
+  try {
+    const res: any = await aiActionApi.execute(revert.key, revert.args || {}, true, activeId.value || undefined)
+    if (res?.ok) {
+      action.reverted = true
+      message.success(`已${revert.label || '恢复'}`)
+    } else {
+      message.error(res?.error || '恢复失败')
+    }
+  } catch (e: any) {
+    message.error(e?.message || '恢复失败')
+  }
+}
 
 const views = ref<any[]>([])
 const NONE_CTX = '__none__'
@@ -153,10 +226,14 @@ async function send() {
   // 启动 SSE 流式接收助手回复
   streaming.value = true
   streamText.value = ''
+  pendingActions.value = []
   messages.value.push({ id: 'ai-stream', role: 'assistant', content: '' })
   scrollBottom()
 
-  evtSource = new EventSource(`/api/ai/chat/stream?sessionId=${sid}`)
+  evtSource = new EventSource(`/api/ai/chat/stream?sessionId=${sid}&useKnowledge=${useKnowledge.value ? 'true' : 'false'}`)
+  evtSource.addEventListener('actions', (ev: MessageEvent) => {
+    try { pendingActions.value = JSON.parse(ev.data)?.actions || [] } catch { /* 忽略解析失败 */ }
+  })
   evtSource.addEventListener('delta', (ev: MessageEvent) => {
     try {
       const data = JSON.parse(ev.data)
@@ -171,15 +248,25 @@ async function send() {
   evtSource.addEventListener('done', (ev: MessageEvent) => {
     let finalContent = streamText.value
     let stoppedByServer = false
+    let citations: any[] = []
+    let actions: any[] = pendingActions.value
     if (ev && ev.data) {
       try {
         const d = JSON.parse(ev.data)
         if (d.content) finalContent = d.content
         stoppedByServer = !!d.stopped
+        citations = d.citations || []
+        if (Array.isArray(d.actions) && d.actions.length) actions = d.actions
       } catch {}
     }
     const last = messages.value[messages.value.length - 1]
-    if (last && last.id === 'ai-stream') { last.id = 'done-' + Date.now(); last.content = finalContent }
+    if (last && last.id === 'ai-stream') {
+      last.id = 'done-' + Date.now()
+      last.content = finalContent
+      last.citations = citations
+      last.actions = actions
+    }
+    pendingActions.value = []
     streaming.value = false
     evtSource?.close()
     evtSource = null
@@ -274,6 +361,10 @@ function scrollBottom() {
             @update:value="changeContext"
           />
           <NTag v-if="currentContextVal !== NONE_CTX" size="tiny" type="success" :bordered="false">已注入题目/视图上下文</NTag>
+          <label class="kb-toggle" title="关闭后回答不再检索知识库，也不带引用来源">
+            <NSwitch size="small" :value="useKnowledge" @update:value="persistUseKnowledge" />
+            <span>知识库</span>
+          </label>
         </div>
         <div ref="scrollRef" class="msg-scroll">
           <NSpin :show="loadingMsg">
@@ -283,6 +374,24 @@ function scrollBottom() {
                   <div class="msg-role">{{ m.role === 'user' ? '我' : '书斋 AI' }}</div>
                   <MarkdownView v-if="m.role !== 'user'" :text="m.content" />
                   <div v-else style="white-space:pre-wrap; line-height:1.65">{{ m.content }}</div>
+                  <div v-if="m.role !== 'user' && metaOf(m).actions.length" class="ai-actions">
+                    <div v-for="(a, ai) in metaOf(m).actions" :key="ai" class="ai-action">
+                      <span class="ai-action-name">{{ a.title || a.key }}</span>
+                      <NTag size="tiny" :bordered="false" :type="a.ok === false ? 'error' : a.needConfirm ? 'warning' : 'success'">
+                        {{ a.ok === false ? '失败' : a.needConfirm ? '待确认' : '已执行' }}
+                      </NTag>
+                      <span v-if="a.preview?.summary" class="ai-action-sum">{{ a.preview.summary }}</span>
+                      <span v-else-if="a.error" class="ai-action-sum">{{ a.error }}</span>
+                      <NButton v-if="a.needConfirm" size="tiny" type="primary" @click="confirmAction(a)">确认执行</NButton>
+                      <NButton v-if="a.undoBatchCode" size="tiny" text type="error" @click="undoAction(a.undoBatchCode)">撤销</NButton>
+                      <NButton v-if="a.result?.revert && !a.reverted" size="tiny" secondary @click="runRevert(a)">{{ a.result.revert.label || '恢复' }}</NButton>
+                    </div>
+                  </div>
+                  <div v-if="m.role !== 'user' && metaOf(m).citations.length" class="ai-cites">
+                    <button v-for="c in metaOf(m).citations" :key="c.no" class="ai-cite" @click="openCitation(c)">
+                      <span class="ai-cite-no">{{ c.no }}</span>{{ citeLabel(c) }}
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -347,6 +456,7 @@ function scrollBottom() {
 .s-btn.del:hover { color: var(--accent); }
 .chat-col { display: flex; flex-direction: column; min-height: 0; }
 .chat-context-bar { display: flex; align-items: center; gap: 10px; padding: 10px 20px; border-bottom: 1px solid var(--border-soft); background: var(--paper-card); }
+.kb-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-muted); white-space: nowrap; cursor: pointer; user-select: none; }
 .msg-scroll { flex: 1; overflow-y: auto; padding: 20px 24px; }
 .draft-welcome { padding: 40px 0; }
 .msg-flow { display: flex; flex-direction: column; gap: 16px; }
@@ -357,6 +467,23 @@ function scrollBottom() {
 .msg-bubble.user { background: var(--brand); color: var(--on-brand); }
 .msg-bubble.user .msg-role { color: var(--on-brand); opacity: .78; }
 .msg-role { font-size: 11px; color: var(--brand); font-weight: 600; margin-bottom: 6px; }
+.ai-actions { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.ai-action {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 7px 10px; border-radius: var(--radius-sm);
+  background: var(--paper-card); border: 1px solid var(--border-soft);
+}
+.ai-action-name { font-size: 12.5px; color: var(--ink-primary); font-weight: 500; }
+.ai-action-sum { font-size: 11.5px; color: var(--ink-muted); }
+.ai-cites { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px; }
+.ai-cite {
+  display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+  border: 1px solid var(--brand-border); background: var(--brand-soft);
+  color: var(--brand); font-size: 11.5px; padding: 3px 9px; border-radius: var(--radius-pill);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+.ai-cite:hover { transform: translateY(-1px); }
+.ai-cite-no { font-family: var(--font-serif); font-size: 11px; opacity: .85; }
 .input-bar { border-top: 1px solid var(--border-soft); padding: 14px 20px; }
 @media (max-width: 900px) { .chat-layout { grid-template-columns: 1fr; } .session-col { display: none; } }
 </style>

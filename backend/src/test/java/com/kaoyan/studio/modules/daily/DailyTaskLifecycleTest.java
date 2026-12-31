@@ -68,6 +68,9 @@ class DailyTaskLifecycleTest {
         login("u1");
         when(jdbc.queryForList(argThat(s -> s != null && s.contains("SELECT status FROM studio_daily_gen_job")), any(Object[].class)))
                 .thenReturn(List.of(mapOf("status", "RUNNING")));
+        // 主行 CAS 置 CANCELLED 需命中 1 行，否则会被「任务已结束」的并发保护拦下
+        when(jdbc.update(argThat(s -> s != null && s.contains("SET status='CANCELLED'")), any(Object[].class)))
+                .thenReturn(1);
         dailyService.cancelGenJob("jk-1");
         verify(jdbc).update(argThat(s -> s != null && s.contains("SET status='CANCELLED'")
                         && s.contains("WHERE uid=? AND job_key=? AND status='RUNNING'")),
@@ -225,6 +228,62 @@ class DailyTaskLifecycleTest {
         assertEquals("FAILED", jobStatus.get());
         assertEquals("AI 网关 502 超时", errRef.get());
         verify(aiEngine, times(3)).callRich(any(), any(), any(), anyList(), anyBoolean(), any());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void nextReturnsImmediatelyWhileHomeAiSupplementRunsInBackground() throws Exception {
+        login("u1");
+        when(holder.activeProvider()).thenReturn(cfg);
+        when(jdbc.update(anyString(), any(Object[].class))).thenReturn(1);
+        when(jdbc.queryForObject(argThat(s -> s != null && s.contains("SELECT cat_seeded")), eq(Integer.class), any(Object[].class)))
+                .thenReturn(1);
+        when(jdbc.queryForObject(argThat(s -> s != null && s.contains("COALESCE(MAX(seq),0)")), eq(Integer.class), any(Object[].class)))
+                .thenReturn(0);
+        when(jdbc.queryForObject(argThat(s -> s != null && s.contains("SELECT LAST_INSERT_ID()")), eq(Long.class)))
+                .thenReturn(77L);
+        Map<String, Object> prefRow = mapOf("gen_every", 1, "comment_enabled", 0, "auto_check_daily", 0,
+                "draw_scope", "mix", "cat_seeded", 1, "draw_tick", 0L, "gen_cursor", 0);
+        when(jdbc.queryForMap(anyString(), any(Object[].class))).thenReturn(prefRow);
+
+        Map<String, Object> drawRow = mapOf("draw_id", 77L, "draw_date", "2026-05-01", "seq", 1, "tick", 1L,
+                "from_source", "library", "draw_comment", "", "comment_tried", 0,
+                "id", 55L, "uid", "u1", "category_code", "x", "category_label", "X", "text", "已有原句",
+                "verified", 1, "origin", "manual", "tags", "", "check_note", "", "recommend_status", "none");
+        when(jdbc.queryForList(anyString(), any(Object[].class))).thenAnswer(inv -> {
+            String sql = inv.getArgument(0);
+            if (sql.contains("FROM studio_daily_category")) {
+                return List.of(mapOf("code", "x", "label", "X"));
+            }
+            if (sql.contains("FROM studio_daily_draw d JOIN studio_daily_line l")) {
+                return sql.contains("AND d.draw_date=?") ? List.of() : List.of(drawRow);
+            }
+            if (sql.contains("FROM studio_daily_line WHERE category_code=? AND uid=?")) {
+                return List.of(mapOf("id", 55L, "nh", "n1"));
+            }
+            return List.of();
+        });
+
+        AtomicBoolean aiStarted = new AtomicBoolean(false);
+        java.util.concurrent.CountDownLatch releaseAi = new java.util.concurrent.CountDownLatch(1);
+        when(promptService.renderForLearner(eq("daily_generate"), anyMap(), anyString(), anyBoolean()))
+                .thenReturn(new PromptService.RenderedPrompt(1L, 1L, 1, "daily_generate", "sys", "usr"));
+        when(aiEngine.callRich(any(), any(), any(), anyList(), anyBoolean(), any())).thenAnswer(inv -> {
+            aiStarted.set(true);
+            releaseAi.await(5, java.util.concurrent.TimeUnit.SECONDS);
+            return new AiEngine.RichChatResult("{\"items\":[]}", null, "stop", false, "m");
+        });
+
+        long started = System.currentTimeMillis();
+        Map<String, Object> result = dailyService.next("u1", true);
+        long elapsed = System.currentTimeMillis() - started;
+
+        assertTrue(elapsed < 1500, "换一句不得等待后台 AI 现写，实际耗时 " + elapsed + "ms");
+        assertEquals("library", ((Map<?, ?>) result.get("draw")).get("from"));
+        assertEquals(Boolean.TRUE, result.get("genQueued"));
+        for (int i = 0; i < 60 && !aiStarted.get(); i++) Thread.sleep(20);
+        assertTrue(aiStarted.get(), "AI 现写应转到后台线程继续执行，而不是被丢弃");
+        releaseAi.countDown();
     }
 
     @Test

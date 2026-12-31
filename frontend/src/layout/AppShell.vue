@@ -19,6 +19,7 @@ import UndoBar from '@/components/UndoBar.vue'
 import BackgroundTaskBar from '@/components/BackgroundTaskBar.vue'
 import SpaceFormModal from '@/components/SpaceFormModal.vue'
 import MountViewToMenuModal from '@/components/MountViewToMenuModal.vue'
+import GlobalAssistant from '@/components/GlobalAssistant.vue'
 import SideMenuBranch from './SideMenuBranch.vue'
 
 const route = useRoute()
@@ -104,52 +105,116 @@ function subScope(sid?: number | null): string | null {
   return null
 }
 
-/* ================= 空间切换（完全保留原有 scope / space / 同类页保持逻辑） ================= */
+/* ================= 空间切换（每个空间记住「上次所在页」） ================= */
+/** 空间上下文变量：由进入空间时按该空间 env 重新注入，不随「上次位置」一起存取 */
+const SPACE_CTX_KEYS = ['scope', 'space', 'cat']
+/** 跨空间通用页：不属于任何空间的「上次位置」，进出空间时不记忆也不恢复 */
+const SPACE_NEUTRAL_PATHS = ['/', '/favorites', '/notes', '/theme', '/system', '/bank-admin',
+  '/shared', '/subject-type-admin', '/report-center', '/logs', '/menus']
+const SPACE_LAST_PREFIX = 'studio_space_last_'
+
+function isSpaceNeutralPath(p: string) {
+  return SPACE_NEUTRAL_PATHS.includes(p) || p.startsWith('/ai/')
+}
+
+/** 记录当前空间所在页（离开空间前先记一次，空间内正常跳转也会记） */
+function recordSpaceLastPath() {
+  const sid = Number(app.activeSubsystemId || 0)
+  if (!sid) return
+  const path = route.path
+  if (!path || isSpaceNeutralPath(path)) return
+  const query: Record<string, string> = {}
+  for (const [k, v] of Object.entries(route.query)) {
+    if (SPACE_CTX_KEYS.includes(k)) continue
+    const sv = Array.isArray(v) ? v[0] : v
+    if (sv != null && String(sv) !== '') query[k] = String(sv)
+  }
+  try {
+    localStorage.setItem(SPACE_LAST_PREFIX + sid, JSON.stringify({ path, query, at: Date.now() }))
+  } catch { /* 隐私模式忽略 */ }
+}
+
+/** 取回该空间的「上次所在页」；研习卷等带 id 的页面若已失效则视为没有记录 */
+function restoreSpaceLastPath(sid: number): { path: string; query: Record<string, string> } | null {
+  try {
+    const raw = localStorage.getItem(SPACE_LAST_PREFIX + sid)
+    if (!raw) return null
+    const o = JSON.parse(raw)
+    const path = String(o?.path || '')
+    if (!path.startsWith('/') || isSpaceNeutralPath(path)) return null
+    if (path.startsWith('/view/')) {
+      const key = path.slice('/view/'.length).split('/')[0]
+      if (!key) return null
+      // 与研习卷路由同口径：地址里的段既可能是视图 id 也可能是 viewKey；
+      // 视图清单未加载成功时不做删除判定，避免整片记录失效
+      if (allViews.value.length && !allViews.value.some(v => String(v.id) === key || String(v.viewKey) === key)) return null
+    }
+    const query: Record<string, string> = {}
+    if (o?.query && typeof o.query === 'object' && !Array.isArray(o.query)) {
+      for (const [k, v] of Object.entries(o.query)) {
+        if (SPACE_CTX_KEYS.includes(k)) continue
+        if (typeof v === 'string' && v !== '') query[k] = v
+      }
+    }
+    return { path, query }
+  } catch { return null }
+}
+
 function onSpaceChange(sid: number | null) {
+  // 先按「当前（旧）空间」记下离开前的所在页，否则切换后空间 id 已变、旧位置就丢了
+  recordSpaceLastPath()
   app.activeSubsystemId = sid ?? null
   const code = subCode(sid)
   const scope = subScope(sid)
-  const next: Record<string, any> = { ...route.query }
-  delete next.scope
-  delete next.space
-  delete next.cat
-  let targetPath = route.path
   const name = app.subsystems.find((x: any) => x.id === sid)?.name || code || ''
   message.destroyAll()
+  // 切空间后自动展开菜单面板，让用户立即看到该空间菜单树
+  panelOpen.value = true
 
   if (!sid || !code) {
-    message.info('已进入全部空间（总览）')
+    // 全部空间（总览）：保持当前同类页，只摘掉空间上下文变量；研习卷按空间隔离，回首页
+    const next: Record<string, any> = { ...route.query }
+    SPACE_CTX_KEYS.forEach(k => { delete next[k] })
+    let targetPath = route.path
     if (targetPath.startsWith('/view/')) targetPath = '/'
-  } else if (scope) {
-    next.scope = scope
-    const nonSpacePaths = ['/favorites', '/notes', '/theme', '/system', '/bank-admin', '/shared', '/subject-type-admin', '/report-center', '/logs', '/menus']
-    if (nonSpacePaths.includes(targetPath) || targetPath.startsWith('/view/')) {
-      const firstUrl = firstLeafUrlFromTree(spaceDrawerTree.value)
-      if (firstUrl) {
-        const u = new URL(firstUrl, window.location.origin)
-        targetPath = u.pathname
-        u.searchParams.forEach((v, k) => { next[k] = v })
-      } else {
-        targetPath = '/my'
-      }
-    }
-    next.scope = scope
-    message.success(`已进入「${name}」空间`)
-  } else {
+    message.info('已进入全部空间（总览）')
+    router.replace({ path: targetPath, query: next }).catch(() => {})
+    return
+  }
+
+  // 进入具体空间：优先回到该空间上次所在页，其次空间菜单首个可用入口，最后按有无科目范围兜底
+  const last = restoreSpaceLastPath(Number(sid))
+  let targetPath = last?.path || ''
+  const next: Record<string, any> = { ...(last?.query || {}) }
+  if (!targetPath) {
     const firstUrl = firstLeafUrlFromTree(spaceDrawerTree.value)
     if (firstUrl) {
       const u = new URL(firstUrl, window.location.origin)
       targetPath = u.pathname
       u.searchParams.forEach((v, k) => { next[k] = v })
     } else {
-      targetPath = '/views'
+      targetPath = scope ? '/my' : '/views'
     }
-    next.space = code
-    message.success(`已进入「${name}」空间`)
   }
-  // 切空间后自动展开菜单面板，让用户立即看到该空间菜单树
-  panelOpen.value = true
+  // 空间上下文变量始终以当前空间为准，避免沿用上次其他空间留下的 scope/space
+  SPACE_CTX_KEYS.forEach(k => { delete next[k] })
+  if (scope) next.scope = scope
+  else next.space = code
+
   router.replace({ path: targetPath, query: next }).catch(() => {})
+  message.success(`已进入「${name}」空间`)
+}
+
+// 空间内任意跳转都更新该空间的「上次所在页」；post 刷新，等按路由反推空间的修正先完成再记录
+watch(() => route.fullPath, () => recordSpaceLastPath(), { flush: 'post' })
+
+/** 左上角书斋首页：回到全站首页并进入「全部空间总览」，不隶属任何空间 */
+function goOverviewHome() {
+  recordSpaceLastPath()
+  message.destroyAll()
+  app.activeSubsystemId = null
+  panelOpen.value = true
+  router.push({ path: '/', query: {} }).catch(() => {})
 }
 
 function syncSubFromUrlScope() {
@@ -165,12 +230,59 @@ function syncSubFromUrlScope() {
 }
 watch(() => route.query.scope, () => syncSubFromUrlScope())
 
+/**
+ * 按当前路由反推所属空间：直接打开 /kb、/ai/chat 这类深层地址（刷新、分享链接）时，
+ * 顶栏与左侧菜单必须切到该路由所属的空间，否则会沿用上次的空间导致「菜单显示的是别的空间」。
+ */
+function menuPathOf(m: any): string {
+  const to = menuNodeToUrl(m)
+  return to ? to.split('?')[0] : ''
+}
+function routeHitsPath(p: string) {
+  return !!p && (route.path === p || route.path.startsWith(p + '/'))
+}
+
+function syncSubFromRoute() {
+  // 书斋首页是全站页面，不属于任何空间的菜单树：停在首页时保持「全部空间总览」，不参与空间反推
+  if (route.path === '/') return
+  const flat = (app.flatMenus || []) as any[]
+  const cur = Number(app.activeSubsystemId || 0)
+  // 同一路径常被多个空间挂载（学习中心、错题、统计…）：当前空间也有这个菜单时保持不动。
+  // 否则切到别的空间后落到这类共用页面会被「反推」抢回上一个空间，空间位置记忆也会记到错误的空间名下。
+  if (cur && flat.some(m => !m.hidden && Number(m.subsystemId) === cur && routeHitsPath(menuPathOf(m)))) return
+  const wantScope = String(route.query.scope || '')
+  const wantSpace = String(route.query.space || '')
+  let best: any = null
+  let bestScore = -1
+  for (const m of flat) {
+    if (m.hidden) continue
+    const to = menuNodeToUrl(m)
+    if (!to) continue
+    const p = to.split('?')[0]
+    if (!routeHitsPath(p)) continue
+    // 路径越精确越优先；URL 上的 scope / space 与该菜单一致时直接胜出（同一路径跨空间的唯一可靠线索）
+    const sp = new URLSearchParams(to.split('?')[1] || '')
+    const bonus = (sp.get('scope') && sp.get('scope') === wantScope ? 1000 : 0)
+      + (sp.get('space') && sp.get('space') === wantSpace ? 1000 : 0)
+    const score = p.length + bonus
+    if (score > bestScore) {
+      bestScore = score
+      best = m
+    }
+  }
+  if (best?.subsystemId && cur !== Number(best.subsystemId)) {
+    app.activeSubsystemId = best.subsystemId
+  }
+}
+watch(() => route.path, () => syncSubFromRoute())
+
 onMounted(async () => {
   refreshDictCatalog(true)
   const savedSid = Number(localStorage.getItem('studio_active_sub') || '0')
   await app.loadNav()
   if (savedSid && app.subsystems.some(s => s.id === savedSid)) app.activeSubsystemId = savedSid
   syncSubFromUrlScope()
+  syncSubFromRoute()
   app.loadBanks().catch(() => {})
   app.startUndoPolling()
   app.startBackgroundTaskPolling()
@@ -218,6 +330,11 @@ function resolveMenuRoute(viewKey?: string | null, subsystemId?: number | null) 
     'ai-workshop': '/ai/studio',
     'ai-prompts': '/ai/prompts',
     'ai-chat': '/ai/chat',
+    'kb-home': '/kb',
+    'kb-docs': '/kb/docs',
+    'kb-search': '/kb/search',
+    'kb-sync': '/kb/sync',
+    'kb-system': '/kb/system',
   }
   if (fixed[viewKey]) return fixed[viewKey]
   if (viewKeySet.value.has(viewKey)) {
@@ -295,12 +412,29 @@ function firstLeafUrlFromTree(nodes: TreeOption[]): string | null {
   }
   return null
 }
+/** 全部菜单可跳转路径（不含查询串）：用于「最长前缀优先」判定 */
+const menuPathList = computed<string[]>(() => {
+  const set = new Set<string>()
+  for (const m of (app.flatMenus || []) as any[]) {
+    if (m.hidden) continue
+    const to = menuNodeToUrl(m)
+    if (!to) continue
+    const p = to.split('?')[0]
+    if (p) set.add(p)
+  }
+  return Array.from(set)
+})
 function isRailActive(to: string) {
   if (!to) return false
   const [p, qs] = to.split('?')
   if (p === '/') return route.path === '/'
   const pathMatch = route.path === p || route.path.startsWith(p + '/')
   if (!pathMatch) return false
+  // 最长前缀优先：/kb 与 /kb/docs 这类嵌套菜单只允许最精确的一项高亮
+  if (route.path !== p
+    && menuPathList.value.some((x) => x.length > p.length && (route.path === x || route.path.startsWith(x + '/')))) {
+    return false
+  }
   if (p === '/ai/chat' && route.path.startsWith('/ai/')) return true
   const sp = new URLSearchParams(qs || '')
   const wantScope = sp.get('scope')
@@ -785,11 +919,11 @@ function doSearch() {
     <aside class="space-rail" data-testid="space-rail">
       <NTooltip placement="right">
         <template #trigger>
-          <div class="sr-logo" :class="{ active: !app.activeSubsystemId }" data-testid="logo-home" @click="router.push('/')">
+          <div class="sr-logo" :class="{ active: !app.activeSubsystemId && route.path === '/' }" data-testid="logo-home" @click="goOverviewHome">
             <span class="seal">研</span>
           </div>
         </template>
-        考研书斋首页 / 全部空间总览
+        书斋首页（全部空间总览）
       </NTooltip>
       <div class="sr-div"></div>
 
@@ -994,7 +1128,11 @@ function doSearch() {
             </NResult>
           </div>
         </template>
-        <router-view v-else />
+        <router-view v-else v-slot="{ Component }">
+          <Transition name="page" mode="out-in">
+            <component :is="Component" :key="route.path" />
+          </Transition>
+        </router-view>
       </main>
     </div>
 
@@ -1105,6 +1243,7 @@ function doSearch() {
       </div>
     </NModal>
     <MountViewToMenuModal v-model:show="mountMenuShow" :preset-sub-id="mountSubId" @saved="onMountSaved" />
+    <GlobalAssistant />
   </div>
 </template>
 

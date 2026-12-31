@@ -3,9 +3,10 @@ import { computed, h, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { DataTableColumns } from 'naive-ui'
 import {
-  NButton, NCard, NDataTable, NEmpty, NInput, NRadioButton, NRadioGroup, NSelect, NSpace, NTag,
+  NButton, NCard, NDataTable, NEmpty, NInput, NSelect, NSpace, NTag,
   NTooltip, useDialog, useMessage,
 } from 'naive-ui'
+import SegmentedSlider from '@/components/SegmentedSlider.vue'
 import { poolApi, questionApi } from '@/api'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
 import { useSpaceParam } from '@/utils/spaceEnv'
@@ -30,6 +31,11 @@ const summaryScope = ref<any | null>(null)
 const summaryLoading = ref(false)
 
 const statusFilter = ref<'IN' | 'OUT' | 'ALL'>('IN')
+const statusFilterItems = [
+  { value: 'IN' as const, label: '在池中' },
+  { value: 'OUT' as const, label: '手动移出' },
+  { value: 'ALL' as const, label: '全部（含已移出）' },
+]
 const stateFilter = ref<string>('')
 const kw = ref('')
 const page = ref(1)
@@ -249,11 +255,7 @@ onMounted(() => { void loadSummary(); void loadList() })
     <NCard>
       <div class="pm-filter-bar">
         <NSpace size="small" align="center" :wrap="true">
-          <NRadioGroup v-model:value="statusFilter" size="small">
-            <NRadioButton value="IN">在池中</NRadioButton>
-            <NRadioButton value="OUT">手动移出</NRadioButton>
-            <NRadioButton value="ALL">全部（含已移出）</NRadioButton>
-          </NRadioGroup>
+          <SegmentedSlider v-model="statusFilter" :items="statusFilterItems" />
           <NSelect v-model:value="stateFilter" :options="stateOptions" size="small" style="width:140px" />
           <NInput v-model:value="kw" size="small" clearable placeholder="搜索题号 / 题干 / 章节" style="width:240px" />
           <span class="pm-sub">共 {{ total }} 题</span>

@@ -41,6 +41,8 @@ class AnswerHistorySessionAttemptMySqlTest {
         SecurityContextHolder.clearContext();
         jdbc.update("DELETE FROM studio_study_session_item WHERE session_id=?", sid);
         jdbc.update("DELETE FROM studio_study_session WHERE id=?", sid);
+        jdbc.update("DELETE FROM studio_view_item WHERE question_id=?", qid);
+        jdbc.update("DELETE FROM studio_view_def WHERE view_key=?", "ahview" + suffix);
         jdbc.update("DELETE FROM studio_practice_attempt WHERE question_id=?", qid);
         jdbc.update("DELETE FROM studio_answer_record WHERE question_id=?", qid);
         jdbc.update("DELETE FROM studio_wrong_pool_item WHERE question_id=?", qid);
@@ -87,6 +89,28 @@ class AnswerHistorySessionAttemptMySqlTest {
         List<Map<String, Object>> hist = historyService.historyOf(uid, qid, 50);
         assertEquals(1, hist.size());
         assertEquals("首刷", String.valueOf(hist.get(0).get("sourceLabel")));
+    }
+
+    @Test
+    void emptySnapshotBatchIsHealedOnLoadAndSave() {
+        // 历史异常版本产出过「批次存在但没有任何条目」的空批次：作答静默丢弃、判卷报未出分。
+        // 载入详情与保存作答时必须按源视图题单自愈出快照条目。
+        seed();
+        long vid = 9_860_000_000L + Math.abs(suffix.hashCode() % 100_000);
+        jdbc.update("INSERT INTO studio_view_def(id, view_key, name, scope_type, uid) VALUES(?,?,?,'USER',?)",
+                vid, "ahview" + suffix, "批次自愈测试视图", uid);
+        jdbc.update("INSERT INTO studio_view_item(view_id, question_id, sort_order) VALUES(?,?,?)", vid, qid, 10);
+        jdbc.update("DELETE FROM studio_study_session_item WHERE session_id=?", sid);
+        jdbc.update("UPDATE studio_study_session SET view_id=?, item_count=0 WHERE id=?", vid, sid);
+        auth();
+
+        Map<String, Object> d = sessionService.detail(sid);
+        assertEquals(1, ((List<?>) d.get("items")).size(), "空快照批次载入详情时应按视图题单自愈出条目");
+
+        sessionService.saveAnswers(sid, List.of(Map.of("questionId", qid, "userAnswer", "C")));
+        assertEquals("C", jdbc.queryForObject(
+                "SELECT user_answer FROM studio_study_session_item WHERE session_id=? AND question_id=?", String.class, sid, qid),
+                "自愈后作答必须真正落库，不能静默丢失");
     }
 
     // ---------------- helpers ----------------

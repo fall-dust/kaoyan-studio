@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NButton, NCheckbox, NFormItem, NInput, NModal, NRadioButton, NRadioGroup, NSpace, useMessage } from 'naive-ui'
+import { NButton, NCheckbox, NFormItem, NInput, NModal, NSpace, useMessage } from 'naive-ui'
+import SegmentedSlider from '@/components/SegmentedSlider.vue'
 
 type VarRow = { name: string; label?: string; required?: boolean; sample?: string }
 
@@ -37,6 +38,17 @@ const jsonMode = ref(false)
 const running = ref(false)
 const result = ref<any>(null)
 const tab = ref<'output' | 'system' | 'user' | 'reasoning'>('output')
+const tabItems = [
+  { value: 'output' as const, label: '模型逐字产出' },
+  { value: 'system' as const, label: '实际发送 System' },
+  { value: 'user' as const, label: '实际发送 User' },
+  { value: 'reasoning' as const, label: '思考过程 reasoning' },
+]
+// 草稿/生效配置切换：标签可由调用方定制
+const useDraftItems = computed(() => [
+  { value: false, label: props.effectiveLabel || '当前生效配置' },
+  { value: true, label: props.draftLabel || '使用草稿模板' },
+])
 const varValues = ref<Record<string, string>>({})
 const imageUrlsText = ref('')
 const localContent = ref('')
@@ -140,10 +152,7 @@ async function copyText(text: string) {
   >
     <div class="psb-box">
       <div class="psb-toolbar">
-        <NRadioGroup v-model:value="useDraft" size="small" type="button">
-          <NRadioButton :value="false">{{ effectiveLabel }}</NRadioButton>
-          <NRadioButton :value="true">{{ draftLabel }}</NRadioButton>
-        </NRadioGroup>
+        <SegmentedSlider v-model="useDraft" :items="useDraftItems" />
         <NSpace size="small" align="center" wrap>
           <NCheckbox v-model:checked="jsonMode">JSON 输出模式</NCheckbox>
           <NButton size="tiny" secondary @click="fillAllSamples">一键填示例值</NButton>
@@ -188,12 +197,7 @@ async function copyText(text: string) {
           模型 <code>{{ result.model }}</code>（{{ result.providerName }}） · 耗时 {{ result.elapsedMs }} ms · finishReason={{ result.finishReason }}
         </div>
         <div class="psb-result-bar">
-          <NRadioGroup v-model:value="tab" size="small" type="button">
-            <NRadioButton value="output">模型逐字产出</NRadioButton>
-            <NRadioButton value="system">实际发送 System</NRadioButton>
-            <NRadioButton value="user">实际发送 User</NRadioButton>
-            <NRadioButton value="reasoning">思考过程 reasoning</NRadioButton>
-          </NRadioGroup>
+          <SegmentedSlider v-model="tab" :items="tabItems" />
           <NButton size="tiny" secondary @click="copyText(tab === 'output' ? result.output : tab === 'system' ? result.renderedSystem : tab === 'user' ? result.renderedUser : result.reasoning)">复制当前展示</NButton>
         </div>
         <pre class="psb-pre">{{ tab === 'output' ? result.output : tab === 'system' ? result.renderedSystem : tab === 'user' ? result.renderedUser : (result.reasoning || '（模型未返回思考过程）') }}</pre>

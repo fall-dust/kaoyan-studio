@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   NButton, NTag, NText, NSkeleton, NAlert, NEmpty, NCollapseTransition, useMessage,
 } from 'naive-ui'
@@ -23,6 +23,39 @@ const showDetail = ref(false)
 const checkingCurrent = ref(false)
 const fbModalShow = ref(false)
 
+// 短评改为后端后台生成：这里做有限次轻量轮询补上，不整页刷新、也不阻塞「换一句」
+let commentTimer: any = null
+function stopCommentPolling() {
+  if (commentTimer) { clearTimeout(commentTimer); commentTimer = null }
+}
+
+function scheduleCommentPoll(drawId: number, attempt = 0) {
+  stopCommentPolling()
+  if (!drawId) return
+  commentTimer = setTimeout(async () => {
+    commentTimer = null
+    try {
+      const r: any = await dailyApi.today()
+      if (data.value?.draw?.id !== drawId) return
+      data.value = r
+      if (r?.draw?.comment || !r?.draw?.commentPending || attempt >= 5) return
+      scheduleCommentPoll(drawId, attempt + 1)
+    } catch {
+      if (attempt < 3) scheduleCommentPoll(drawId, attempt + 1)
+    }
+  }, 1800)
+}
+
+function applyPayload(r: any) {
+  data.value = r
+  genError.value = r?.genError || ''
+  showDetail.value = false
+  // 后台补句只用一次性轻提示，不占卡片版面（常驻提示条会一直挡在句子下方）
+  if (r?.genQueued) message.info('AI 正在后台补一句到「我的专属句库」', { duration: 2200 })
+  if (r?.draw?.commentPending) scheduleCommentPoll(Number(r.draw.id))
+  else stopCommentPolling()
+}
+
 function openFeedback() {
   if (!line.value || line.value.isMine) return
   fbModalShow.value = true
@@ -43,9 +76,7 @@ async function loadToday(silent = false) {
   loadError.value = ''
   try {
     const r: any = await dailyApi.today()
-    data.value = r
-    genError.value = r?.genError || ''
-    showDetail.value = false
+    applyPayload(r)
   } catch (e: any) {
     if (!silent) loadError.value = e?.message || '每日一句加载失败'
   } finally {
@@ -59,9 +90,7 @@ async function nextLine() {
   genError.value = ''
   try {
     const r: any = await dailyApi.next()
-    data.value = r
-    genError.value = r?.genError || ''
-    showDetail.value = false
+    applyPayload(r)
   } catch { /* 全局请求拦截器已弹出错误提示 */ } finally {
     switching.value = false
   }
@@ -86,6 +115,7 @@ function openLibrary() {
 
 watch(() => appStore.dailySavedTick, () => loadToday(true))
 onMounted(() => loadToday())
+onBeforeUnmount(stopCommentPolling)
 </script>
 
 <template>

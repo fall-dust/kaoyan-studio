@@ -14,4 +14,9 @@ public class AiServiceProviderHolder {
     public AiEngine.ProviderConfig activeProvider() {
         return aiService.activeProvider();
     }
+
+    /** 后台线程（无 SecurityContext）按用户显式取激活模型，避免后台任务拿不到请求线程的登录态。 */
+    public AiEngine.ProviderConfig activeProviderForUid(String uid) {
+        return uid == null || uid.isBlank() ? aiService.activeProvider() : aiService.activeProviderForUid(uid);
+    }
 }

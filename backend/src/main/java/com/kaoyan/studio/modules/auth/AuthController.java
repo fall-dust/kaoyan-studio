@@ -53,6 +53,7 @@ public class AuthController {
     private final JdbcTemplate jdbc;
     private final RbacService rbacService;
     private final RegistrationRateLimiter registrationRateLimiter;
+    private final com.kaoyan.studio.modules.account.AccountCancelService accountCancelService;
     private final SecurityContextRepository securityContextRepository = new HttpSessionSecurityContextRepository();
 
     @Value("${kaoyan.auth.max-failed:8}")
@@ -65,7 +66,8 @@ public class AuthController {
     public AuthController(AuthenticationManager authenticationManager, PasswordEncoder passwordEncoder,
                           SysUserMapper userMapper, SysRoleMapper roleMapper, SysPermissionMapper permMapper,
                           AuditService auditService, JdbcTemplate jdbc,
-                          RbacService rbacService, RegistrationRateLimiter registrationRateLimiter) {
+                          RbacService rbacService, RegistrationRateLimiter registrationRateLimiter,
+                          com.kaoyan.studio.modules.account.AccountCancelService accountCancelService) {
         this.authenticationManager = authenticationManager;
         this.passwordEncoder = passwordEncoder;
         this.userMapper = userMapper;
@@ -75,6 +77,7 @@ public class AuthController {
         this.jdbc = jdbc;
         this.rbacService = rbacService;
         this.registrationRateLimiter = registrationRateLimiter;
+        this.accountCancelService = accountCancelService;
     }
 
     @GetMapping({"/api/health", "/api/ping"})
@@ -99,6 +102,12 @@ public class AuthController {
         SysUser existing = userMapper.selectOne(new LambdaQueryWrapper<SysUser>().eq(SysUser::getUsername, body.username()));
         if (existing != null && existing.getLockedUntil() != null && existing.getLockedUntil().isAfter(LocalDateTime.now())) {
             throw new BizException(401, "账号处于锁定中，请稍后再试或联系管理员解锁");
+        }
+        // 注销冷静期已过：先彻底清理数据，再拒绝登录（定时任务之外的第二道保险）
+        if (existing != null && existing.getCancelEffectiveAt() != null
+                && !existing.getCancelEffectiveAt().isAfter(LocalDateTime.now())) {
+            accountCancelService.purgeIfDue(existing.getId());
+            throw new BizException(401, "该账号的注销申请已生效，全部数据已清除，无法再登录");
         }
         Authentication auth;
         try {
@@ -229,6 +238,9 @@ public class AuthController {
         out.put("roles", roleMapper.findRoleCodesByUserId(p.getUid()));
         out.put("mustChange", u != null && Boolean.TRUE.equals(u.getMustChange()));
         out.put("display", dn == null || dn.isBlank() ? p.getUsername() : dn);
+        // 注销冷静期提示：非空表示已申请注销且尚未到期，前端据此展示截止时间与撤销入口
+        out.put("cancelRequestedAt", u != null ? u.getCancelRequestedAt() : null);
+        out.put("cancelEffectiveAt", u != null ? u.getCancelEffectiveAt() : null);
         return out;
     }
 

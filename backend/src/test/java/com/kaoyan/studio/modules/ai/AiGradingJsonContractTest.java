@@ -40,7 +40,8 @@ class AiGradingJsonContractTest {
         JdbcTemplate jdbc = mock(JdbcTemplate.class);
         AuditService auditService = mock(AuditService.class);
         AiServiceProviderHolder holder = mock(AiServiceProviderHolder.class);
-        aiService = new AiService(providerMapper, crypto, engine, promptService, jdbc, new ObjectMapper(), auditService, holder);
+        aiService = new AiService(providerMapper, crypto, engine, promptService, jdbc, new ObjectMapper(), auditService, holder,
+                new KbContextService(mock(com.kaoyan.studio.modules.kb.KbSearchService.class)));
 
         when(promptService.render(anyString(), anyMap()))
                 .thenReturn(new PromptService.RenderedPrompt(1L, 1L, 1, "grade_subjective", "sys", "user"));

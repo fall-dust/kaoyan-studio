@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { NRadioGroup, NRadioButton, NSpin, NModal, NTag, NInput, NButton } from 'naive-ui'
+import { NSpin, NModal, NTag, NInput, NButton } from 'naive-ui'
+import SegmentedSlider from '@/components/SegmentedSlider.vue'
 import AppEmpty from '@/components/AppEmpty.vue'
 import { studyApi } from '@/api'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
@@ -45,6 +46,11 @@ const loading = ref(false)
 const data = ref<any>({ cols: [], years: [], groups: [] })
 const kw = ref('')
 const sortMode = ref<'frequency' | 'order' | 'weak'>('frequency')
+const sortModeItems = [
+  { value: 'frequency' as const, label: '考频优先' },
+  { value: 'order' as const, label: '大纲顺序' },
+  { value: 'weak' as const, label: '薄弱优先' },
+]
 const expandedKeys = ref<string[]>([])
 const cellModal = ref(false)
 const cellInfo = ref<{ title: string; list: any[] } | null>(null)
@@ -203,55 +209,52 @@ function statusMeta(q: any) {
   <div class="page-wrap">
     <div class="page-head">
       <div>
-        <h1 class="page-title">考点章节双向索引</h1>
-        <div class="page-subtitle">纵轴为大纲主章、可展开细考点；横轴按题目来源文本聚合展示（不依赖试卷实体）。单题格数字为题号尾数，多题格显示「N题」，点击格子查看明细</div>
+        <h1 class="page-title">考点索引</h1>
+        <div class="page-subtitle">纵轴为大纲主章（可展开细考点），横轴按题目来源聚合；格内数字为题号尾数，多题为「N题」，点击查看明细</div>
       </div>
-      <NInput v-model:value="kw" size="small" clearable placeholder="搜索主章 / 细考点 / 题号…" style="width:230px" />
+      <div class="kp-head-right">
+        <SegmentedSlider v-model="book" :items="bookOptions" />
+        <NInput v-model:value="kw" size="small" clearable placeholder="搜索主章 / 细考点 / 题号…" style="width:220px" />
+      </div>
     </div>
 
     <div class="paper-card kp-ctrl-card">
-      <div class="kp-ctrl-top">
-        <NRadioGroup v-model:value="book">
-          <NRadioButton v-for="b in bookOptions" :key="b.value" :value="b.value">{{ b.label }}</NRadioButton>
-        </NRadioGroup>
-        <span class="kp-auto-pill">题量来自可见题库 · 判对与得分率仅统计本人作答</span>
-      </div>
-
       <div class="kp-overview">
-        <div class="ov-item"><span class="ov-num">{{ overview.chapters }}</span><span class="ov-lbl">大纲主章</span></div>
-        <div class="ov-sep"></div>
-        <div class="ov-item"><span class="ov-num">{{ overview.total }}</span><span class="ov-lbl">题目数</span></div>
-        <div class="ov-sep"></div>
-        <div class="ov-item"><span class="ov-num">{{ overview.papers }}</span><span class="ov-lbl">覆盖来源</span></div>
-        <div class="ov-sep"></div>
-        <div class="ov-item"><span class="ov-num c-txt-ok">{{ overview.ok }}</span><span class="ov-lbl">判对</span></div>
-        <div class="ov-sep"></div>
-        <div class="ov-item"><span class="ov-num c-txt-bad">{{ overview.bad }}</span><span class="ov-lbl">判错</span></div>
-        <div class="ov-sep"></div>
-        <div class="ov-item"><span class="ov-num">{{ overview.rate === null ? '—' : overview.rate + '%' }}</span><span class="ov-lbl">平均得分率</span></div>
+        <div class="ov-item"><span class="ov-num ks-num">{{ overview.chapters }}</span><span class="ov-lbl">大纲主章</span></div>
+        <div class="ov-sep" />
+        <div class="ov-item"><span class="ov-num ks-num">{{ overview.total }}</span><span class="ov-lbl">题目数</span></div>
+        <div class="ov-sep" />
+        <div class="ov-item"><span class="ov-num ks-num">{{ overview.papers }}</span><span class="ov-lbl">覆盖来源</span></div>
+        <div class="ov-sep" />
+        <div class="ov-item"><span class="ov-num ks-num c-txt-ok">{{ overview.ok }}</span><span class="ov-lbl">判对</span></div>
+        <div class="ov-sep" />
+        <div class="ov-item"><span class="ov-num ks-num c-txt-bad">{{ overview.bad }}</span><span class="ov-lbl">判错</span></div>
+        <div class="ov-sep" />
+        <div class="ov-item"><span class="ov-num ks-num">{{ overview.rate === null ? '—' : overview.rate + '%' }}</span><span class="ov-lbl">平均得分率</span></div>
+        <span class="ui-toolbar-gap" />
+        <span class="kp-auto-pill">判对与得分率仅统计本人作答</span>
       </div>
 
       <div class="kp-ctrl-bottom">
         <div class="kp-ctrl-left">
           <span class="ctrl-lbl">排序</span>
-          <NRadioGroup v-model:value="sortMode" size="small">
-            <NRadioButton value="frequency">考频优先</NRadioButton>
-            <NRadioButton value="order">大纲顺序</NRadioButton>
-            <NRadioButton value="weak">薄弱优先</NRadioButton>
-          </NRadioGroup>
-          <NButton size="small" quaternary @click="expandAll">展开全部细考点</NButton>
-          <NButton size="small" quaternary @click="collapseAll">收起</NButton>
+          <SegmentedSlider v-model="sortMode" :items="sortModeItems" />
+          <NButton size="small" quaternary @click="expandAll">展开细考点</NButton>
+          <NButton size="small" quaternary @click="collapseAll">全部收起</NButton>
         </div>
         <div class="kp-legend">
           <span class="lg"><i class="dot bg-ok"></i>全对</span>
           <span class="lg"><i class="dot bg-bad"></i>有判错</span>
           <span class="lg"><i class="dot bg-part"></i>未判</span>
-          <span class="lg muted">点主章行可展开细考点</span>
         </div>
       </div>
     </div>
 
-    <div class="paper-card kp-matrix-card" style="padding:0">
+    <div class="paper-card kp-matrix-card">
+      <div class="kp-matrix-head">
+        <div class="ui-sec-title"><i class="ui-sec-dot" />章节 × 来源矩阵</div>
+        <span class="muted-sm">共 {{ filteredGroups.length }} 个主章 · 点题干展开细考点，横向滚动查看更多来源</span>
+      </div>
       <NSpin :show="loading">
         <div class="kp-scroll" v-if="filteredGroups.length || loading">
           <table class="kp-table">
@@ -280,7 +283,7 @@ function statusMeta(q: any) {
                       :title="cellTitle(g.cells[col.key])"
                       @click.stop="openCell(g.name, col, g.cells[col.key])"
                     >{{ g.cells[col.key].length === 1 ? qnoText(g.cells[col.key][0]) : g.cells[col.key].length + '题' }}</button>
-                    <span v-else class="cell-dot">·</span>
+                    <span v-else class="cell-dot" aria-hidden="true" />
                   </td>
                   <td class="col-sum">
                     <div class="sum-top"><span>{{ g.total }}题</span><b :class="barClass(g)">{{ rateText(g) }}</b></div>
@@ -301,7 +304,7 @@ function statusMeta(q: any) {
                         :title="cellTitle(ch.cells[col.key])"
                         @click.stop="openCell(ch.name, col, ch.cells[col.key])"
                       >{{ ch.cells[col.key].length === 1 ? qnoText(ch.cells[col.key][0]) : ch.cells[col.key].length + '题' }}</button>
-                      <span v-else class="cell-dot">·</span>
+                      <span v-else class="cell-dot" aria-hidden="true" />
                     </td>
                     <td class="col-sum is-child">
                       <div class="sum-top"><span>{{ ch.total }}题</span><b :class="barClass(ch)">{{ rateText(ch) }}</b></div>
@@ -335,14 +338,17 @@ function statusMeta(q: any) {
 </template>
 
 <style scoped>
+.kp-head-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .kp-ctrl-card { padding: 14px 18px; margin-bottom: 14px; }
-.kp-ctrl-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
 .kp-auto-pill { font-size: 12px; color: var(--ink-muted); background: color-mix(in srgb, var(--brand) 8%, transparent); border: 1px solid color-mix(in srgb, var(--brand) 22%, transparent); padding: 3px 10px; border-radius: 999px; }
-.kp-overview { display: flex; align-items: center; flex-wrap: wrap; gap: 18px; margin: 14px 0 12px; padding: 10px 14px; border-radius: 8px; background: color-mix(in srgb, var(--ink-primary) 3%, transparent); }
+.kp-overview { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; margin-bottom: 12px; padding: 11px 15px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--ink-primary) 3.5%, transparent); }
 .ov-item { display: flex; align-items: baseline; gap: 7px; }
-.ov-num { font-size: 20px; font-weight: 700; color: var(--ink-primary); font-variant-numeric: tabular-nums; }
+.ov-num { font-size: 19px; font-weight: 700; color: var(--ink-primary); }
 .ov-lbl { font-size: 12px; color: var(--ink-muted); }
-.ov-sep { width: 1px; height: 20px; background: var(--border-soft, rgba(128,128,128,.25)); }
+.ov-sep { width: 1px; height: 18px; background: var(--border-soft); }
+
+.kp-matrix-card { padding: 0; overflow: hidden; }
+.kp-matrix-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 12px 16px; border-bottom: 1px solid var(--border-soft); }
 .c-txt-ok { color: var(--st-right-text) !important; }
 .c-txt-bad { color: var(--st-wrong-text) !important; }
 
@@ -355,7 +361,7 @@ function statusMeta(q: any) {
 .dot { width: 9px; height: 9px; border-radius: 3px; display: inline-block; }
 .bg-ok { background: var(--st-right-text); } .bg-bad { background: var(--st-wrong-text); } .bg-part { background: var(--st-part-text); }
 
-.kp-scroll { overflow: auto; max-height: calc(100vh - 310px); border-radius: 10px; }
+.kp-scroll { overflow: auto; max-height: calc(100vh - 336px); }
 .kp-table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 12px; color: var(--ink-primary); }
 .kp-table thead th {
   position: sticky; top: 0; z-index: 4; background: var(--paper-card);
@@ -373,6 +379,7 @@ function statusMeta(q: any) {
 .kp-g-row td { padding: 8px 4px; border-bottom: 1px solid var(--border-soft, rgba(128,128,128,.16)); background: color-mix(in srgb, var(--ink-primary) 2.5%, var(--paper-card)); }
 .kp-g-row td.col-chap { background: color-mix(in srgb, var(--ink-primary) 3%, var(--paper-card)); }
 .kp-g-row:hover td { background: color-mix(in srgb, var(--brand) 6%, var(--paper-card)); }
+.kp-c-row { animation: ks-fade 240ms var(--ease-out) both; }
 .kp-c-row td { padding: 5px 4px; border-bottom: 1px dashed var(--border-soft, rgba(128,128,128,.14)); }
 .kp-c-row:hover td { background: color-mix(in srgb, var(--brand) 4%, var(--paper-card)); }
 .kp-c-row:hover td.col-chap { background: color-mix(in srgb, var(--brand) 4%, var(--paper-card)); }
@@ -398,7 +405,8 @@ function statusMeta(q: any) {
 .cell-chip.c-ok { background: var(--st-right-bg); color: var(--st-right-text); border-color: var(--st-right-border); }
 .cell-chip.c-bad { background: var(--st-wrong-bg); color: var(--st-wrong-text); border-color: var(--st-wrong-border); }
 .cell-chip.c-part { background: var(--st-part-bg); color: var(--st-part-text); border-color: var(--st-part-border); }
-.cell-dot { color: var(--ink-muted); opacity: .3; }
+/* 空单元格不再放「·」占位字符，改为极淡圆点，避免整张矩阵被无用标记塞满 */
+.cell-dot { display: block; width: 4px; height: 4px; margin: 0 auto; border-radius: 50%; background: var(--ink-muted); opacity: .16; }
 
 .sum-top { display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; color: var(--ink-muted); gap: 8px; }
 .sum-top b { font-weight: 600; }

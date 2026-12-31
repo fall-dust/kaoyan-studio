@@ -53,5 +53,17 @@ const activeTab = computed<'drill' | 'manage'>({
 .wc-sub { margin: 0; font-size: 12.5px; color: var(--ink-secondary); line-height: 1.6; }
 .wc-tabs { margin-top: 12px; }
 .wc-tabs :deep(.n-tabs-nav) { width: fit-content; max-width: 100%; margin-bottom: 4px; }
+/* 分段滑块：轨道底色比卡片沉一档 + 内缩留白，选中项白底带阴影，避免浅色主题下看着像两个独立胶囊 */
+.wc-tabs :deep(.n-tabs-rail) {
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--paper-bg-soft);
+  box-shadow: inset 0 0 0 1px var(--border-soft);
+}
+.wc-tabs :deep(.n-tabs-tab) { padding: 3px 14px; border-radius: 7px; font-size: 13px; }
+.wc-tabs :deep(.n-tabs-tab.n-tabs-tab--active) {
+  background: var(--paper-card);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
 .wc-pane { padding-top: 12px; }
 </style>

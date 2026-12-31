@@ -44,10 +44,14 @@ public class GlobalExceptionHandler {
         return ResponseEntity.badRequest().body(ApiResult.fail(400, "请求体格式不正确"));
     }
 
+    @org.springframework.beans.factory.annotation.Value("${spring.servlet.multipart.max-file-size:100MB}")
+    private String maxFileSize;
+
     @ExceptionHandler(org.springframework.web.multipart.MultipartException.class)
     public ResponseEntity<ApiResult<Void>> badMultipart(org.springframework.web.multipart.MultipartException e) {
         if (e instanceof org.springframework.web.multipart.MaxUploadSizeExceededException) {
-            return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE).body(ApiResult.fail(413, "上传文件超出大小限制"));
+            return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE).body(ApiResult.fail(413,
+                    "上传文件超出大小限制（单文件最大 " + maxFileSize + "），请压缩后重试或拆分上传"));
         }
         return ResponseEntity.badRequest().body(ApiResult.fail(400, "上传请求需使用 multipart/form-data 格式"));
     }

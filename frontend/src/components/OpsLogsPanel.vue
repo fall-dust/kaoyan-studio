@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NTabs, NTabPane, NInput, NButton, NSpace, NTag, NSelect, NSpin, NAlert, NSwitch, useMessage } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
-import { auditActionLabel, auditActionTagType } from '@/constants/auditActions'
+import { auditActionLabel, auditActionTagType, auditTargetLabel } from '@/constants/auditActions'
 import { opsApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 
@@ -130,9 +130,12 @@ async function loadAuditOptions() {
   try {
     const list = await opsApi.auditActions()
     auditActionOptions.value = (Array.isArray(list) ? list : []).map((it: any) => {
-      const a = String(it?.action ?? it?.ACTION ?? '')
-      const c = it?.cnt ?? it?.CNT ?? it?.count ?? ''
-      return { label: c !== '' ? `${a}（${c}）` : a, value: a }
+      const a = String(it?.action ?? '')
+      const c = it?.cnt ?? ''
+      const label = auditActionLabel(a)
+      // 选项同时带上中文名与原始动作码：既能按中文搜，也能按 share-pack 这类码搜
+      const shown = label === a ? a : `${label}（${a}）`
+      return { label: c !== '' ? `${shown}（${c}）` : shown, value: a }
     }).filter(x => x.value)
   } catch { /* 下拉选项失败不阻塞审计主查询 */ }
 }
@@ -162,15 +165,27 @@ function resetAudit() {
   loadAudit()
 }
 function fmtTime(v: any) { return v ? String(v).replace('T', ' ').slice(0, 19) : '—' }
+/** 后端统一以 detailJson 下发审计明细，这里只认这一个字段，避免出现两套读取口径。 */
+function auditDetailOf(a: any) { return a?.detailJson ?? null }
+function hasAuditDetail(a: any) {
+  const d = auditDetailOf(a)
+  return d !== null && d !== ''
+}
+function shortValue(v: any) {
+  const s = v !== null && typeof v === 'object' ? JSON.stringify(v) : String(v)
+  return s.length > 120 ? `${s.slice(0, 120)}…` : s
+}
 function detailSummary(a: any) {
-  const d = a.detailJson !== undefined && a.detailJson !== null ? a.detailJson : a.detail
+  const d = auditDetailOf(a)
   if (d == null || d === '') return '—'
-  if (typeof d === 'string') return d
-  if (typeof d === 'object' && typeof d.summary === 'string' && d.summary) return d.summary
-  return JSON.stringify(d)
+  if (typeof d !== 'object') return String(d)
+  const summary = (d as any).summary
+  if (typeof summary === 'string' && summary) return summary
+  const parts = Object.entries(d as Record<string, any>).map(([k, v]) => `${k}: ${shortValue(v)}`)
+  return parts.length ? parts.join(' · ') : '—'
 }
 function prettyDetail(a: any) {
-  const d = a.detailJson !== undefined && a.detailJson !== null ? a.detailJson : a.detail
+  const d = auditDetailOf(a)
   if (d == null) return ''
   return typeof d === 'string' ? d : JSON.stringify(d, null, 2)
 }
@@ -253,10 +268,10 @@ onBeforeUnmount(() => { if (refreshTimer) clearInterval(refreshTimer) })
     <NTabPane v-if="canAudit" key="audit" name="audit" tab="安全审计（支持类型与关键词筛选）">
       <div style="display:flex; gap:10px; margin-bottom:12px; flex-wrap:wrap; align-items:center">
         <NSelect
-          v-model:value="auditAction" size="small" style="width:300px" clearable filterable tag
+          v-model:value="auditAction" size="small" style="width:320px" clearable filterable
           :consistent-menu-width="false"
           :options="auditActionOptions"
-          placeholder="全部操作类型（可下拉选择或输入关键字）"
+          placeholder="全部操作类型（可下拉选择或用中文/动作码搜索）"
           @update:value="searchAudit"
         />
         <NInput v-model:value="auditKeyword" size="small" placeholder="搜索用户名、目标对象或详情内容" style="width:250px" clearable @keyup.enter="searchAudit" @clear="searchAudit" />
@@ -271,14 +286,14 @@ onBeforeUnmount(() => { if (refreshTimer) clearInterval(refreshTimer) })
             <span style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap">
               <NTag size="tiny" :bordered="false" :type="auditActionTagType(a.action)" :title="a.action">{{ auditActionLabel(a.action) }}</NTag>
               <strong>{{ a.username || a.uid }}</strong>
-              <span class="muted-sm" v-if="a.targetType || a.targetId">目标 {{ a.targetType || '—' }}{{ a.targetId ? ' #' + a.targetId : '' }}</span>
+              <span class="muted-sm" v-if="a.targetType || a.targetId">目标 {{ auditTargetLabel(a.targetType) || '—' }}{{ a.targetId ? ' #' + a.targetId : '' }}</span>
             </span>
             <span class="muted-sm">{{ fmtTime(a.createdAt) }} · IP {{ a.ip || '—' }}</span>
           </div>
           <div class="audit-summary" style="margin-top:5px">
             <span>{{ detailSummary(a) }}</span>
             <NButton
-              v-if="a.detailJson !== null && a.detailJson !== undefined && a.detailJson !== ''"
+              v-if="hasAuditDetail(a)"
               size="tiny" quaternary type="primary" style="margin-left:6px"
               @click="toggleAuditDetail(a.id)"
             >{{ expandedAudit[a.id] ? '收起 JSON' : '完整 JSON' }}</NButton>

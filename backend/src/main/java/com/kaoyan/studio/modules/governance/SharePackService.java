@@ -325,7 +325,10 @@ public class SharePackService {
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT display_name, username, avatar_url FROM studio_sys_user WHERE id=?", authorUid);
         Map<String, Object> m = new LinkedHashMap<>();
         if (rows.isEmpty()) {
-            m.put("name", authorUid); m.put("avatar", null);
+            // 作者账号已注销：包已撤回归档，署名退回中性文案而不是裸露墓碑 uid
+            m.put("name", com.kaoyan.studio.modules.account.AccountCancelService.TOMBSTONE_AUTHOR_UID.equals(authorUid)
+                    ? "已注销用户" : authorUid);
+            m.put("avatar", null);
         } else {
             Map<String, Object> r = rows.get(0);
             String dn = r.get("display_name") == null ? "" : String.valueOf(r.get("display_name")).trim();
@@ -473,9 +476,7 @@ public class SharePackService {
             }
             targetBankName = String.valueOf(b.get("name"));
         } else if ("NEW_BANK".equals(targetMode)) {
-            String bn = body.get("bankName") == null ? "" : String.valueOf(body.get("bankName")).trim();
-            if (bn.length() > 120) throw new BizException(400, "题库名称不能超过 120 字");
-            if (bn.isEmpty()) bn = (packTitle.length() > 100 ? packTitle.substring(0, 100) : packTitle) + "（共享引入）";
+            String bn = resolveNewBankName(body, packTitle);
             Bank nb = new Bank();
             nb.setName(bn);
             nb.setKind("CUSTOM");
@@ -512,11 +513,20 @@ public class SharePackService {
         for (Map<String, Object> m : jdbc.queryForList("SELECT id, pack_item_id FROM studio_share_pack_import_item WHERE import_id=?", importId)) {
             mapRowByItem.put(((Number) m.get("pack_item_id")).longValue(), ((Number) m.get("id")).longValue());
         }
+        // 复用题的实际归属库：用于一题一库判断（在其它库则保留原归属，不迁入目标库；未归库则归入目标库）
+        Map<Long, Set<Long>> homesByQid = new HashMap<>();
+        for (ItemPlan p : plans.values()) {
+            if (p.existingLocalId == null || homesByQid.containsKey(p.existingLocalId)) continue;
+            homesByQid.put(p.existingLocalId, new HashSet<>(jdbc.queryForList(
+                    "SELECT bank_id FROM studio_bank_item WHERE question_id=?", Long.class, p.existingLocalId)));
+        }
 
         int createdCount = 0;
         int reusedCount = 0;
         int reusedImportedCount = 0;
         int reusedSimilarCount = 0;
+        int reusedElsewhereCount = 0;
+        int reusedUnassignedCount = 0;
         int sourceFilledCount = 0;
         int bodyUpdatedCount = 0;
         List<Long> localQuestionIds = new ArrayList<>();
@@ -529,9 +539,16 @@ public class SharePackService {
             Long mapRowId = mapRowByItem.get(itemId);
             try {
                 if (plan != null && plan.existingLocalId != null) {
-                    // 本地已有该题（且就在目标题库内，一题一库）：记录映射，不重复建题、不改题干/科目；仅对本人 USER 私有题「只补不改」
+                    // 本地已有该题（可跨题库）：一题一库，题目保留原归属、不重复建题、不改题干/科目；
+                    // 仅当该题尚未归属任何题库时，才归入本次目标题库
                     Long reuseQid = plan.existingLocalId;
-                    bankService.addMembers(targetBankId, List.of(reuseQid));
+                    Set<Long> homes = homesByQid.getOrDefault(reuseQid, Set.of());
+                    if (homes.isEmpty()) {
+                        bankService.addMembers(targetBankId, List.of(reuseQid));
+                        reusedUnassignedCount++;
+                    } else if (!homes.contains(targetBankId)) {
+                        reusedElsewhereCount++;
+                    }
                     if (mapRowId == null) {
                         jdbc.update("INSERT INTO studio_share_pack_import_item(import_id, pack_item_id, question_id) VALUES(?,?,?)",
                                 importId, itemId, reuseQid);
@@ -571,6 +588,11 @@ public class SharePackService {
         }
         auditService.record("share-pack.import", "share_pack", packUid, Map.of("bankId", targetBankId, "created", createdCount,
                 "reused", reusedCount, "sourceFilled", sourceFilledCount, "bodyUpdated", bodyUpdatedCount));
+        // 引入行只承载「同目标幂等 + 已引入资产授权」；没有任何引入项的空行（历史失败/回滚残留）直接清掉，
+        // 否则 local_bank_id 为 NULL 时唯一键失效，会不断堆积无语义的空导入记录。
+        jdbc.update("DELETE FROM studio_share_pack_import WHERE uid=? AND pack_id=? AND NOT EXISTS ("
+                        + "SELECT 1 FROM studio_share_pack_import_item ii WHERE ii.import_id=studio_share_pack_import.id)",
+                uid, packId);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("packUid", packUid);
         out.put("localBankId", targetBankId);
@@ -579,6 +601,10 @@ public class SharePackService {
         out.put("reusedCount", reusedCount);
         out.put("reusedImportedCount", reusedImportedCount);
         out.put("reusedSimilarCount", reusedSimilarCount);
+        out.put("reusedElsewhereCount", reusedElsewhereCount);
+        out.put("reusedUnassignedCount", reusedUnassignedCount);
+        // 目标题库最终包含的题数（保留在其它题库的复用题不计入）
+        out.put("resultingBankCount", createdCount + (reusedCount - reusedElsewhereCount));
         out.put("sourceFilledCount", sourceFilledCount);
         out.put("bodyUpdatedCount", bodyUpdatedCount);
         out.put("updateBodyDiff", updateBodyDiff);
@@ -618,6 +644,14 @@ public class SharePackService {
         }
     }
 
+    /** 新建题库时的最终题库名：留空则按「包名 +（共享引入）」兜底（预览与正式引入同一口径）。 */
+    private String resolveNewBankName(Map<String, Object> body, String packTitle) {
+        String bn = body.get("bankName") == null ? "" : String.valueOf(body.get("bankName")).trim();
+        if (bn.length() > 120) throw new BizException(400, "题库名称不能超过 120 字");
+        if (bn.isEmpty()) bn = (packTitle.length() > 100 ? packTitle.substring(0, 100) : packTitle) + "（共享引入）";
+        return bn;
+    }
+
     public Map<String, Object> previewImport(String packUid, Map<String, Object> body) {
         String uid = CurrentUser.uid();
         List<Map<String, Object>> packs = jdbc.queryForList("SELECT * FROM studio_share_pack WHERE pack_uid=?", packUid);
@@ -633,24 +667,30 @@ public class SharePackService {
         List<Map<String, Object>> selected = explicitEmpty ? List.of() : resolveSelectedItems(allItems, body.get("itemIds"));
         boolean dedupe = body.get("dedupe") == null || toBool(body.get("dedupe"));
         boolean syncTags = body.get("syncTags") == null || toBool(body.get("syncTags"));
-        // 一题一库：仅当目标是本人的已有题库时才可能复用该库内的本地题；新建题库（尚未创建）等同空库，全部新建副本
+        // 预览目标库仅用于统计「已在目标库 / 复用题落在其它库」两类数量
         Long previewTargetBankId = null;
-        if ("EXISTING_BANK".equals(String.valueOf(body.get("targetMode"))) && body.get("bankId") instanceof Number bn) {
+        String previewMode = body.get("targetMode") == null ? "NEW_BANK" : String.valueOf(body.get("targetMode")).trim().toUpperCase(Locale.ROOT);
+        if ("EXISTING_BANK".equals(previewMode) && body.get("bankId") instanceof Number bn) {
             List<Long> ownBank = jdbc.queryForList("SELECT id FROM studio_bank WHERE id=? AND scope_type='USER' AND uid=?",
                     Long.class, bn.longValue(), uid);
             if (!ownBank.isEmpty()) previewTargetBankId = ownBank.get(0);
         }
         Map<Long, ItemPlan> plans = planImport(uid, packId, selected, dedupe, previewTargetBankId);
 
-        Set<Long> inTargetBank = new HashSet<>();
-        if (previewTargetBankId != null) {
-            inTargetBank.addAll(jdbc.queryForList("SELECT question_id FROM studio_bank_item WHERE bank_id=?", Long.class, previewTargetBankId));
+        // 复用题的实际归属库（可能没有），用于判断它是保留在原库、还是尚未归库
+        Map<Long, Set<Long>> homesByQid = new HashMap<>();
+        for (ItemPlan p : plans.values()) {
+            if (p.existingLocalId == null || homesByQid.containsKey(p.existingLocalId)) continue;
+            homesByQid.put(p.existingLocalId, new HashSet<>(jdbc.queryForList(
+                    "SELECT bank_id FROM studio_bank_item WHERE question_id=?", Long.class, p.existingLocalId)));
         }
 
         int createCount = 0;
         int reusedImportedCount = 0;
         int reusedSimilarCount = 0;
         int alreadyInTargetCount = 0;
+        int reusedElsewhereCount = 0;
+        int reusedUnassignedCount = 0;
         int reuseSourceFillCount = 0;
         int bodyDiffCount = 0;
         int updateableBodyDiffCount = 0;
@@ -663,8 +703,13 @@ public class SharePackService {
             if ("REUSE_IMPORTED".equals(action)) reusedImportedCount++;
             else if ("REUSE_CONTENT".equals(action)) reusedSimilarCount++;
             else createCount++;
-            boolean alreadyInTarget = p != null && p.existingLocalId != null && inTargetBank.contains(p.existingLocalId);
+            Set<Long> homes = p == null || p.existingLocalId == null ? Set.of() : homesByQid.getOrDefault(p.existingLocalId, Set.of());
+            boolean alreadyInTarget = p != null && p.existingLocalId != null && homes.contains(previewTargetBankId);
+            boolean reusedElsewhere = p != null && p.existingLocalId != null && !homes.isEmpty() && !homes.contains(previewTargetBankId);
+            boolean reusedUnassigned = p != null && p.existingLocalId != null && homes.isEmpty();
             if (alreadyInTarget) alreadyInTargetCount++;
+            if (reusedElsewhere) reusedElsewhereCount++;
+            if (reusedUnassigned) reusedUnassignedCount++;
 
             int sourceFillCount = p == null ? 0 : p.sourceFill.size();
             if (sourceFillCount > 0) reuseSourceFillCount++;
@@ -680,6 +725,8 @@ public class SharePackService {
             a.put("action", action);
             a.put("existingQuestionId", p == null ? null : p.existingLocalId);
             a.put("alreadyInTarget", alreadyInTarget);
+            a.put("reusedElsewhere", reusedElsewhere);
+            a.put("reusedUnassigned", reusedUnassigned);
             a.put("sourceFillCount", sourceFillCount);
             a.put("bodyDiff", bodyDiff);
             a.put("bodyDiffFields", p == null ? List.of() : p.bodyDiffFields);
@@ -696,6 +743,10 @@ public class SharePackService {
         out.put("reusedImportedCount", reusedImportedCount);
         out.put("reusedSimilarCount", reusedSimilarCount);
         out.put("alreadyInTargetCount", alreadyInTargetCount);
+        out.put("reusedElsewhereCount", reusedElsewhereCount);
+        out.put("reusedUnassignedCount", reusedUnassignedCount);
+        // 引入后目标题库实际包含的题数：新建副本 + 已在目标库 + 尚未归库、将被归入目标库的复用题
+        out.put("resultingBankCount", createCount + alreadyInTargetCount + reusedUnassignedCount);
         out.put("reuseSourceFillCount", reuseSourceFillCount);
         out.put("bodyDiffCount", bodyDiffCount);
         out.put("updateableBodyDiffCount", updateableBodyDiffCount);
@@ -726,25 +777,27 @@ public class SharePackService {
         Map<Long, Long> priorByItem = new LinkedHashMap<>();
         Map<String, List<Long>> localIdsByHash = new HashMap<>();
         Map<Long, Map<String, Object>> localRowById = new HashMap<>();
-        // 一题一库：只有「目标题库内」的本地题才能被复用（复用=不改变其归属）；其它题库的同内容题不移动，按新题复制到目标库
-        if (dedupe && targetBankId != null) {
-            // 一级依据：当前用户此前从同一个包引入过、且该题当前就在目标题库内的项
+        // 一题一库：去重/复用的匹配范围严格限定在「目标题库内的本人私有题」。
+        // 其它题库里的同内容题不跨库复用也不挪动，改为在目标库新建副本（新建题库等于空库，因而永远新建副本）。
+        Set<Long> targetMembers = targetBankId == null ? Set.of()
+                : new HashSet<>(jdbc.queryForList("SELECT question_id FROM studio_bank_item WHERE bank_id=?", Long.class, targetBankId));
+        if (dedupe) {
+            // 一级依据：当前用户此前从同一个包引入过、且该题当前仍有效（且仍在目标库内）
             for (Map<String, Object> r : jdbc.queryForList(
                     "SELECT ii.pack_item_id, ii.question_id FROM studio_share_pack_import i " +
                             "JOIN studio_share_pack_import_item ii ON ii.import_id=i.id " +
-                            "WHERE i.uid=? AND i.pack_id=? AND " + LIVE_IMPORT_ITEM_SQL +
-                            " AND EXISTS (SELECT 1 FROM studio_bank_item tbi WHERE tbi.question_id=ii.question_id AND tbi.bank_id=?) ORDER BY ii.id",
-                    uid, packId, targetBankId)) {
+                            "WHERE i.uid=? AND i.pack_id=? AND " + LIVE_IMPORT_ITEM_SQL + " ORDER BY ii.id",
+                    uid, packId)) {
                 priorByItem.put(((Number) r.get("pack_item_id")).longValue(), ((Number) r.get("question_id")).longValue());
             }
-            // 二级依据：目标题库内本人 USER 私有题的内容指纹
+            // 二级依据：本人全部 USER 私有题的内容指纹
             // 同时取出本体与出处列，供「只补空、差异提示」计算使用
             for (Map<String, Object> lr : jdbc.queryForList(
                     "SELECT q.id, q.scope_type, q.uid, q.q_type, q.stem_md, CAST(q.opts_json AS CHAR) AS opts_json, " +
                             "q.book_name, q.chapter_name, q.section, q.part, q.sub_no, q.source_note, " +
                             "q.answer_md, q.analysis_md, q.max_score FROM studio_question q WHERE q.scope_type='USER' AND q.uid=? " +
-                            "AND EXISTS (SELECT 1 FROM studio_bank_item bi JOIN studio_bank b ON b.id=bi.bank_id WHERE bi.question_id=q.id AND b.id=? AND b.uid=?) ORDER BY q.id",
-                    uid, targetBankId, uid)) {
+                            "ORDER BY q.id",
+                    uid)) {
                 String h = contentHashOf(String.valueOf(lr.get("q_type") == null ? "" : lr.get("q_type")), lr.get("stem_md"), parseJsonSafe(lr.get("opts_json")));
                 localIdsByHash.computeIfAbsent(h, k -> new ArrayList<>()).add(((Number) lr.get("id")).longValue());
                 localRowById.put(((Number) lr.get("id")).longValue(), lr);
@@ -759,7 +812,7 @@ public class SharePackService {
             String action = "CREATE";
             if (dedupe) {
                 Long priorQ = priorByItem.get(itemId);
-                if (priorQ != null && !claimed.contains(priorQ)) {
+                if (priorQ != null && targetMembers.contains(priorQ) && !claimed.contains(priorQ)) {
                     found = priorQ;
                     action = "REUSE_IMPORTED";
                 }
@@ -769,7 +822,7 @@ public class SharePackService {
                     // 运行时按当前统一归一规则实时计算，兼容旧包落库的历史 content_hash
                     String h = contentHashOf(String.valueOf(qTypeObj == null ? "" : qTypeObj), bm.get("stemMd"), bm.get("opts"));
                     for (Long cand : localIdsByHash.getOrDefault(h, List.of())) {
-                        if (!claimed.contains(cand)) { found = cand; action = "REUSE_CONTENT"; break; }
+                        if (targetMembers.contains(cand) && !claimed.contains(cand)) { found = cand; action = "REUSE_CONTENT"; break; }
                     }
                 }
             }

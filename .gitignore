@@ -8,6 +8,7 @@ backend/target/
 migration/target/
 backend/tmp/
 backend/data/uploads/
+backend/data/quote-cache/
 backend/报告/
 backend/kaoyan-studio-*.jar
 *.log

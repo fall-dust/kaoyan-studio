@@ -264,7 +264,6 @@ public class OpsController implements ApplicationRunner {
     public ApiResult<Map<String, Object>> overview() {
         String uid = CurrentUser.uid();
         Map<String, Object> out = new LinkedHashMap<>();
-        var authObj = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
         // 题目彻底私有化：统计只认本人私有题，管理员也不跨用户统计他人题目
         String readableQSql = "q.uid=?";
         out.put("questionTotal", jdbc.queryForObject("SELECT COUNT(*) FROM studio_question q WHERE " + readableQSql, Integer.class, uid));

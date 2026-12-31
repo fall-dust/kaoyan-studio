@@ -26,4 +26,8 @@ public class SysUser {
     private LocalDateTime lastLoginAt;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
+    /** 自助申请注销的时间；为空表示未申请注销。 */
+    private LocalDateTime cancelRequestedAt;
+    /** 注销生效时间：到点后账号数据被彻底清理，之前可撤销申请。 */
+    private LocalDateTime cancelEffectiveAt;
 }

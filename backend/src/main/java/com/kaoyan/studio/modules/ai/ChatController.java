@@ -23,6 +23,11 @@ class ChatService {
     private final PromptService promptService;
     private final ViewService viewService;
     private final com.kaoyan.studio.modules.subsystem.SubsystemService subsystemService;
+    private final KbContextService kbContextService;
+    private final MemoryService memoryService;
+    private final com.kaoyan.studio.modules.ai.capability.CapabilityToolBridge capabilityToolBridge;
+    private final com.kaoyan.studio.modules.ai.capability.CapabilityExecutor capabilityExecutor;
+    private final com.fasterxml.jackson.databind.ObjectMapper objectMapper = new com.fasterxml.jackson.databind.ObjectMapper();
     private final Map<Long, AtomicBoolean> cancelFlags = new ConcurrentHashMap<>();
     private final java.util.Set<Long> activeStreamSessions = ConcurrentHashMap.newKeySet();
 
@@ -36,13 +41,20 @@ class ChatService {
     }
 
     public ChatService(JdbcTemplate jdbc, AiEngine engine, AiService aiService, PromptService promptService, ViewService viewService,
-                       com.kaoyan.studio.modules.subsystem.SubsystemService subsystemService) {
+                       com.kaoyan.studio.modules.subsystem.SubsystemService subsystemService,
+                       KbContextService kbContextService, MemoryService memoryService,
+                       com.kaoyan.studio.modules.ai.capability.CapabilityToolBridge capabilityToolBridge,
+                       com.kaoyan.studio.modules.ai.capability.CapabilityExecutor capabilityExecutor) {
         this.jdbc = jdbc;
         this.engine = engine;
         this.aiService = aiService;
         this.promptService = promptService;
         this.viewService = viewService;
         this.subsystemService = subsystemService;
+        this.kbContextService = kbContextService;
+        this.memoryService = memoryService;
+        this.capabilityToolBridge = capabilityToolBridge;
+        this.capabilityExecutor = capabilityExecutor;
     }
 
     public List<Map<String, Object>> sessions() {
@@ -82,7 +94,7 @@ class ChatService {
 
     public List<Map<String, Object>> messages(long sessionId) {
         checkOwn(sessionId);
-        return jdbc.queryForList("SELECT id, role, content, created_at AS createdAt FROM studio_ai_chat_message WHERE session_id=? ORDER BY id", sessionId);
+        return jdbc.queryForList("SELECT id, role, content, meta_json AS meta, created_at AS createdAt FROM studio_ai_chat_message WHERE session_id=? ORDER BY id", sessionId);
     }
 
     public Map<String, Object> postUserMessage(long sessionId, String content) {
@@ -109,24 +121,85 @@ class ChatService {
     }
 
     public void streamReply(long sessionId, SseEmitter emitter) {
+        streamReply(sessionId, emitter, true);
+    }
+
+    public void streamReply(long sessionId, SseEmitter emitter, boolean useKnowledge) {
         StringBuilder full = new StringBuilder();
         AtomicBoolean flag = cancelFlags.computeIfAbsent(sessionId, k -> new AtomicBoolean(false));
         flag.set(false);
         boolean saved = false;
+        List<Map<String, Object>> citations = new ArrayList<>();
+        List<Map<String, Object>> outcomes = new ArrayList<>();
         try {
             List<Map<String, Object>> history = messages(sessionId);
+            String lastUser = "";
+            for (int i = history.size() - 1; i >= 0; i--) {
+                if ("user".equals(history.get(i).get("role"))) {
+                    lastUser = String.valueOf(history.get(i).get("content") == null ? "" : history.get(i).get("content"));
+                    break;
+                }
+            }
             StringBuilder convo = new StringBuilder();
             int from = Math.max(0, history.size() - 12);
             for (int i = from; i < history.size(); i++) {
                 Map<String, Object> m = history.get(i);
                 convo.append("user".equals(m.get("role")) ? "用户：" : "助手：").append(m.get("content")).append("\n\n");
             }
-            String system = buildSystemPrompt(sessionId) + "\n\n以下是最近的对话记录：\n" + convo + "\n请直接回复用户最新的一条消息（用 Markdown）。";
-            PromptService.RenderedPrompt rp = promptService.render("chat", Map.of());
-            String replyPrompt = rp.system() + "\n\n" + system;
 
             // 流式开始时即锁定当前登录人本人的私有激活配置（绝不回退公共或他人密钥）
             AiEngine.ProviderConfig cfg = aiService.activeProvider();
+
+            // 1) 能力循环：仅在疑似「要操作」时触发，模型只输出 JSON 调用，由后端能力注册表鉴权后执行
+            if (capabilityToolBridge.looksLikeAction(lastUser)) {
+                try {
+                    String decision = engine.callTextWithConfig(cfg, capabilityToolBridge.decisionSystemPrompt(), lastUser, 800);
+                    for (var call : capabilityToolBridge.parse(decision)) {
+                        if (flag.get()) break;
+                        Map<String, Object> outcome = new LinkedHashMap<>(capabilityExecutor.execute(call.key(), call.args(), sessionId, false).toMap());
+                        outcome.put("args", call.args());
+                        outcome.put("why", call.why());
+                        outcomes.add(outcome);
+                    }
+                    if (!outcomes.isEmpty()) {
+                        try {
+                            emitter.send(SseEmitter.event().name("actions")
+                                    .data(Map.of("actions", outcomes), MediaType.APPLICATION_JSON));
+                        } catch (Exception ignored) {}
+                    }
+                } catch (Exception ignored) {
+                    // 能力循环失败不阻断回答：降级为普通对话
+                }
+            }
+
+            // 2) 知识上下文 + 长期记忆（任一失败都跳过，知识层不得成为可用性瓶颈）
+            // useKnowledge=false 时完全不检索、不注入引用，对应前端「知识库」开关关闭
+            String kbPrompt = "";
+            if (useKnowledge) {
+                try {
+                    KbContextService.Context ctx = kbContextService.build("CHAT", lastUser, 1600);
+                    kbPrompt = ctx.promptText();
+                    citations = ctx.citations();
+                } catch (Exception ignored) {}
+            }
+            String memoryPrompt = "";
+            try {
+                memoryPrompt = memoryService.buildPromptBlock(6);
+            } catch (Exception ignored) {}
+
+            String system = buildSystemPrompt(sessionId) + "\n\n以下是最近的对话记录：\n" + convo + "\n请直接回复用户最新的一条消息（用 Markdown）。";
+            PromptService.RenderedPrompt rp = promptService.render("chat", Map.of());
+            StringBuilder sys = new StringBuilder(rp.system()).append("\n\n").append(system);
+            if (!kbPrompt.isBlank()) sys.append("\n\n").append(kbPrompt);
+            if (!memoryPrompt.isBlank()) sys.append("\n\n").append(memoryPrompt);
+            if (!outcomes.isEmpty()) sys.append("\n\n").append(capabilityToolBridge.renderOutcomes(outcomes));
+            // 仅当本轮走了能力循环或用户话术像操作时才注入能力清单，避免普通问答被能力说明污染
+            if (!outcomes.isEmpty() || capabilityToolBridge.looksLikeAction(lastUser)) {
+                String catalog = capabilityToolBridge.catalogPrompt();
+                if (!catalog.isBlank()) sys.append("\n\n").append(catalog);
+            }
+            String replyPrompt = sys.toString();
+
             engine.streamChat(cfg, replyPrompt, rp.user(), 8192, token -> {
                 if (flag.get()) throw new BizException("__CHAT_CANCELLED__");
                 full.append(token);
@@ -139,10 +212,10 @@ class ChatService {
                 }
             }, flag::get);
 
-            saveAssistantOnce(sessionId, full.toString());
+            saveAssistantOnce(sessionId, full.toString(), metaJson(citations, outcomes));
             saved = true;
             try {
-                emitter.send(SseEmitter.event().name("done").data(Map.of("content", full.toString(), "stopped", false)));
+                emitter.send(SseEmitter.event().name("done").data(donePayload(full.toString(), false, citations, outcomes)));
             } catch (Exception ignored) {}
             try { emitter.complete(); } catch (Exception ignored) {}
         } catch (Exception e) {
@@ -150,14 +223,13 @@ class ChatService {
             try {
                 if (full.length() > 0) {
                     // 无论手动停止还是流中途异常，已生成部分都落库保留（修复原 catch 丢弃部分回复的问题）
-                    saveAssistantOnce(sessionId, full.toString());
+                    saveAssistantOnce(sessionId, full.toString(), metaJson(citations, outcomes));
                     saved = true;
-                    emitter.send(SseEmitter.event().name("done").data(Map.of(
-                            "content", full.toString(),
-                            "stopped", stopped,
-                            "partial", !stopped)));
+                    Map<String, Object> payload = donePayload(full.toString(), stopped, citations, outcomes);
+                    payload.put("partial", !stopped);
+                    emitter.send(SseEmitter.event().name("done").data(payload));
                 } else if (stopped) {
-                    emitter.send(SseEmitter.event().name("done").data(Map.of("content", "", "stopped", true)));
+                    emitter.send(SseEmitter.event().name("done").data(donePayload("", true, citations, outcomes)));
                 } else {
                     emitter.send(SseEmitter.event().name("error").data(Map.of("message", String.valueOf(e.getMessage()))));
                 }
@@ -165,15 +237,41 @@ class ChatService {
             try { emitter.complete(); } catch (Exception ignored) {}
         } finally {
             if (!saved && !full.isEmpty()) {
-                try { saveAssistantOnce(sessionId, full.toString()); } catch (Exception ignored) {}
+                try { saveAssistantOnce(sessionId, full.toString(), metaJson(citations, outcomes)); } catch (Exception ignored) {}
             }
             cancelFlags.remove(sessionId, flag);
             releaseStream(sessionId);
         }
     }
 
+    private Map<String, Object> donePayload(String content, boolean stopped, List<Map<String, Object>> citations,
+                                            List<Map<String, Object>> outcomes) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("content", content);
+        payload.put("stopped", stopped);
+        payload.put("citations", citations == null ? List.of() : citations);
+        payload.put("actions", outcomes == null ? List.of() : outcomes);
+        return payload;
+    }
+
+    private String metaJson(List<Map<String, Object>> citations, List<Map<String, Object>> outcomes) {
+        try {
+            Map<String, Object> meta = new LinkedHashMap<>();
+            meta.put("citations", citations == null ? List.of() : citations);
+            meta.put("actions", outcomes == null ? List.of() : outcomes);
+            return objectMapper.writeValueAsString(meta);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private void saveAssistantOnce(long sessionId, String content) {
-        jdbc.update("INSERT INTO studio_ai_chat_message(session_id, role, content) VALUES(?,?,?)", sessionId, "assistant", content);
+        saveAssistantOnce(sessionId, content, null);
+    }
+
+    private void saveAssistantOnce(long sessionId, String content, String metaJson) {
+        jdbc.update("INSERT INTO studio_ai_chat_message(session_id, role, content, meta_json) VALUES(?,?,?,?)",
+                sessionId, "assistant", content, metaJson);
         jdbc.update("UPDATE studio_ai_chat_session SET updated_at=NOW(3) WHERE id=?", sessionId);
     }
 
@@ -294,7 +392,8 @@ class ChatController {
     }
 
     @GetMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public SseEmitter stream(@RequestParam Long sessionId) {
+    public SseEmitter stream(@RequestParam Long sessionId,
+                             @RequestParam(defaultValue = "true") boolean useKnowledge) {
         // 幂等保护：同一会话同一时刻只允许一条生成流，重复刷新/并发打开直接 409 拒绝，不重复生成与落库
         if (!service.tryAcquireStream(sessionId)) {
             throw new BizException(409, "该会话正在生成回复，请勿重复建立流式连接；如需重试请先停止生成或等待当前回复完成");
@@ -306,7 +405,7 @@ class ChatController {
         Thread.startVirtualThread(() -> {
             org.springframework.security.core.context.SecurityContextHolder.setContext(securityContext);
             try {
-                service.streamReply(sessionId, emitter);
+                service.streamReply(sessionId, emitter, useKnowledge);
             } finally {
                 service.releaseStream(sessionId);
                 org.springframework.security.core.context.SecurityContextHolder.clearContext();

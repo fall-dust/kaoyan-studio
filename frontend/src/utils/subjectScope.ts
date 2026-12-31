@@ -34,6 +34,25 @@ export const SUBJECT_CODE_OPTIONS = reactive<{ label: string; value: string }[]>
 
 export const SUBJECT_SCOPE_VALUES = reactive<string[]>([SUBJECT_CS408, SUBJECT_MATH, SUBJECT_DB, SUBJECT_ENGLISH])
 
+/**
+ * 系统内置科目：与后端 SubjectCodes 对齐。
+ * 用户把「我的科目」删空时用它兜底，保证空间预设的 scope 不会悬空成「选不了科目」的空页。
+ */
+const BUILTIN_SUBJECTS: { label: string; value: string }[] = [
+  { label: '408', value: SUBJECT_CS408 },
+  { label: '数学（二）', value: SUBJECT_MATH },
+  { label: '数据库', value: SUBJECT_DB },
+  { label: '英语（二）', value: SUBJECT_ENGLISH },
+]
+
+/** 当前账号「我的科目」里真实存在的代码（不含内置兜底项），用于区分「空间预设科目」与「用户自建科目」。 */
+export const USER_SUBJECT_CODES = reactive<string[]>([])
+
+/** 该科目是否已在「我的科目」中定义；否则它只是内置兜底项。 */
+export function isUserSubject(code?: string | null): boolean {
+  return USER_SUBJECT_CODES.includes(normalizeSubjectCode(code))
+}
+
 /** 科目筛选标签类型：全站同一科目固定同色。 */
 export const SUBJECT_TAG_TYPES = reactive<Record<string, SubjectTagType>>({
   [SUBJECT_CS408]: 'info',
@@ -92,6 +111,7 @@ export function resetDictCatalogCache() {
   catalogInflight = null
   SUBJECT_CODE_OPTIONS.splice(0, SUBJECT_CODE_OPTIONS.length)
   SUBJECT_SCOPE_VALUES.splice(0, SUBJECT_SCOPE_VALUES.length)
+  USER_SUBJECT_CODES.splice(0, USER_SUBJECT_CODES.length)
   for (const k of Object.keys(SUBJECT_TAG_TYPES)) delete SUBJECT_TAG_TYPES[k]
   for (const k of Object.keys(SUBJECT_COLORS)) delete SUBJECT_COLORS[k]
 }
@@ -106,14 +126,18 @@ export function refreshDictCatalog(force = false): Promise<void> {
       if (seq !== catalogSeq) return
       const subs = Array.isArray(cat?.subjects) ? cat.subjects : []
       if (Array.isArray(cat?.subjects)) {
-        const opts = subs.map(s => ({ label: String(s.name || s.code), value: String(s.code) }))
-        SUBJECT_CODE_OPTIONS.splice(0, SUBJECT_CODE_OPTIONS.length, ...opts)
-        SUBJECT_SCOPE_VALUES.splice(0, SUBJECT_SCOPE_VALUES.length, ...opts.map(o => o.value))
+        const userOpts = subs.map(s => ({ label: String(s.name || s.code), value: String(s.code) }))
+        USER_SUBJECT_CODES.splice(0, USER_SUBJECT_CODES.length, ...userOpts.map(o => o.value))
+        // 内置科目兜底：用户科目为空（或删空）时，空间预设 scope 仍要能落到可选项上，而不是整页空白
+        const merged = [...userOpts, ...BUILTIN_SUBJECTS.filter(b => !userOpts.some(o => o.value === b.value))]
+        SUBJECT_CODE_OPTIONS.splice(0, SUBJECT_CODE_OPTIONS.length, ...merged)
+        SUBJECT_SCOPE_VALUES.splice(0, SUBJECT_SCOPE_VALUES.length, ...merged.map(o => o.value))
+        const builtinCodes = BUILTIN_SUBJECTS.map(b => b.value)
         for (const k of Object.keys(SUBJECT_TAG_TYPES)) {
-          if (!subs.some(s => String(s.code) === k)) delete SUBJECT_TAG_TYPES[k]
+          if (!subs.some(s => String(s.code) === k) && !builtinCodes.includes(k)) delete SUBJECT_TAG_TYPES[k]
         }
         for (const k of Object.keys(SUBJECT_COLORS)) {
-          if (!subs.some(s => String(s.code) === k)) delete SUBJECT_COLORS[k]
+          if (!subs.some(s => String(s.code) === k) && !builtinCodes.includes(k)) delete SUBJECT_COLORS[k]
         }
         for (const s of subs) {
           const rawT = String(s.tagType || 'info').trim() || 'info'

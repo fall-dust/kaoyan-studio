@@ -23,7 +23,7 @@ const groups = computed(() => groupPermissions(props.permissions || []))
   >
     <NDrawerContent title="权限说明总览" closable>
       <NAlert type="info" :bordered="false" style="margin-bottom:14px">
-        系统共 11 个权限码，按 5 组展示；每项包含一句话说明与「可以做 / 边界」能力清单。角色勾选权限后即获得对应能力；OWNER 隐式持有全部权限，无需逐项勾选。
+        系统共 {{ permissions.length }} 个权限码，按 {{ groups.length }} 组展示；每项包含一句话说明与「可以做 / 边界」能力清单。角色勾选权限后即获得对应能力；OWNER 隐式持有全部权限，无需逐项勾选。
       </NAlert>
 
       <div v-for="g in groups" :key="g.group" class="pg-group">

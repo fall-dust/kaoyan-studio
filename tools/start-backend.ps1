@@ -29,7 +29,9 @@ $pidFile = "$dataRoot\studio-$Port.pid"
 New-Item -ItemType Directory -Force -Path "$dataRoot\tmp", "$dataRoot\logs", "$dataRoot\data\uploads", "$dataRoot\报告" | Out-Null
 $jar = "$projectRoot\backend\build\kaoyan-studio-backend-exec.jar"
 if (-not (Test-Path -LiteralPath $jar)) { throw "后端 jar 不存在：$jar（先打包后端）" }
-$argLine = "-Djava.io.tmpdir=`"$dataRoot\tmp`" -Duser.dir=`"$dataRoot`" -jar `"$jar`" --server.port=$Port --server.tomcat.basedir=`"$dataRoot\tmp\tomcat-$Port`""
+# EnableDynamicAgentLoading：本机安全软件会向 JVM 动态注入 agent，显式允许可避免
+# "Dynamic loading of agents will be disallowed" 等无害告警持续刷进 err 日志
+$argLine = "-XX:+EnableDynamicAgentLoading -Djava.io.tmpdir=`"$dataRoot\tmp`" -Duser.dir=`"$dataRoot`" -jar `"$jar`" --server.port=$Port --server.tomcat.basedir=`"$dataRoot\tmp\tomcat-$Port`""
 # Logback 文件日志直接写盘（主通道），控制台重定向仅作兜底
 $env:KAOYAN_LOG_FILE = "$dataRoot\logs\backend-$Port.log"
 $javaExe = Join-Path $javaHome 'bin\java.exe'

@@ -37,16 +37,24 @@ public class TutorService {
     private final ObjectMapper om;
     private final TransactionTemplate tx;
     private final PromptService promptService;
+    private final KbContextService kbContextService;
     private final Set<Long> runningIds = ConcurrentHashMap.newKeySet();
     private final Set<Long> activeBatchIds = ConcurrentHashMap.newKeySet();
+    /** 契约校验自动重试的审计说明，键为 runId|stepKey，在步骤落库时写入 output_text 首行后即清除 */
+    private final Map<String, String> CONTRACT_NOTES = new ConcurrentHashMap<>();
     private final Object batchLock = new Object();
 
     private static final Pattern IMG_MD = Pattern.compile("!\\[[^\\]]*\\]\\(([^)\\s]+)\\)");
     private static final Pattern SVG_FENCED = Pattern.compile("(?is)```(?:svg|xml|html)?\\s*(<svg[\\s\\S]*?</svg>)\\s*```");
     private static final Pattern SVG_RAW = Pattern.compile("(?is)(<svg[\\s\\S]*?</svg>)");
+    /** 结构化配图（首选协议）：```diagram 里的 JSON，由前端确定性渲染，避免模型手写 SVG 的排版灾难 */
+    private static final Pattern DIAGRAM_FENCED = Pattern.compile("(?is)```(?:diagram|diagram-json|spec)\\s*([\\s\\S]*?)```");
+    /** 模型有时把结构化配图写成 ```json，同样尝试解析；解析失败时保留原文不删 */
+    private static final Pattern JSON_FENCED = Pattern.compile("(?is)```json\\s*([\\s\\S]*?)```");
 
     public TutorService(JdbcTemplate jdbc, QuestionMapper questionMapper, AiEngine engine, AiService aiService,
-                        OwnershipGuard guard, ObjectMapper om, PlatformTransactionManager ptm, PromptService promptService) {
+                        OwnershipGuard guard, ObjectMapper om, PlatformTransactionManager ptm, PromptService promptService,
+                        KbContextService kbContextService) {
         this.jdbc = jdbc;
         this.questionMapper = questionMapper;
         this.engine = engine;
@@ -55,6 +63,20 @@ public class TutorService {
         this.om = om;
         this.tx = new TransactionTemplate(ptm);
         this.promptService = promptService;
+        this.kbContextService = kbContextService;
+    }
+
+    /**
+     * 精讲前注入知识库上下文：让讲解优先引用用户自己的题解与笔记，而不是凭空发挥。
+     * 无命中或检索失败时原样返回系统提示词，绝不阻断生成。
+     */
+    private String withKb(String systemPrompt, String query) {
+        try {
+            KbContextService.Context ctx = kbContextService.build("TUTOR", query, 900);
+            return ctx.empty() ? systemPrompt : systemPrompt + "\n\n" + ctx.promptText();
+        } catch (Exception e) {
+            return systemPrompt;
+        }
     }
 
     @PostConstruct
@@ -201,6 +223,8 @@ public class TutorService {
         if (q == null) throw new BizException(404, "题目不存在");
 
         String feedback = body.get("feedback") != null ? String.valueOf(body.get("feedback")).trim() : "";
+        // 前端选择的配图形式（静态/动态/分步）并入特别要求：下游模板均已注入 {{feedback}}，无需新增模板变量
+        feedback = applyDiagramMode(feedback, body.get("diagramMode"));
         long runIdLong = insertRunRow(questionId, uid, "USER", feedback, null, cfg);
         Long runId = runIdLong;
 
@@ -215,6 +239,27 @@ public class TutorService {
         r.put("scope", "USER");
         r.put("model", cfg.model());
         return r;
+    }
+
+    /**
+     * 把前端选择的配图形式偏好并入用户特别要求。
+     * 生成链路的 facts/plan/write/fix/review 模板都注入了 {{feedback}} 并按「硬要求」核查落实，
+     * 因此这里只需拼一段明确指令，不必新增模板变量或改 DAG。
+     */
+    static String applyDiagramMode(String feedback, Object modeRaw) {
+        String mode = modeRaw == null ? "" : String.valueOf(modeRaw).trim().toLowerCase();
+        String rule = switch (mode) {
+            case "static" -> "【本题配图形式硬要求：静态示意图】所有配图一律画成静态示意图：禁止使用 "
+                    + "<animate>/<animateTransform>/<animateMotion>，也禁止使用 data-step 分步分组；每块最多 1 张图，力求一次看清。";
+            case "anim" -> "【本题配图形式硬要求：动态原理演示】凡涉及过程、指针移动、状态转移、迭代变化的内容，必须用一张带 SMIL 动画的 SVG 表达"
+                    + "（<animate>/<animateTransform>/<animateMotion>，自动循环、时长 2~6 秒、不闪烁），被动画元素加 data-anim=\"1\"；不要改成分步图集。";
+            case "steps" -> "【本题配图形式硬要求：分步演示图集】凡涉及多阶段推理或逐轮迭代的内容，必须在同一张 <svg> 同一坐标系内用并列的 "
+                    + "<g data-step=\"n\" data-note=\"本步要点\"> 画出 3~6 帧；第 1 帧只画跨步不变的稳定骨架，后续帧只追加本步新增的箭头/标注/数值/高亮，"
+                    + "严禁重复粘贴骨架或整张大图、严禁帧内再套卡片外框和帧标题（前端按累积播放，重复副本会变成重影）；不要使用 SMIL 动画。";
+            default -> "";
+        };
+        if (rule.isBlank()) return feedback;
+        return feedback.isBlank() ? rule : feedback + "\n" + rule;
     }
 
     public void cancelRun(long runId) {
@@ -866,10 +911,12 @@ public class TutorService {
                 vars.put("questionContext", stemContext);
                 vars.put("stem", nvl(q.getStemMd()));
                 PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_facts", vars, tutorLearnerUid, true);
-                String sys = rp.system();
+                String sys = withKb(rp.system(), stemContext);
                 String p = rp.user();
                 saveInputPrompt(runId, stepKey, sys, p);
-                AiEngine.RichChatResult res = callRichLive(runId, stepKey, cfg, sys, p, imageUrls, true);
+                AiEngine.RichChatResult res = callWithContract(runId, stepKey, cfg, sys, p, imageUrls, true,
+                        "只输出严格 JSON：{\"facts\":[...],\"figureFacts\":[...],\"asked\":\"...\",\"answerFormat\":\"...\",\"traps\":[...],\"figureClear\":true或false,\"conflicts\":[...]}，不要 Markdown 代码围栏。",
+                        this::factsContract);
                 String clean = extractJsonObject(res.content());
                 Map<String, Object> factsMap = parseJsonMapSafe(clean);
                 if (factsMap.isEmpty()) factsMap.put("raw", res.content());
@@ -892,10 +939,12 @@ public class TutorService {
                 vars.put("feedback", feedback.isBlank() ? "无" : feedback);
                 vars.put("imageUrlsJson", writeJson(imageUrls));
                 PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_plan", vars, tutorLearnerUid, true);
-                String sys = rp.system();
+                String sys = withKb(rp.system(), stemContext);
                 String p = rp.user();
                 saveInputPrompt(runId, stepKey, sys, p);
-                AiEngine.RichChatResult res = callRichLive(runId, stepKey, cfg, sys, p, imageUrls, true);
+                AiEngine.RichChatResult res = callWithContract(runId, stepKey, cfg, sys, p, imageUrls, true,
+                        "只输出严格 JSON：{\"derivedAnswer\":\"...\",\"officialMatch\":true或false,\"verifyNote\":\"...\",\"blocks\":[{\"title\":\"...\",\"goal\":\"...\",\"needsDiagram\":true或false,\"diagramReason\":\"...\",\"diagramSpec\":\"...\"}]}，blocks 为 3~5 个，不要 Markdown 代码围栏。",
+                        this::planContract);
                 Map<String, Object> planMap = parseJsonMapSafe(extractJsonObject(res.content()));
                 List<Map<String, Object>> rawBlocks = new ArrayList<>();
                 if (planMap.get("blocks") instanceof List<?> l) {
@@ -955,8 +1004,11 @@ public class TutorService {
                         for (int k = 0; k < dl.size(); k++) {
                             Object dg = dl.get(k);
                             if (dg instanceof Map<?, ?> dm) {
+                                List<String> labels = dm.get("spec") instanceof Map<?, ?> sp
+                                        ? specTextLabels(sp)
+                                        : svgTextLabels(String.valueOf(dm.get("svg")));
                                 brief.append("  [原理图").append(k + 1).append(" 图上文字标注]: ")
-                                        .append(String.join(" | ", svgTextLabels(String.valueOf(dm.get("svg"))))).append("\n");
+                                        .append(String.join(" | ", labels)).append("\n");
                             }
                         }
                     }
@@ -972,10 +1024,12 @@ public class TutorService {
                 vars.put("feedback", feedback.isBlank() ? "无" : feedback);
                 vars.put("blocksBrief", brief.toString());
                 PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_review", vars, tutorLearnerUid, true);
-                String sys = rp.system();
+                String sys = withKb(rp.system(), stemContext);
                 String p = rp.user();
                 saveInputPrompt(runId, stepKey, sys, p);
-                AiEngine.RichChatResult res = callRichLive(runId, stepKey, cfg, sys, p, imageUrls, true);
+                AiEngine.RichChatResult res = callWithContract(runId, stepKey, cfg, sys, p, imageUrls, true,
+                        "只输出严格 JSON：{\"pass\":true或false,\"issues\":[{\"blockKey\":\"b1\",\"instruction\":\"...\"}]}，不要 Markdown 代码围栏。",
+                        this::reviewContract);
                 Map<String, Object> revMap = parseJsonMapSafe(extractJsonObject(res.content()));
                 Set<String> validKeys = new HashSet<>();
                 for (Map<String, Object> b : blocks) validKeys.add(String.valueOf(b.get("key")));
@@ -1041,10 +1095,18 @@ public class TutorService {
                     vars.put("diagramReason", diagramReason);
                     vars.put("diagramSpec", diagramSpec.isBlank() ? "本块核心几何/结构关系及事实锚点中的关键数值" : diagramSpec);
                     PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_write", vars, tutorLearnerUid, true);
-                    String sys = rp.system();
+                    String sys = withKb(rp.system(), stemContext);
                     String p = rp.user();
                     saveInputPrompt(runId, stepKey, sys, p);
-                    AiEngine.RichChatResult res = callRichLive(runId, stepKey, cfg, sys, p, imageUrls, false);
+                    AiEngine.RichChatResult res = callWithContract(runId, stepKey, cfg, sys, p, imageUrls, false,
+                            needDia
+                                    ? "只输出本块 Markdown 正文且不要 # 标题行；本块是必要配图块，必须包含 ```diagram 结构化图（首选）或 ```svg 代码块。"
+                                    : "只输出本块 Markdown 正文且不要 # 标题行。",
+                            content -> {
+                                Map<String, Object> probe = cleanBlockMarkdown(title, content, imageUrls);
+                                int dc = probe.get("diagrams") instanceof List<?> dl ? dl.size() : 0;
+                                return validateWriteBody(String.valueOf(probe.get("body")), needDia, dc);
+                            });
                     Map<String, Object> cleaned = cleanBlockMarkdown(title, res.content(), imageUrls);
                     upsertDraftBlock(runId, String.valueOf(spec != null ? spec.get("key") : bkey), title, cleaned);
                     saveStepResult(runId, stepKey, String.valueOf(cleaned.get("body")), res);
@@ -1083,19 +1145,25 @@ public class TutorService {
                     vars.put("body", body);
                     vars.put("feedback", feedback.isBlank() ? "无" : feedback);
                     PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_fixdia", vars, tutorLearnerUid, true);
-                    String sys = rp.system();
+                    String sys = withKb(rp.system(), stemContext);
                     String p = rp.user();
                     saveInputPrompt(runId, stepKey, sys, p);
-                    AiEngine.RichChatResult res = callRichLive(runId, stepKey, cfg, sys, p, imageUrls, false);
+                    AiEngine.RichChatResult res = callWithContract(runId, stepKey, cfg, sys, p, imageUrls, false,
+                            "只输出一张配图：首选 ```diagram 结构化图代码块（JSON），结构化图表达不了的精确几何/曲线/受力/电路才用 ```svg 代码块。",
+                            content -> {
+                                Map<String, Object> probe = cleanBlockMarkdown(title, content, imageUrls);
+                                int dc = probe.get("diagrams") instanceof List<?> dl ? dl.size() : 0;
+                                return validateDiagramOnly(dc);
+                            });
                     Map<String, Object> c = cleanBlockMarkdown(title, res.content(), imageUrls);
                     List<?> newDiags = (List<?>) c.get("diagrams");
                     if (newDiags == null || newDiags.isEmpty()) {
-                        throw new BizException("必要配图补齐未产出有效 SVG 原理图，请重试本步（或在 AI 工坊切换绘图更稳的模型）");
+                        throw new BizException("必要配图补齐未产出有效配图（```diagram 结构图或 ```svg 原理图），请重试本步（或在 AI 工坊切换绘图更稳的模型）");
                     }
                     // 该步骤仅在目标块 diagrams 为空时插入，直接替换 diagrams 并内嵌正文，索引严格一一对应
                     target.put("diagrams", newDiags);
                     String lead = String.valueOf(c.get("body")).trim();
-                    // 若补图模型只输出了 SVG（占位符独占一行）则补一句简短图注，避免图悬空
+                    // 若补图模型只输出了图（占位符独占一行）则补一句简短图注，避免图悬空
                     String cleanLead = lead.replace("[[TUTOR_DIAG_0]]", "").trim();
                     String diagSection = cleanLead.isEmpty()
                             ? "> 下图结合本块条件直观呈现上述关系（原理示意图，非原题题图）：\n\n[[TUTOR_DIAG_0]]"
@@ -1140,13 +1208,32 @@ public class TutorService {
                     vars.put("oldDiagramCount", String.valueOf(oldDiagrams.size()));
                     vars.put("oldBody", oldBodyPlain);
                     PromptService.RenderedPrompt rp = promptService.renderForLearner("tutor_fix", vars, tutorLearnerUid, true);
-                    String sys = rp.system();
+                    String sys = withKb(rp.system(), stemContext);
                     String p = rp.user();
                     saveInputPrompt(runId, stepKey, sys, p);
-                    AiEngine.RichChatResult res = callRichLive(runId, stepKey, cfg, sys, p, imageUrls, false);
+                    final String fixTitle = bTitle;
+                    final boolean fixNeedDia = needDia;
+                    final boolean fixNoDiagYet = oldDiagrams.isEmpty();
+                    AiEngine.RichChatResult res = callWithContract(runId, stepKey, cfg, sys, p, imageUrls, false,
+                            "只输出修订后的本块完整 Markdown 正文，不要 # 标题行；若本块是必要配图块且当前无图，必须附带 ```diagram（首选）或 ```svg 配图。",
+                            content -> {
+                                Map<String, Object> probe = cleanBlockMarkdown(fixTitle, content, imageUrls);
+                                int dc = probe.get("diagrams") instanceof List<?> dl ? dl.size() : 0;
+                                return validateWriteBody(String.valueOf(probe.get("body")), fixNeedDia && fixNoDiagYet, dc);
+                            });
                     Map<String, Object> cleaned = cleanBlockMarkdown(bTitle, res.content(), imageUrls);
                     List<?> newD = (List<?>) cleaned.get("diagrams");
-                    if ((newD == null || newD.isEmpty()) && !oldDiagrams.isEmpty()) {
+                    boolean oldHadSpec = oldDiagrams.stream().anyMatch(o -> o instanceof Map<?, ?> m && m.get("spec") instanceof Map<?, ?>);
+                    boolean newHasSpec = newD != null && newD.stream().anyMatch(o -> o instanceof Map<?, ?> m && m.get("spec") instanceof Map<?, ?>);
+                    if (keepOldStructuredDiagram(oldHadSpec, newHasSpec, instruction)) {
+                        // 结构化配图守门：审核意见只涉及文字时，不接受把已有的 diagram 结构图改写成模型手绘 SVG
+                        String bodyNoDiag = String.valueOf(cleaned.get("body"))
+                                .replaceAll("\\[\\[TUTOR_DIAG_\\d+\\]\\]", "").replaceAll("\n{3,}", "\n\n").trim();
+                        StringBuilder tail = new StringBuilder(bodyNoDiag);
+                        for (int j = 0; j < oldDiagrams.size(); j++) tail.append("\n\n[[TUTOR_DIAG_").append(j).append("]]");
+                        cleaned.put("body", tail.toString().trim());
+                        cleaned.put("diagrams", oldDiagrams);
+                    } else if ((newD == null || newD.isEmpty()) && !oldDiagrams.isEmpty()) {
                         StringBuilder tail = new StringBuilder(String.valueOf(cleaned.get("body")).trim());
                         for (int j = 0; j < oldDiagrams.size(); j++) tail.append("\n\n[[TUTOR_DIAG_").append(j).append("]]");
                         cleaned.put("body", tail.toString().trim());
@@ -1185,6 +1272,85 @@ public class TutorService {
         return res;
     }
 
+    /**
+     * 契约化调用：每次模型输出都先过机器校验（字段/结构/配图是否达标），不达标时把具体缺项反馈给模型自动重试一次；
+     * 重试仍不达标则整步失败（可在生成链路里单步重试），绝不把不合格产出静默写进讲义。
+     * 校验通过但曾重试过的步骤，会在 output_text 前面留一行审计说明，肉眼也能看出这一步修过。
+     */
+    private AiEngine.RichChatResult callWithContract(long runId, String stepKey, AiEngine.ProviderConfig cfg,
+                                                     String sys, String prompt, List<String> imageUrls, boolean jsonMode,
+                                                     String contractHint, java.util.function.Function<String, String> validator) {
+        AiEngine.RichChatResult res = callRichLive(runId, stepKey, cfg, sys, prompt, imageUrls, jsonMode);
+        String err = validator.apply(res.content());
+        if (err == null) return res;
+        String retryPrompt = prompt + "\n\n【上一次输出未通过机器契约校验，请修正后重新完整输出】\n未通过项：" + err
+                + "\n" + contractHint + "\n只输出修正后的完整结果，不要解释、不要输出修改说明。";
+        AiEngine.RichChatResult res2 = callRichLive(runId, stepKey, cfg, sys, retryPrompt, imageUrls, jsonMode);
+        String err2 = validator.apply(res2.content());
+        if (err2 != null) throw new BizException("输出未通过契约校验：" + err2 + "（已自动重试一次）");
+        CONTRACT_NOTES.put(runId + "|" + stepKey, "【契约校验】首次输出未通过（" + err + "），已自动重试并修正。\n\n");
+        return res2;
+    }
+
+    /** facts 步契约：必须给出求解目标与非空条件列表，否则后续所有推导都会建在空锚点上 */
+    private String factsContract(String content) {
+        Map<String, Object> m = parseJsonMapSafe(extractJsonObject(content));
+        if (m.isEmpty()) return "输出不是可解析的 JSON 对象";
+        if (!(m.get("facts") instanceof List<?> f) || f.isEmpty()) return "缺少 facts 条件列表（至少一条题干条件）";
+        if (String.valueOf(m.getOrDefault("asked", "")).isBlank()) return "缺少 asked（本题要求解的目标量）";
+        return null;
+    }
+
+    /** plan 步契约：独立推导结论与块规划必须齐备，块标题/目标不能为空 */
+    private String planContract(String content) {
+        Map<String, Object> m = parseJsonMapSafe(extractJsonObject(content));
+        if (m.isEmpty()) return "输出不是可解析的 JSON 对象";
+        if (String.valueOf(m.getOrDefault("derivedAnswer", "")).isBlank()) return "缺少 derivedAnswer（独立推导结论）";
+        if (!(m.get("blocks") instanceof List<?> l) || l.size() < 2) return "blocks 少于 2 个（应为 3~5 个精讲块）";
+        if (l.size() > 6) return "blocks 超过 6 个";
+        for (int i = 0; i < l.size(); i++) {
+            if (!(l.get(i) instanceof Map<?, ?> b)) return "blocks[" + i + "] 不是对象";
+            if (specStr(b, "title").isBlank()) return "blocks[" + i + "] 缺少 title";
+            if (specStr(b, "goal").isBlank()) return "blocks[" + i + "] 缺少 goal";
+        }
+        return null;
+    }
+
+    /** write 步契约：正文非空、不得出现 # 标题行；必要配图块必须真的带上配图（diagram 或 svg） */
+    static String validateWriteBody(String body, boolean needDiagram, int diagramCount) {
+        String b = body == null ? "" : body.trim();
+        if (b.isEmpty()) return "正文为空";
+        for (String line : b.split("\n")) {
+            if (line.trim().matches("^#{1,6}\\s+.*")) return "正文出现 # 标题行（协议禁止）";
+        }
+        if (needDiagram && diagramCount <= 0) return "本块规划为必要配图块，但没有输出任何配图（```diagram 或 ```svg）";
+        return null;
+    }
+
+    /** review 步契约：必须给出 pass 判定与 issues 数组，否则无法据此派发定点修订 */
+    private String reviewContract(String content) {
+        Map<String, Object> m = parseJsonMapSafe(extractJsonObject(content));
+        if (m.isEmpty()) return "输出不是可解析的 JSON 对象";
+        if (!m.containsKey("pass")) return "缺少 pass 判定";
+        if (!(m.get("issues") instanceof List<?>)) return "缺少 issues 数组";
+        return null;
+    }
+
+    /** fixdia 步契约：必须真的产出一张配图 */
+    static String validateDiagramOnly(int diagramCount) {
+        return diagramCount > 0 ? null : "没有输出任何配图（```diagram 或 ```svg）";
+    }
+
+    /**
+     * 结构化配图守门：原有配图已是 diagram 结构图、本次修订没有产出新的结构图、且修订意见本身不涉及配图时，
+     * 拒绝用模型手绘 SVG 覆盖结构图（SVG 只应作为兜底，而不是修订时的默认替换品）。
+     */
+    static boolean keepOldStructuredDiagram(boolean oldHadSpec, boolean newHasSpec, String instruction) {
+        if (!oldHadSpec || newHasSpec) return false;
+        String ins = instruction == null ? "" : instruction;
+        return !ins.matches("(?s).*(?:示意图|原理图|结构图|配图|图注|图示|图里|图中|画|箭头|标注|重画|diagram|svg|Diagram|SVG).*");
+    }
+
     private boolean isRunCancelRequested(long runId) {
         try {
             Integer flag = jdbc.queryForObject(
@@ -1202,8 +1368,9 @@ public class TutorService {
      * finish_reason / model 原样记录，保证「模型思考过程与产出」可事实核对。
      */
     private void saveStepResult(long runId, String stepKey, String processedOutput, AiEngine.RichChatResult res) {
+        String note = CONTRACT_NOTES.remove(runId + "|" + stepKey);
         jdbc.update("UPDATE studio_tutor_step SET output_text=?, raw_output_text=?, reasoning_text=?, finish_reason=?, model=? WHERE id=?",
-                processedOutput,
+                note == null ? processedOutput : note + processedOutput,
                 res == null ? null : res.content(),
                 res == null ? null : res.reasoning(),
                 res == null ? null : res.finishReason(),
@@ -1295,19 +1462,23 @@ public class TutorService {
     // ---------------- 文本清洗与辅助 ----------------
 
     private Map<String, Object> cleanBlockMarkdown(String blockTitle, String raw, List<String> allowedImgs) {
-        List<String> svgs = new ArrayList<>();
+        List<Map<String, Object>> diagrams = new ArrayList<>();
         String s = raw == null ? "" : raw.trim();
         // 去掉最外层 ```markdown 包裹（如果有）
         if (s.startsWith("```markdown") && s.endsWith("```")) s = s.substring(11, s.length() - 3).trim();
-        // SVG 抽取后原位保留占位符 [[TUTOR_DIAG_k]]，前端按占位符位置交错渲染，避免图全部堆到块尾
+        // 一、结构化配图优先：```diagram JSON 就地转为可校验的图 spec；无法解析的 ```diagram 直接丢弃
+        s = extractSpecDiagrams(s, diagrams, DIAGRAM_FENCED, true);
+        // ```json 只在内容确实是合法图 spec 时才替换，避免误删正文里的普通 JSON 代码块
+        s = extractSpecDiagrams(s, diagrams, JSON_FENCED, false);
+        // 二、SVG 兜底：抽取后原位保留占位符 [[TUTOR_DIAG_k]]，前端按占位符位置交错渲染，避免图全部堆到块尾
         Matcher m1 = SVG_FENCED.matcher(s);
         StringBuffer sb = new StringBuffer();
         while (m1.find()) {
             String svg = validSvg(m1.group(1));
             String repl = "";
-            if (svg != null && svgs.size() < 3) {
-                svgs.add(svg);
-                repl = "\n\n[[TUTOR_DIAG_" + (svgs.size() - 1) + "]]\n\n";
+            if (svg != null && diagrams.size() < 3) {
+                diagrams.add(Map.of("kind", "svg", "svg", svg));
+                repl = "\n\n[[TUTOR_DIAG_" + (diagrams.size() - 1) + "]]\n\n";
             }
             m1.appendReplacement(sb, Matcher.quoteReplacement(repl));
         }
@@ -1318,9 +1489,9 @@ public class TutorService {
         while (m2.find()) {
             String svg = validSvg(m2.group(1));
             String repl = "";
-            if (svg != null && svgs.size() < 3) {
-                svgs.add(svg);
-                repl = "\n\n[[TUTOR_DIAG_" + (svgs.size() - 1) + "]]\n\n";
+            if (svg != null && diagrams.size() < 3) {
+                diagrams.add(Map.of("kind", "svg", "svg", svg));
+                repl = "\n\n[[TUTOR_DIAG_" + (diagrams.size() - 1) + "]]\n\n";
             }
             m2.appendReplacement(sb2, Matcher.quoteReplacement(repl));
         }
@@ -1351,12 +1522,193 @@ public class TutorService {
                 cleaned = rest.toString().trim();
             }
         }
-        List<Map<String, Object>> diagrams = new ArrayList<>();
-        for (String svg : svgs) diagrams.add(Map.of("svg", svg));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("body", cleaned);
         out.put("diagrams", diagrams);
         return out;
+    }
+
+    /**
+     * 抽取结构化配图：```diagram（或能解析为合法 spec 的 ```json）就地替换为 [[TUTOR_DIAG_k]] 占位符。
+     * dropInvalid=true 时，解析失败的围栏整段删除（避免把坏 JSON 漏进正文）；为 false 时原样保留。
+     */
+    private String extractSpecDiagrams(String s, List<Map<String, Object>> diagrams, Pattern p, boolean dropInvalid) {
+        Matcher m = p.matcher(s);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            Map<String, Object> spec = diagrams.size() < 3 ? normalizeDiagramSpec(parseJsonMapSafe(m.group(1))) : null;
+            String repl;
+            if (spec != null) {
+                diagrams.add(Map.of("kind", "spec", "spec", spec));
+                repl = "\n\n[[TUTOR_DIAG_" + (diagrams.size() - 1) + "]]\n\n";
+            } else {
+                repl = dropInvalid ? "" : m.group(0);
+            }
+            m.appendReplacement(sb, Matcher.quoteReplacement(repl));
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    /**
+     * 结构化配图规范校验（唯一入口，前端只渲染这里能通过的字段）：
+     * 支持 sequence（分步推进）与 flow（结构/关系流向）两种图型，字段全部白名单裁剪 + 长度截断。
+     * 任一项不满足契约即返回 null，调用方按「本块没有有效配图」处理，交由补图步骤重试。
+     */
+    static Map<String, Object> normalizeDiagramSpec(Map<String, Object> raw) {
+        if (raw == null || raw.isEmpty()) return null;
+        String type = diagramType(specStr(raw, "type", "kind"));
+        if (type.isEmpty()) {
+            if (raw.get("steps") instanceof List<?>) type = "sequence";
+            else if (raw.get("nodes") instanceof List<?>) type = "flow";
+            else return null;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("type", type);
+        String title = clipText(specStr(raw, "title"), 40);
+        if (!title.isBlank()) out.put("title", title);
+        String caption = clipText(specStr(raw, "caption", "note"), 80);
+        if (!caption.isBlank()) out.put("caption", caption);
+        if ("sequence".equals(type)) {
+            List<Map<String, Object>> steps = new ArrayList<>();
+            if (raw.get("steps") instanceof List<?> ls) {
+                for (Object o : ls) {
+                    if (steps.size() >= 8) break;
+                    if (!(o instanceof Map<?, ?> sm)) continue;
+                    Map<String, Object> st = new LinkedHashMap<>();
+                    String label = clipText(specStr(sm, "label", "title"), 40);
+                    if (label.isBlank()) continue;
+                    st.put("label", label);
+                    String note = clipText(specStr(sm, "note", "desc"), 80);
+                    if (!note.isBlank()) st.put("note", note);
+                    List<String> items = new ArrayList<>();
+                    if (sm.get("items") instanceof List<?> it) {
+                        for (Object x : it) {
+                            if (x == null) continue;
+                            String v = clipText(String.valueOf(x), 60);
+                            if (!v.isBlank() && items.size() < 4) items.add(v);
+                        }
+                    }
+                    if (!items.isEmpty()) st.put("items", items);
+                    steps.add(st);
+                }
+            }
+            if (steps.size() < 2) return null;
+            out.put("steps", steps);
+            return out;
+        }
+        // flow：节点 + 连线
+        Map<String, Map<String, Object>> nodes = new LinkedHashMap<>();
+        if (raw.get("nodes") instanceof List<?> ln) {
+            for (Object o : ln) {
+                if (nodes.size() >= 12) break;
+                if (!(o instanceof Map<?, ?> nm)) continue;
+                String id = clipText(specStr(nm, "id"), 20).trim();
+                String label = clipText(specStr(nm, "label", "title"), 40);
+                if (id.isBlank() || label.isBlank() || nodes.containsKey(id)) continue;
+                Map<String, Object> node = new LinkedHashMap<>();
+                node.put("id", id);
+                node.put("label", label);
+                String desc = clipText(specStr(nm, "desc", "note"), 40);
+                if (!desc.isBlank()) node.put("desc", desc);
+                String tone = diagramTone(specStr(nm, "tone"));
+                if (!tone.isBlank()) node.put("tone", tone);
+                nodes.put(id, node);
+            }
+        }
+        if (nodes.size() < 2) return null;
+        List<Map<String, Object>> edges = new ArrayList<>();
+        if (raw.get("edges") instanceof List<?> le) {
+            for (Object o : le) {
+                if (edges.size() >= 20) break;
+                if (!(o instanceof Map<?, ?> em)) continue;
+                String from = clipText(specStr(em, "from"), 20).trim();
+                String to = clipText(specStr(em, "to"), 20).trim();
+                if (!nodes.containsKey(from) || !nodes.containsKey(to) || from.equals(to)) continue;
+                Map<String, Object> e = new LinkedHashMap<>();
+                e.put("from", from);
+                e.put("to", to);
+                String label = clipText(specStr(em, "label"), 20);
+                if (!label.isBlank()) e.put("label", label);
+                edges.add(e);
+            }
+        }
+        if (edges.isEmpty()) return null;
+        out.put("nodes", new ArrayList<>(nodes.values()));
+        out.put("edges", edges);
+        return out;
+    }
+
+    /** 从任意 Map 上按候选键取第一个非空字符串（兼容模型偶发的键名漂移） */
+    private static String specStr(Map<?, ?> m, String... keys) {
+        if (m == null) return "";
+        for (String k : keys) {
+            Object v = m.get(k);
+            if (v == null) continue;
+            String s = String.valueOf(v).trim();
+            if (!s.isEmpty() && !"null".equals(s)) return s;
+        }
+        return "";
+    }
+
+    private static String diagramType(String raw) {
+        String t = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
+        if (t.contains("seq") || t.contains("step") || t.contains("分步") || t.contains("过程") || t.contains("timeline")) return "sequence";
+        if (t.contains("flow") || t.contains("graph") || t.contains("tree") || t.contains("结构") || t.contains("关系")) return "flow";
+        return "";
+    }
+
+    private static String diagramTone(String raw) {
+        String t = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
+        return switch (t) {
+            case "main", "accent", "muted", "ok" -> t;
+            default -> "";
+        };
+    }
+
+    /** 单行文本裁剪：压掉换行与连续空白（前端按单行排版，不进 HTML），超长截断加省略号 */
+    private static String clipText(String s, int max) {
+        if (s == null) return "";
+        String t = s.replaceAll("\\s+", " ").trim();
+        if (t.length() <= max) return t;
+        return t.substring(0, max) + "…";
+    }
+
+    /** 结构化配图上的全部文字（供终审核验数字，与 SVG 的文字标注同等对待） */
+    private List<String> specTextLabels(Object specObj) {
+        List<String> out = new ArrayList<>();
+        if (!(specObj instanceof Map<?, ?> spec)) return out;
+        for (String k : List.of("title", "caption")) {
+            String v = specStr(spec, k);
+            if (!v.isEmpty()) out.add(v);
+        }
+        if (spec.get("steps") instanceof List<?> steps) {
+            for (Object o : steps) {
+                if (!(o instanceof Map<?, ?> st)) continue;
+                out.add(specStr(st, "label"));
+                String note = specStr(st, "note");
+                if (!note.isEmpty()) out.add(note);
+                if (st.get("items") instanceof List<?> items) {
+                    for (Object x : items) out.add(String.valueOf(x));
+                }
+            }
+        }
+        if (spec.get("nodes") instanceof List<?> nodes) {
+            for (Object o : nodes) {
+                if (!(o instanceof Map<?, ?> n)) continue;
+                out.add((specStr(n, "label") + " " + specStr(n, "desc")).trim());
+            }
+        }
+        if (spec.get("edges") instanceof List<?> edges) {
+            for (Object o : edges) {
+                if (!(o instanceof Map<?, ?> e)) continue;
+                String label = specStr(e, "label");
+                if (!label.isEmpty()) out.add(label);
+            }
+        }
+        List<String> trimmed = new ArrayList<>();
+        for (String x : out) if (!x.isBlank() && trimmed.size() < 60) trimmed.add(clipText(x, 60));
+        return trimmed;
     }
 
     private String validSvg(String svg) {

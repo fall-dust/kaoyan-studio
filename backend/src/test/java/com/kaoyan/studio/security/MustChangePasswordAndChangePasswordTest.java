@@ -81,7 +81,8 @@ class MustChangePasswordAndChangePasswordTest {
 
         AuthController c = new AuthController(mock(org.springframework.security.authentication.AuthenticationManager.class), enc, um,
                 rm, mock(SysPermissionMapper.class), audit, null, rbac,
-                new com.kaoyan.studio.modules.auth.RegistrationRateLimiter());
+                new com.kaoyan.studio.modules.auth.RegistrationRateLimiter(),
+                mock(com.kaoyan.studio.modules.account.AccountCancelService.class));
         MockMvc mvc = MockMvcBuilders.standaloneSetup(c)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();

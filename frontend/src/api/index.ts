@@ -11,6 +11,10 @@ export const authApi = {
   logout: () => apiPost('/api/auth/logout'),
   me: () => apiGet('/api/auth/me'),
   changePassword: (oldPassword: string, newPassword: string) => apiPost('/api/auth/password', { oldPassword, newPassword }),
+  /** 账号注销：查看冷静期进度 / 提交申请（需登录密码确认）/ 冷静期内撤销 */
+  accountCancelStatus: () => apiGet<any>('/api/account/cancel'),
+  requestAccountCancel: (password: string) => apiPost<any>('/api/account/cancel', { password }),
+  revokeAccountCancel: () => apiPost<any>('/api/account/cancel/revoke', {}),
 }
 
 // 题库与分组
@@ -33,6 +37,8 @@ export const questionApi = {
   update: (id: number, data: any) => apiPut(`/api/questions/${id}`, data),
   pool: (id: number, action: 'in' | 'out' | 'restore') => apiPost(`/api/questions/${id}/pool`, { action }),
   tags: (id: number, tagIds: number[]) => apiPut(`/api/questions/${id}/tags`, { tagIds }),
+  batchSubject: (questionIds: number[], subjectCode: string) =>
+    apiPost<{ subjectCode: string; subjectName: string; updated: number; skipped: number }>('/api/questions/batch-subject', { questionIds, subjectCode }),
   tagList: () => apiGet<{ categories: TagCategory[]; tags: TagItem[] }>('/api/tags'),
   createCategory: (data: any) => apiPost('/api/tag-categories', data),
   updateCategory: (id: number, data: any) => apiPost('/api/tag-categories', { ...data, id }),
@@ -65,7 +71,6 @@ export const sharePackApi = {
 export const undoApi = {
   preview: (actionType: string, payload: any) => apiPost<{ batchCode: string; summary: string; warning?: string; impact?: any; expiresAt?: string }>('/api/undo/preview', { actionType, payload }),
   execute: (batchCode: string) => apiPost('/api/undo/execute', { batchCode }),
-  executeDirect: (actionType: string, payload: any) => apiPost('/api/undo/execute-direct', { actionType, payload }),
   undo: (batchCode: string) => apiPost(`/api/undo/${batchCode}`),
   active: () => apiGet<any[]>('/api/undo/active', undefined, { silent: true }),
   dismiss: (batchCode: string) => apiPost(`/api/undo/dismiss/${batchCode}`),
@@ -102,7 +107,6 @@ export const sessionApi = {
   updateNote: (id: number, questionId: number, noteMd: string) => apiPut<{ sessionId: number; questionId: number; noteMd: string }>(`/api/study-sessions/${id}/items/${questionId}/note`, { noteMd }),
   grade: (id: number, data: any) => apiPost<any>(`/api/study-sessions/${id}/grade`, data),
   seal: (id: number) => apiPost<any>(`/api/study-sessions/${id}/seal`, {}),
-  reopen: (id: number) => apiPost<any>(`/api/study-sessions/${id}/reopen`, {}),
   exportPdf: (id: number) => apiPost<{ url: string }>(`/api/study-sessions/${id}/export-pdf`, {}),
   remove: (id: number) => apiDelete<void>(`/api/study-sessions/${id}`),
 }
@@ -118,7 +122,6 @@ export const studyApi = {
   inode: (questionId: number) => apiGet<any>('/api/study/inode/' + questionId),
   judgeLog: (params?: any) => apiGet<any>('/api/study/judge-log', params),
   kpIndex: (book: string) => apiGet<any>('/api/study/kp-index', { book }),
-  center: (scope = 'all') => apiGet<any>('/api/study/center', { scope }),
   hub: (params?: { scope?: string; spaceId?: number | null }) => apiGet<any>('/api/study/hub', params || {}),
   generateReport: (data: any) => apiPost<{ url: string }>('/api/reports/generate', data),
 }
@@ -172,7 +175,7 @@ export const backgroundTaskApi = {
 export const tutorApi = {
   overview: (questionId: number) => apiGet<any>(`/api/tutor/question/${questionId}`),
   stepDetail: (stepId: number) => apiGet<any>(`/api/tutor/steps/${stepId}`),
-  generate: async (questionId: number, data: { feedback?: string }) => {
+  generate: async (questionId: number, data: { feedback?: string; diagramMode?: string }) => {
     const res = await apiPost<any>(`/api/tutor/question/${questionId}/generate`, data)
     notifyBackgroundTaskRefresh()
     return res
@@ -282,6 +285,10 @@ export const opsApi = {
   updateUser: (uid: string, data: any) => apiPut(`/api/users/${uid}`, data),
   resetUserPassword: (uid: string, password: string) => apiPost(`/api/users/${uid}/reset-password`, { password }),
   kickUser: (uid: string) => apiPost(`/api/users/${uid}/kick`, {}),
+  /** 管理员立即注销：彻底清理该账号全部数据（不可恢复） */
+  purgeUser: (uid: string) => apiPost<any>(`/api/users/${uid}/purge`, {}),
+  accountCancelSetting: () => apiGet<any>('/api/users/account-cancel-setting'),
+  updateAccountCancelSetting: (coolingDays: number) => apiPut<any>('/api/users/account-cancel-setting', { coolingDays }),
   unlockUser: (uid: string) => apiPost(`/api/users/${uid}/unlock`, {}),
   rbac: () => apiGet<any>('/api/rbac'),
   /** 登录可读的权限字典（短名/说明/能力清单），供个人中心与权限说明复用 */
@@ -320,11 +327,13 @@ export const dailyApi = {
   lineDetail: (id: number) => apiGet<any>(`/api/daily/lines/${id}`),
   dedupPrecheck: (text: string, opts?: { silent?: boolean }) => apiPost<any>('/api/daily/dedup/precheck', { text }, opts || { silent: true }),
   batchAddLines: (data: any) => apiPost('/api/daily/lines/batch', data),
+  /** 采纳/批量入库前的相似句预检：返回目标句库里近似或完全相同的已有句，供前端确认 */
+  similarPreview: (data: { texts: string[]; targetScope?: 'mine' | 'public' }) =>
+    apiPost<any>('/api/daily/lines/similar-preview', data, { silent: true }),
   recommendLine: (id: number, action: 'request' | 'cancel') => apiPost<any>(`/api/daily/lines/${id}/recommend`, { action }, action === 'request' ? { silent: true } : {}),
   publishLine: (id: number, data: { categoryCode?: string; autoCheck?: boolean; forceNew?: boolean }) => apiPost<any>(`/api/daily/lines/${id}/publish`, data),
   batchPublishLines: (data: { ids: number[]; categoryCode?: string; autoCheck?: boolean; forceNew?: boolean }) => apiPost<any>('/api/daily/lines/batch-publish', data),
   forkLine: (id: number) => apiPost<any>(`/api/daily/lines/${id}/fork`, {}),
-  genPreview: (data: { categoryCode?: string; count?: number; theme?: string; targetScope?: 'mine' | 'public' }) => apiPost<any>('/api/daily/gen/preview', data),
   startGenJob: async (data: { categoryCode?: string; count?: number; theme?: string; targetScope?: 'mine' | 'public' }) => {
     const res = await apiPost<any>('/api/daily/gen/jobs', data)
     notifyBackgroundTaskRefresh()
@@ -332,15 +341,9 @@ export const dailyApi = {
   },
   latestGenJob: () => apiGet<any>('/api/daily/gen/jobs/latest', undefined, { silent: true }),
   genJob: (jobKey: string) => apiGet<any>(`/api/daily/gen/jobs/${encodeURIComponent(jobKey)}`, undefined, { silent: true }),
-  listGenJobs: (limit = 10) => apiGet<any[]>('/api/daily/gen/jobs', { limit }, { silent: true }),
   markGenJobSeen: (jobKey: string) => apiPost<void>(`/api/daily/gen/jobs/${encodeURIComponent(jobKey)}/seen`, {}, { silent: true }),
-  patchGenJob: (data: { jobId?: string; updates: Array<{ origText: string; text: string; adopted?: boolean; exists?: boolean }> }) => {
-    const { jobId, ...body } = data
-    return jobId
-      ? apiPost<void>(`/api/daily/gen/jobs/${encodeURIComponent(jobId)}/adopted`, body, { silent: true })
-      : apiPost<void>('/api/daily/gen/jobs/latest/adopted', body, { silent: true })
-  },
-  deleteGenJob: (jobKey: string) => apiDelete<void>(`/api/daily/gen/jobs/${encodeURIComponent(jobKey)}`, { silent: true }),
+  patchGenJob: (data: { jobId: string; updates: Array<{ origText: string; text: string; adopted?: boolean; exists?: boolean }> }) =>
+    apiPost<void>(`/api/daily/gen/jobs/${encodeURIComponent(data.jobId)}/adopted`, { updates: data.updates }, { silent: true }),
   parsePreview: (text: string, categoryCode?: string, targetScope?: 'mine' | 'public') => apiPost<any>('/api/daily/parse/preview', { text, categoryCode, targetScope }),
   check: (data?: any) => apiPost<any>('/api/daily/check', data || {}),
   verify: (data: { id: number; verified: boolean; checkNote?: string; targetScope?: 'mine' | 'public' }) => apiPost<any>('/api/daily/verify', data),
@@ -404,6 +407,54 @@ export const poolApi = {
   summary: (scope?: string) => apiGet<any>('/api/pool/summary', scope ? { scope } : undefined),
   items: (params?: { scope?: string; status?: string; state?: string; kw?: string; page?: number; size?: number }) =>
     apiGet<{ total: number; page: number; size: number; list: any[] }>('/api/pool/items', params),
+}
+
+// 知识库空间：文档、分块、检索、业务索引
+export const kbApi = {
+  overview: () => apiGet<any>('/api/kb/overview'),
+  docs: (params?: { scope?: string; keyword?: string; subsystemId?: number; folder?: string; folderId?: number; page?: number; size?: number }) =>
+    apiGet<{ total: number; page: number; size: number; items: any[] }>('/api/kb/docs', params),
+  /** 目录树（扁平返回，前端按 parentId 组装层级） */
+  folders: () => apiGet<any[]>('/api/kb/folders'),
+  createFolder: (parentId: number | null, name: string) => apiPost<any>('/api/kb/folders', { parentId, name }),
+  renameFolder: (id: number, name: string) => apiPut<any>(`/api/kb/folders/${id}`, { name }),
+  deleteFolder: (id: number) => apiDelete<any>(`/api/kb/folders/${id}`),
+  moveFolder: (id: number, parentId: number | null) => apiPost<any>(`/api/kb/folders/${id}/move`, { parentId }),
+  moveDoc: (id: number, folderId: number | null) => apiPost<any>(`/api/kb/docs/${id}/move`, { folderId }),
+  doc: (id: number) => apiGet<any>(`/api/kb/docs/${id}`),
+  chunks: (id: number) => apiGet<any[]>(`/api/kb/docs/${id}/chunks`),
+  createDoc: (data: { title: string; contentMd: string; labels?: string[]; scope?: 'USER' | 'SYSTEM' }) => apiPost<any>('/api/kb/docs', data),
+  updateDoc: (id: number, data: { title?: string; contentMd?: string }) => apiPut<any>(`/api/kb/docs/${id}`, data),
+  deleteDoc: (id: number) => apiDelete(`/api/kb/docs/${id}`),
+  uploadDoc: (file: File, scope: 'USER' | 'SYSTEM' = 'USER', folder?: string, folderId?: number | null) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('scope', scope)
+    if (folder) fd.append('folder', folder)
+    if (folderId) fd.append('folderId', String(folderId))
+    return apiPost<any>('/api/kb/docs/upload', fd)
+  },
+  reparse: (id: number) => apiPost<any>(`/api/kb/docs/${id}/reparse`, {}),
+  search: (params: { q: string; scope?: string; limit?: number }) =>
+    apiGet<{ total: number; items: any[] }>('/api/kb/search', params),
+  sources: () => apiGet<any>('/api/kb/sources'),
+  sync: (kind: 'INCR' | 'FULL') => apiPost<any>('/api/kb/sync', { kind }),
+  jobs: () => apiGet<any[]>('/api/kb/jobs'),
+}
+
+// AI 能力与记忆：能力清单、影响面预览、执行、审计、长期记忆
+export const aiActionApi = {
+  capabilities: () => apiGet<any[]>('/api/ai/capabilities'),
+  preview: (key: string, args: any) => apiPost<any>('/api/ai/actions/preview', { key, args }),
+  execute: (key: string, args: any, confirmed = false, sessionId?: number) =>
+    apiPost<any>('/api/ai/actions/execute', { key, args, confirmed, sessionId }),
+  logs: (limit = 50) => apiGet<any[]>('/api/ai/actions/logs', { limit }),
+  memory: () => apiGet<any[]>('/api/ai/memory'),
+  remember: (data: { content: string; kind?: string; weight?: number; sessionId?: number }) =>
+    apiPost<any>('/api/ai/memory', data),
+  updateMemory: (id: number, data: { content?: string; weight?: number }) => apiPut(`/api/ai/memory/${id}`, data),
+  forgetMemory: (id: number) => apiDelete(`/api/ai/memory/${id}`),
+  pauseMemory: (id: number, paused: boolean) => apiPost(`/api/ai/memory/${id}/pause`, { paused }),
 }
 
 // 我的科目与固定题型字典

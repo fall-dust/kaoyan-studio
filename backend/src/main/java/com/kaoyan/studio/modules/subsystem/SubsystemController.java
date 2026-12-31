@@ -57,7 +57,8 @@ public class SubsystemController {
             for (Long sid : ids) {
                 Subsystem s = new Subsystem();
                 s.setId(sid);
-                s.setSortOrder(i++);
+                // 与新建时 max_sort+10 的步长保持一致，留出后续插入空间
+                s.setSortOrder(i++ * 10);
                 service.updateById(s);
             }
         }

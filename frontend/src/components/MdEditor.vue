@@ -21,7 +21,8 @@ import type { ToolbarNames, UploadImgCallBack } from 'md-editor-v3'
 import katex from 'katex'
 import 'md-editor-v3/lib/style.css'
 import 'katex/dist/katex.min.css'
-import { NModal, NButton, NSelect, NSlider, NInputNumber, NRadioGroup, NRadioButton, NEmpty, useMessage } from 'naive-ui'
+import { NModal, NButton, NSelect, NSlider, NInputNumber, NEmpty, useMessage } from 'naive-ui'
+import SegmentedSlider from '@/components/SegmentedSlider.vue'
 import { useThemeStore } from '@/stores/theme'
 import { opsApi } from '@/api'
 import AppIcon from './AppIcon.vue'
@@ -153,6 +154,10 @@ const imgModalShow = ref(false)
 const imgItems = ref<MarkdownImgItem[]>([])
 const activeImgIndex = ref(0)
 const modeType = ref<ImgWidthUnit>('percent')
+const modeTypeItems = [
+  { value: 'percent' as ImgWidthUnit, label: '按比例（%）' },
+  { value: 'px' as ImgWidthUnit, label: '固定像素（px）' },
+]
 const percentVal = ref<number>(50)
 const pxVal = ref<number>(300)
 const isNatural = ref<boolean>(false)
@@ -344,10 +349,7 @@ function insertFormula() {
         </div>
 
         <div class="imgs-field">
-          <NRadioGroup v-model:value="modeType" size="small" @update:value="isNatural = false">
-            <NRadioButton value="percent">按比例（%）</NRadioButton>
-            <NRadioButton value="px">固定像素（px）</NRadioButton>
-          </NRadioGroup>
+          <SegmentedSlider v-model="modeType" :items="modeTypeItems" @update:model-value="isNatural = false" />
         </div>
 
         <div v-if="modeType === 'percent'" class="imgs-field">

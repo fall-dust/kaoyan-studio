@@ -73,6 +73,16 @@ public class QuestionController {
         return ApiResult.ok(saved);
     }
 
+    @PreAuthorize("hasAnyAuthority('content:write','library:own')")
+    @PostMapping("/api/questions/batch-subject")
+    public ApiResult<Map<String, Object>> batchSubject(@RequestBody Map<String, Object> body) {
+        List<Long> ids = body.get("questionIds") == null ? List.of() : BankController.UndoListHelper.longs(body.get("questionIds"));
+        Map<String, Object> result = questionService.changeSubjectBatch(ids, body.get("subjectCode") == null ? null : String.valueOf(body.get("subjectCode")));
+        auditService.record("question.batch-subject", "question", String.valueOf(ids.size()),
+                Map.of("subject", String.valueOf(result.get("subjectCode")), "updated", String.valueOf(result.get("updated"))));
+        return ApiResult.ok(result);
+    }
+
     private void fill(Question q, Map<String, Object> b) {
         if (b.get("qid") != null) q.setQid(String.valueOf(b.get("qid")));
         if (b.get("qType") != null) q.setQType(String.valueOf(b.get("qType")));

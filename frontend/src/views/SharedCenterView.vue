@@ -2,9 +2,10 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
-  NAlert, NButton, NCard, NCheckbox, NCheckboxGroup, NCollapse, NCollapseItem, NEmpty, NInput, NModal, NPagination, NRadioButton,
-  NRadioGroup, NSelect, NSpace, NSpin, NTab, NTabs, NTag, useMessage,
+  NAlert, NButton, NCard, NCheckbox, NCheckboxGroup, NCollapse, NCollapseItem, NEmpty, NInput, NModal, NPagination,
+  NSelect, NSpace, NSpin, NTab, NTabs, NTag, useMessage,
 } from 'naive-ui'
+import SegmentedSlider from '@/components/SegmentedSlider.vue'
 import PackLabelEditor from '@/components/PackLabelEditor.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
 import SubjectTag from '@/components/SubjectTag.vue'
@@ -304,6 +305,10 @@ const importDetailLoading = ref(false)
 const importDetail = ref<any | null>(null)
 const importCheckedIds = ref<number[]>([])
 const importMode = ref<'NEW_BANK' | 'EXISTING_BANK'>('NEW_BANK')
+const importModeItems = [
+  { value: 'NEW_BANK' as const, label: '新建本地题库' },
+  { value: 'EXISTING_BANK' as const, label: '引入已有本地题库' },
+]
 const importBankName = ref('')
 const importBankId = ref<number | null>(null)
 const importOverrideSubject = ref<string | null>(null)
@@ -312,6 +317,10 @@ const importDedupe = ref(true)
 const importUpdateBody = ref(false)
 const importPlan = ref<any | null>(null)
 const importPlanLoading = ref(false)
+// 新建题库且全部题目都复用自其它题库时，目标新库会是空库：直接拦住并提示改用已有题库或复制新题
+const importAllReusedNoNewBank = computed(() =>
+  importMode.value === 'NEW_BANK' && importDedupe.value && !!importPlan.value && !importPlanLoading.value
+  && Number(importPlan.value.resultingBankCount || 0) === 0)
 let importPlanSeq = 0
 let importPlanTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -425,6 +434,7 @@ async function submitImport() {
   if (!importCheckedIds.value.length) { message.warning('请至少勾选一道要引入的题目'); return }
   if (importMode.value === 'EXISTING_BANK' && !importBankId.value) { message.warning('请选择要接收的本地题库'); return }
   if (importMode.value === 'NEW_BANK' && !importBankName.value.trim()) { message.warning('请填写新题库名称'); return }
+  if (importAllReusedNoNewBank.value) { message.warning('所选题目本地均已存在并保留在原题库，新建题库会是空库；请选择「引入已有本地题库」，或关闭自动去重改为复制新建'); return }
   importSubmitting.value = true
   try {
     const res = await sharePackApi.importPack(importDetail.value.packUid, {
@@ -750,9 +760,14 @@ onMounted(() => {
               </div>
               <div v-if="!candidates.length && !candidatesLoading" class="muted-text" style="text-align:center; padding: 30px 0">没有匹配的题目</div>
             </div>
-            <div style="display:flex; justify-content:flex-end; padding-top:6px">
-              <NButton type="primary" size="medium" :disabled="!title.trim() || !selectedList.length" @click="askPublish">发布共享包</NButton>
-            </div>
+            <div class="publish-foot">
+  <NSpace :size="8" align="center">
+    <NTag size="small" :bordered="false" :type="title.trim() ? 'success' : 'default'">包名{{ title.trim() ? '已填' : '未填' }}</NTag>
+    <NTag size="small" :bordered="false" :type="selectedList.length ? 'success' : 'default'">已选 {{ selectedList.length }} 题</NTag>
+    <span class="muted-text">两项都就绪即可发布；发布后题目快照不可改</span>
+  </NSpace>
+  <NButton type="primary" size="medium" @click="askPublish">发布共享包</NButton>
+</div>
           </NSpace>
         </NCard>
       </div>
@@ -919,10 +934,7 @@ onMounted(() => {
           <div class="muted-text" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap" :title="importDetail.title">包名：<b style="color:inherit">{{ importDetail.title }}</b>（共 {{ importDetail.itemCount }} 题）</div>
           <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap">
             <span class="field-label" style="margin:0">目标位置</span>
-            <NRadioGroup v-model:value="importMode" size="small">
-              <NRadioButton value="NEW_BANK">新建本地题库</NRadioButton>
-              <NRadioButton value="EXISTING_BANK">引入已有本地题库</NRadioButton>
-            </NRadioGroup>
+            <SegmentedSlider v-model="importMode" :items="importModeItems" />
           </div>
           <NInput v-if="importMode === 'NEW_BANK'" v-model:value="importBankName" size="small" maxlength="120" placeholder="新本地题库名称" />
           <NSelect v-else v-model:value="importBankId" size="small" filterable :filter="bankOptionFilter" :options="localBankOptions" placeholder="输入题库名或分组名搜索我自己的本地题库（不含错题总库）" />
@@ -932,7 +944,7 @@ onMounted(() => {
           </div>
           <div style="border:1px solid rgba(128,128,128,.18); border-radius:6px; padding:6px 10px">
             <NSpace vertical :size="2">
-              <NCheckbox v-model:checked="importDedupe" size="small">自动去重：本地已有的相同题目直接复用，不重复建题</NCheckbox>
+              <NCheckbox v-model:checked="importDedupe" size="small">自动去重：本地已有的相同题目直接复用（保留在原题库，不迁入本次目标库）</NCheckbox>
               <NCheckbox v-model:checked="importSyncTags" size="small">同步题目标签到我的标签库（按类别名/标签名并集补齐，不删已有标签）</NCheckbox>
             </NSpace>
             <div v-if="importPreview.qCount" class="preview-attrs-box">
@@ -955,9 +967,12 @@ onMounted(() => {
           <NAlert v-if="importCheckedIds.length" type="info" :bordered="false" :show-icon="false" style="padding:7px 10px">
             <div v-if="importPlan && !importPlanLoading" style="font-size:12px; line-height:1.6">
               <div v-if="importDedupe">
-                已选 <b>{{ importPlan.selectedCount }}</b> 题：复制新建 <b>{{ importPlan.createCount }}</b> 题，直接复用本地已有题 <b>{{ importPlan.reuseCount }}</b> 题（复用不新建题目行）<template v-if="importPlan.alreadyInTargetCount">；其中 {{ importPlan.alreadyInTargetCount }} 题已在目标库</template>
+                已选 <b>{{ importPlan.selectedCount }}</b> 题：复制新建 <b>{{ importPlan.createCount }}</b> 题，直接复用本地已有题 <b>{{ importPlan.reuseCount }}</b> 题<template v-if="importPlan.alreadyInTargetCount">（其中 {{ importPlan.alreadyInTargetCount }} 题已在目标库）</template>
               </div>
               <div v-else>已关闭去重：全部 <b>{{ importPlan.selectedCount }}</b> 道勾选题各新建一份本地副本。</div>
+              <div v-if="importDedupe && importPlan.resultingBankCount != null" class="preview-sub-line">本次目标题库将包含 <b>{{ importPlan.resultingBankCount }}</b> 题。</div>
+              <div v-if="importDedupe && importPlan.reusedElsewhereCount > 0" class="preview-sub-line">有 <b>{{ importPlan.reusedElsewhereCount }}</b> 道相同题已在你的其它题库中复用，保留原归属、不会迁入本次目标题库；如需本库也保有一份，请关闭「自动去重」改为复制新建。</div>
+              <div v-if="importDedupe && importPlan.reusedUnassignedCount > 0" class="preview-sub-line">有 <b>{{ importPlan.reusedUnassignedCount }}</b> 道复用题尚未归入任何题库，本次将归入目标题库。</div>
               <div v-if="importDedupe && importPlan.reuseSourceFillCount > 0" class="preview-sub-line">出处只补空：将为 <b>{{ importPlan.reuseSourceFillCount }}</b> 道复用的本地私有题补齐空缺的出处字段（你已有的值不覆盖）</div>
               <div v-if="importDedupe && importSyncTags && importPlan.reuseTagAddCount > 0" class="preview-sub-line">标签并集：为复用题新挂本地缺少的标签，不删除已有标签</div>
             </div>
@@ -995,14 +1010,14 @@ onMounted(() => {
             </div>
           </div>
           <div class="muted-text" style="line-height:1.5; font-size:11.5px">
-            规则：复用不重复建题、不改题干；本地私有题空出处自动补、标签取并集；答案差异仅勾选后才更新你的私有题。关闭自动去重可强制多份副本。
+            规则：一题一库，复用不重复建题、不改题干；本地已有相同题保留在原题库、不迁入本次库（未归库的复用题会归入目标库）；空出处自动补、标签取并集；答案差异仅勾选后才更新你的私有题。关闭自动去重可强制复制多份副本。
           </div>
         </NSpace>
       </NSpin>
       <template #footer>
         <NSpace justify="end">
           <NButton :disabled="importSubmitting" @click="importShow = false">取消</NButton>
-          <NButton type="primary" :loading="importSubmitting" :disabled="importSubmitting || !importDetail" @click="submitImport">确认引入</NButton>
+          <NButton type="primary" :loading="importSubmitting" :disabled="importSubmitting || !importDetail || importAllReusedNoNewBank" @click="submitImport">确认引入</NButton>
         </NSpace>
       </template>
     </NModal>
@@ -1011,7 +1026,8 @@ onMounted(() => {
     <NModal v-model:show="importResultShow" preset="card" :style="{ width: '460px' }" title="引入完成">
       <template v-if="importResult">
         <p style="margin:0 0 10px">已写入本地题库：<b>{{ importResult.localBankName }}</b></p>
-        <p style="margin:0 0 6px">本次新建题目：<b>{{ importResult.createdCount }}</b> 题；复用本地已有题目：<b>{{ importResult.reusedCount }}</b> 题<span v-if="importResult.reusedCount">（直接放入目标题库，没有重复建题）</span>。</p>
+        <p style="margin:0 0 6px">本次新建题目：<b>{{ importResult.createdCount }}</b> 题；复用本地已有题目：<b>{{ importResult.reusedCount }}</b> 题<span v-if="importResult.reusedElsewhereCount">，其中 <b>{{ importResult.reusedElsewhereCount }}</b> 题保留在原题库、未迁入本库</span>。</p>
+        <p v-if="importResult.resultingBankCount !== undefined" style="margin:0 0 6px">目标题库当前包含：<b>{{ importResult.resultingBankCount }}</b> 题。</p>
         <p v-if="importResult.sourceFilledCount" style="margin:0 0 6px">复用题补齐空缺的出处：<b>{{ importResult.sourceFilledCount }}</b> 道（本地已有的出处值未覆盖）。</p>
         <p v-if="importResult.bodyUpdatedCount" style="margin:0 0 6px">复用题更新包内答案/解析/满分：<b>{{ importResult.bodyUpdatedCount }}</b> 道（仅你的本地私有题）。</p>
         <p v-if="importResult.syncTags !== false" style="margin:0 0 6px">本次新挂到本地题的标签：<b>{{ importResult.syncedTagCount || 0 }}</b> 个（按并集补齐，不删已有）；其中新建立标签 <b>{{ importResult.createdTagCount || 0 }}</b> 个（涉及新建类别 <b>{{ importResult.createdTagCategoryCount || 0 }}</b> 个）。</p>
@@ -1117,6 +1133,7 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.publish-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding-top: 6px; }
 .tab-pane { margin-top: 16px; }
 .filter-stack { display: flex; flex-direction: column; gap: 10px; }
 .filter-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px 16px; }

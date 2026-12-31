@@ -338,7 +338,7 @@ public class FavoriteService {
         String uid = requireUid();
         requireOwnFolder(folderId);
         Integer cnt = jdbc.queryForObject("SELECT COUNT(*) FROM studio_fav_folder WHERE uid=?", Integer.class, uid);
-        if (cnt == null || cnt <= 1) throw new BizException("至少保留一个收藏夹，不能删除唯一的收藏夹");
+        if (cnt == null || cnt <= 1) throw new BizException("至少保留一个收藏夹：当前只剩这一个收藏夹，不能删除。请先新建一个收藏夹，再删除它");
     }
 
     @Transactional

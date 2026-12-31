@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
-import { NTabs, NTabPane, NCard, NButton, NSpace, NTag, NModal, NForm, NFormItem, NInput, NSelect, NSwitch, NSpin, NCheckbox, NCheckboxGroup, NAlert, NEmpty, NDrawer, NDrawerContent, NDropdown, NTooltip, useMessage } from 'naive-ui'
+import { useRoute, useRouter } from 'vue-router'
+import { NTabs, NTabPane, NCard, NButton, NSpace, NTag, NModal, NForm, NFormItem, NInput, NInputNumber, NSelect, NSwitch, NSpin, NCheckbox, NCheckboxGroup, NAlert, NEmpty, NDrawer, NDrawerContent, NDropdown, NTooltip, useMessage } from 'naive-ui'
 import { opsApi, sysApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
@@ -18,6 +18,7 @@ import UserAvatar from '@/components/UserAvatar.vue'
 import IconPicker from '@/components/IconPicker.vue'
 
 const router = useRouter()
+const route = useRoute()
 const message = useMessage()
 const app = useAppStore()
 const auth = useAuthStore()
@@ -46,12 +47,14 @@ const permissions = ref<any[]>([])
 const menuNodes = ref<any[]>([])
 const subsystems = ref<any[]>([])
 const loadedTabs = ref(new Set<string>())
+const logsRefreshKey = ref(0)
 
 const visibleRoles = computed(() => roles.value.filter(r => r.code !== 'GATE'))
 
 async function loadUsers() {
   if (!canViewUsersTab.value) return
   users.value = (await opsApi.users()) || []
+  void loadCancelSetting()
   if (detailUser.value) {
     const fresh = users.value.find(x => String(uidOf(x)) === String(uidOf(detailUser.value)))
     if (fresh) detailUser.value = fresh
@@ -66,7 +69,8 @@ async function loadStructure() {
   if (!isSystemAdmin.value) return
   const [subs, ms] = await Promise.all([
     sysApi.subsystems(true).catch(() => []),
-    sysApi.menusFlat().catch(() => sysApi.menus()).catch(() => []),
+    // 平铺列表用于统计节点数；树形接口只返回根节点，口径不同，不做兜底混用
+    sysApi.menusFlat().catch(() => []),
   ])
   subsystems.value = subs || []
   menuNodes.value = ms || []
@@ -87,9 +91,22 @@ async function ensureTabLoaded(key: string, force = false) {
     loading.value = false
   }
 }
-function refreshCurrent() { ensureTabLoaded(activeTab.value, true) }
+function refreshCurrent() {
+  // 审计与运行日志由独立面板自己拉取，用 key 递增触发它重新挂载刷新
+  if (activeTab.value === 'logs') logsRefreshKey.value++
+  else ensureTabLoaded(activeTab.value, true)
+}
+/** 支持 ?tab=logs 之类的深链（旧的 /logs 页面已重定向到这里）。 */
+function applyRouteTab() {
+  const want = String(route.query.tab || '')
+  if (!want || !visibleTabs.value.some(t => t.name === want)) return false
+  activeTab.value = want
+  return true
+}
 watch(activeTab, key => ensureTabLoaded(String(key)))
+watch(() => route.query.tab, () => { if (applyRouteTab()) ensureTabLoaded(activeTab.value) })
 onMounted(() => {
+  if (applyRouteTab()) { ensureTabLoaded(activeTab.value); return }
   activeTab.value = visibleTabs.value[0]?.name || ''
   if (activeTab.value) ensureTabLoaded(activeTab.value)
 })
@@ -179,9 +196,12 @@ async function saveUser() {
 async function toggleUserEnabled(u: any) {
   if (!canManageUsers.value || isProtectedOwner(u)) return
   const next = !isUserEnabled(u)
-  await opsApi.updateUser(uidOf(u), { status: next ? 'ACTIVE' : 'DISABLED' })
-  u.status = next ? 'ACTIVE' : 'DISABLED'
-  message.success(next ? `已启用账号 ${u.username}` : `已停用账号 ${u.username}，其在线会话已失效`)
+  try {
+    await opsApi.updateUser(uidOf(u), { status: next ? 'ACTIVE' : 'DISABLED' })
+    u.status = next ? 'ACTIVE' : 'DISABLED'
+    message.success(next ? `已启用账号 ${u.username}` : `已停用账号 ${u.username}，其在线会话已失效`)
+    if (detailUser.value && uidOf(detailUser.value) === uidOf(u)) detailUser.value = { ...detailUser.value, status: u.status }
+  } catch { /* 失败提示由请求层统一给出，保持开关停在原状态 */ }
 }
 function unlockUser(u: any) {
   plainConfirm('解除账号锁定？', `确定解除账号「${u.username}」的登录失败锁定吗？（不会改变其账号启停状态）`, async () => {
@@ -219,6 +239,67 @@ function kickUser(u: any) {
   }, '强制下线')
 }
 
+// ---------------- 账号注销：冷静期配置 + 管理员立即注销 ----------------
+const cancelSetting = ref({ coolingDays: 3, maxCoolingDays: 365 })
+const cancelSettingDays = ref<number | null>(3)
+const cancelSettingSaving = ref(false)
+
+async function loadCancelSetting() {
+  if (!canManageUsers.value) return
+  try {
+    const r: any = await opsApi.accountCancelSetting()
+    cancelSetting.value = {
+      coolingDays: Number(r?.coolingDays ?? 3),
+      maxCoolingDays: Number(r?.maxCoolingDays ?? 365),
+    }
+    cancelSettingDays.value = cancelSetting.value.coolingDays
+  } catch {}
+}
+
+async function saveCancelSetting() {
+  const d = Number(cancelSettingDays.value)
+  if (cancelSettingDays.value === null || !Number.isInteger(d) || d < 0) {
+    message.warning('冷静期天数需为 0 或正整数（0 表示申请后立即注销）')
+    return
+  }
+  cancelSettingSaving.value = true
+  try {
+    const r: any = await opsApi.updateAccountCancelSetting(d)
+    cancelSetting.value = {
+      coolingDays: Number(r?.coolingDays ?? d),
+      maxCoolingDays: Number(r?.maxCoolingDays ?? 365),
+    }
+    cancelSettingDays.value = cancelSetting.value.coolingDays
+    message.success(cancelSetting.value.coolingDays === 0
+      ? '已保存：此后提交的注销申请将立即生效'
+      : `已保存：注销冷静期为 ${cancelSetting.value.coolingDays} 天`)
+  } finally { cancelSettingSaving.value = false }
+}
+
+function isCancelPending(u: any) { return !!u?.cancelEffectiveAt }
+
+function cancelPendingText(u: any) {
+  if (!u?.cancelEffectiveAt) return ''
+  const left = new Date(String(u.cancelEffectiveAt)).getTime() - Date.now()
+  if (!Number.isFinite(left)) return '注销中'
+  if (left <= 0) return '已到期，待清理'
+  const days = Math.floor(left / 86400000)
+  const hours = Math.floor((left % 86400000) / 3600000)
+  return days > 0 ? `剩 ${days} 天 ${hours} 小时` : `剩 ${Math.max(1, Math.floor(left / 60000))} 分钟`
+}
+
+function purgeUser(u: any) {
+  if (!canManageUsers.value || isProtectedOwner(u)) return
+  plainConfirm('立即注销该用户？',
+    `将立刻彻底清除账号「${u.username}」的全部私有数据（私有题、自建题库、视图标签、笔记收藏、错题与答题记录、学习流水、导出报告、AI 会话与密钥、个人空间等），其已发布的共享包会被撤回并归档。此操作不可恢复！`,
+    async () => {
+      await opsApi.purgeUser(uidOf(u))
+      message.success(`账号 ${u.username} 已注销，相关数据已清除`)
+      showUserDetail.value = false
+      await loadUsers()
+    }, '立即注销')
+}
+
 // ---------------- 用户列表画像、筛选与详情抽屉 ----------------
 const userKw = ref('')
 const userStatusFilter = ref('all')
@@ -230,6 +311,7 @@ const userStatusOptions = [
   { label: '当前在线', value: 'online' },
   { label: '登录锁定', value: 'locked' },
   { label: '待强制改密', value: 'mustChange' },
+  { label: '注销冷静期', value: 'cancel' },
 ]
 const userRoleFilterOptions = computed(() => roles.value.filter(r => r.code !== 'GATE').map(r => ({ label: `${r.name}（${r.code}）`, value: r.code })))
 
@@ -257,6 +339,7 @@ const filteredUsers = computed(() => {
       case 'online': return isUserOnline(u)
       case 'locked': return isLocked(u)
       case 'mustChange': return !!u.mustChange
+      case 'cancel': return isCancelPending(u)
       default: return true
     }
   })
@@ -273,16 +356,19 @@ const userListSummary = computed(() => {
 })
 
 function userMoreMenu(u: any) {
+  const owner = isProtectedOwner(u)
   const opts: any[] = []
-  if (canManageUsers.value) opts.push({ label: '重置密码', key: 'reset' })
+  if (canManageUsers.value) opts.push({ label: '重置密码', key: 'reset', disabled: owner })
   if (isLocked(u) && canManageUsers.value) opts.push({ label: '解除登录锁定', key: 'unlock' })
-  if (canManageUsers.value) opts.push({ label: '踢下线（强制退出）', key: 'kick' })
+  if (canManageUsers.value) opts.push({ label: '踢下线（强制退出）', key: 'kick', disabled: owner })
+  if (canManageUsers.value) opts.push({ label: '立即注销（清除全部数据）', key: 'purge', disabled: owner })
   return opts
 }
 function onUserMoreSelect(u: any, key: string) {
   if (key === 'reset') resetPwd(u)
   else if (key === 'unlock') unlockUser(u)
   else if (key === 'kick') kickUser(u)
+  else if (key === 'purge') purgeUser(u)
 }
 
 const showUserDetail = ref(false)
@@ -505,6 +591,17 @@ async function onSubsystemsReorder(next: any[]) {
               <NSelect v-model:value="userRoleFilter" size="small" clearable placeholder="按角色筛选" :options="userRoleFilterOptions" style="width:200px" />
               <span class="muted-sm" style="margin-left:auto">显示 {{ filteredUsers.length }} / {{ users.length }} 个账号 · 点击「详情」查看完整画像</span>
             </div>
+            <div v-if="canManageUsers" class="cancel-setting-bar">
+              <AppIcon name="AlertTriangle" :size="15" />
+              <span class="cancel-setting-label">注销冷静期</span>
+              <NInputNumber v-model:value="cancelSettingDays" size="small" :min="0" :max="cancelSetting.maxCoolingDays" :precision="0" style="width:110px">
+                <template #suffix>天</template>
+              </NInputNumber>
+              <NButton size="small" secondary type="primary" :loading="cancelSettingSaving" @click="saveCancelSetting">保存</NButton>
+              <span class="muted-sm">
+                当前生效 {{ cancelSetting.coolingDays }} 天（0 = 申请后立即注销；管理员可随时在「更多」中立即注销任意账号）
+              </span>
+            </div>
             <div style="overflow-x:auto">
               <table class="sys-table user-table">
                 <thead><tr><th style="min-width:210px">用户</th><th style="min-width:160px">角色与权限</th><th style="min-width:155px">账号状态</th><th style="min-width:195px">学习与内容数据</th><th style="min-width:165px">最近活跃</th><th style="width:220px">操作</th></tr></thead>
@@ -539,7 +636,13 @@ async function onSubsystemsReorder(next: any[]) {
                         <NTag v-if="isUserOnline(u)" size="tiny" type="success" :bordered="false">在线{{ u.onlineCount > 1 ? '×' + u.onlineCount : '' }}</NTag>
                         <NTag v-if="isLocked(u)" size="tiny" type="error" :bordered="false">登录锁定</NTag>
                         <NTag v-if="u.mustChange" size="tiny" type="warning" :bordered="false">待改密</NTag>
-                        <span v-if="!isUserOnline(u) && !isLocked(u) && !u.mustChange" class="muted-sm">正常</span>
+                        <NTooltip v-if="isCancelPending(u)">
+                          <template #trigger>
+                            <NTag size="tiny" type="error" :bordered="false">注销中</NTag>
+                          </template>
+                          本人已申请注销，到期后自动清除数据 · {{ cancelPendingText(u) }}
+                        </NTooltip>
+                        <span v-if="!isUserOnline(u) && !isLocked(u) && !u.mustChange && !isCancelPending(u)" class="muted-sm">正常</span>
                       </NSpace>
                     </td>
                     <td :title="`AI 会话 ${statOf(u).aiChatCount || 0} 次 · 自建题库 ${statOf(u).customBankCount || 0} 个 · 累计学习 ${fmtDuration(statOf(u).studySeconds)}`">
@@ -666,7 +769,7 @@ async function onSubsystemsReorder(next: any[]) {
           </NTabPane>
 
           <NTabPane v-if="canViewLogsTab" key="logs" name="logs" tab="审计与运行日志">
-            <OpsLogsPanel v-if="activeTab === 'logs'" initial-tab="audit" />
+            <OpsLogsPanel v-if="activeTab === 'logs'" :key="logsRefreshKey" initial-tab="audit" />
           </NTabPane>
         </NTabs>
       </NCard>
@@ -801,6 +904,12 @@ async function onSubsystemsReorder(next: any[]) {
               <NTag v-if="isUserOnline(detailUser)" size="tiny" type="success" :bordered="false">在线会话 {{ detailUser.onlineCount }}</NTag>
               <NTag v-if="isLocked(detailUser)" size="tiny" type="error" :bordered="false">登录锁定</NTag>
               <NTag v-if="detailUser.mustChange" size="tiny" type="warning" :bordered="false">待改密</NTag>
+              <NTooltip v-if="isCancelPending(detailUser)">
+                <template #trigger>
+                  <NTag size="tiny" type="error" :bordered="false">注销中</NTag>
+                </template>
+                本人已申请注销，到期后自动清除数据 · {{ cancelPendingText(detailUser) }}
+              </NTooltip>
             </div>
             <div class="muted-sm" style="margin-top:4px">@{{ detailUser.username }}<template v-if="detailUser.email"> · {{ detailUser.email }}</template></div>
             <NSpace :size="4" style="margin-top:6px">
@@ -814,6 +923,7 @@ async function onSubsystemsReorder(next: any[]) {
           <NButton v-if="canManageUsers" size="small" :disabled="isProtectedOwner(detailUser)" @click="resetPwd(detailUser)">重置密码</NButton>
           <NButton v-if="isLocked(detailUser) && canManageUsers" size="small" type="info" secondary @click="unlockUser(detailUser)">解除锁定</NButton>
           <NButton v-if="canManageUsers" size="small" type="warning" secondary :disabled="isProtectedOwner(detailUser) || !isUserOnline(detailUser)" @click="kickUser(detailUser)">踢下线</NButton>
+          <NButton v-if="canManageUsers" size="small" type="error" :disabled="isProtectedOwner(detailUser)" @click="purgeUser(detailUser)">立即注销</NButton>
         </NSpace>
 
         <div class="ud-sec-title">学习与内容画像</div>
@@ -844,6 +954,10 @@ async function onSubsystemsReorder(next: any[]) {
           <div><span class="muted-sm">最近登录</span><b>{{ fmtTime(detailUser.lastLoginAt) }}</b></div>
           <div><span class="muted-sm">最近活跃（含在线请求与学习记录）</span><b>{{ fmtTime(detailUser.lastActiveAt) }}</b></div>
           <div><span class="muted-sm">资料最后更新</span><b>{{ fmtTime(detailUser.updatedAt) }}</b></div>
+          <template v-if="isCancelPending(detailUser)">
+            <div><span class="muted-sm">注销申请时间</span><b>{{ fmtTime(detailUser.cancelRequestedAt) }}</b></div>
+            <div><span class="muted-sm">预计彻底注销时间</span><b>{{ fmtTime(detailUser.cancelEffectiveAt) }}</b></div>
+          </template>
         </div>
 
         <template v-if="canManageUsers">
@@ -932,6 +1046,13 @@ async function onSubsystemsReorder(next: any[]) {
 .u-sum-online b { color: var(--success, #2f7d32); }
 .u-sum-warn b { color: var(--n-warning-color, #b45309); }
 .user-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.cancel-setting-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 12px; margin-bottom: 12px; border-radius: 10px;
+  background: rgba(208, 48, 80, .06); border: 1px solid rgba(208, 48, 80, .22); color: #d03050;
+}
+.cancel-setting-label { font-size: 12.5px; font-weight: 700; }
+.cancel-setting-bar .muted-sm { color: var(--ink-secondary); }
 .user-table td { font-size: 12.5px; }
 .u-row-disabled td { opacity: 0.82; }
 .u-email-line { font-size: 11.5px; max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -2,8 +2,9 @@
 import { computed, ref, watch } from 'vue'
 import {
   NAlert, NButton, NCollapse, NCollapseItem, NDivider, NForm, NFormItem, NInput, NModal,
-  NRadioButton, NRadioGroup, NSelect, NSpace, useDialog, useMessage,
+  NSelect, NSpace, useDialog, useMessage,
 } from 'naive-ui'
+import SegmentedSlider from '@/components/SegmentedSlider.vue'
 import { sysApi } from '@/api'
 import { SUBJECT_CODE_OPTIONS, normalizeSubjectCode } from '@/utils/subjectScope'
 import { useAppStore } from '@/stores/app'
@@ -35,6 +36,11 @@ const canWriteCurrent = computed(() => {
 const isReadOnly = computed(() => isEdit.value && !canWriteCurrent.value)
 const canDeleteSpace = computed(() => isEdit.value && !isReadOnly.value && props.space?.code !== 'global' && props.space?.deletable !== false)
 const canPublic = computed(() => auth.hasPerm('system:admin'))
+// 可见范围：公开共享需管理员权限，无权限时该段禁用
+const visibilityItems = computed(() => [
+  { value: 'PRIVATE', label: '仅自己可见' },
+  { value: 'PUBLIC', label: '公开共享', disabled: !canPublic.value },
+])
 const saving = ref(false)
 const form = ref<any>({ name: '', shortName: '', code: '', visibility: 'PRIVATE', icon: 'Folder', color: '' })
 
@@ -197,10 +203,7 @@ function onDelete() {
       </NFormItem>
       <NFormItem label="可见范围">
         <NSpace vertical :size="4" style="width:100%">
-          <NRadioGroup v-model:value="form.visibility" size="small" :disabled="isReadOnly">
-            <NRadioButton value="PRIVATE" :disabled="isReadOnly">仅自己可见</NRadioButton>
-            <NRadioButton value="PUBLIC" :disabled="isReadOnly ? true : !canPublic">公开共享</NRadioButton>
-          </NRadioGroup>
+          <SegmentedSlider v-model="form.visibility" :items="visibilityItems" :disabled="isReadOnly" />
           <span v-if="!canPublic && !isReadOnly" class="muted-sm">普通账号创建私人空间；公开共享需管理员权限。</span>
         </NSpace>
       </NFormItem>

@@ -2,9 +2,10 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  NAlert, NButton, NButtonGroup, NDrawer, NDrawerContent, NDropdown, NInput, NPopover, NPagination, NProgress, NRadioButton, NRadioGroup, NSelect, NSpin, NTag, useDialog, useMessage,
+  NAlert, NButton, NButtonGroup, NDrawer, NDrawerContent, NDropdown, NInput, NPopover, NPagination, NProgress, NSelect, NSpin, NTag, useDialog, useMessage,
 } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
+import SegmentedSlider from '@/components/SegmentedSlider.vue'
 import { bankApi, sessionApi, studyApi, tutorApi } from '@/api'
 import ArchiveQuestionCard from '@/components/ArchiveQuestionCard.vue'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
@@ -42,6 +43,18 @@ function tabFromQuery(m: unknown): PaperTab {
 }
 const modeParam = useSpaceParam('mode', '')
 const mainTab = ref<PaperTab>(tabFromQuery(modeParam.value))
+// 主视图页签：分段滑块（文案随首刷封存状态与批次数量变化）
+const mainTabItems = computed(() => [
+  { value: 'paper', label: '作答研习' },
+  {
+    value: 'drill',
+    label: hasSealedFirst.value ? '错题复现' : '错题复现（首刷未封存锁定）',
+    title: hasSealedFirst.value ? '错题复现' : '首刷封存后开放错题复现',
+  },
+  { value: 'batches', label: `批次与报告（${sessionList.value.length}）` },
+])
+// 顶部窄屏弹层里用短文案，避免长标签被截断
+const popMainTabItems = computed(() => mainTabItems.value.map(i => (i.value === 'drill' ? { ...i, label: '错题复现' } : i)))
 const visitedDrill = ref(mainTab.value === 'drill')
 watch(modeParam, v => {
   if (!v) return
@@ -1093,11 +1106,13 @@ async function gradeSingle(qid: number, useAi: boolean, opts?: { silent?: boolea
       // 判分即产生一条作答留档：标记该题详情缓存过期，卡片「历史」页签下次打开会拉最新流水
       markInodeStale(qid)
       if (d && Array.isArray(d.items) && activeSession.value && Number(d.id) === Number(activeSession.value.id)) {
-        const map = new Map(d.items.map((it: any) => [Number(it.questionId), it]))
-        for (const it of activeSession.value.items || []) {
-          const iqid = Number(it.questionId)
-          const src: any = map.get(iqid)
-          if (!src) continue
+        const items = activeSession.value.items || (activeSession.value.items = [])
+        const known = sessionItemByQid.value
+        for (const src of d.items) {
+          const iqid = Number(src.questionId)
+          const it: any = known.get(iqid)
+          // 批次条目由后端补齐（如空快照自愈）时，本地还没有这条明细，直接补进当前批次，避免判分结果无处落地
+          if (!it) { items.push({ ...src }); continue }
           for (const k of Object.keys(src)) {
             if (k === 'userAnswer' && (modifiedIds.has(iqid) || pendingAns.has(iqid))) continue
             it[k] = src[k]
@@ -1124,7 +1139,8 @@ async function gradeSingle(qid: number, useAi: boolean, opts?: { silent?: boolea
     const derr = Array.isArray(d?.errors) ? d.errors.find((e: any) => Number(e?.questionId) === Number(qid)) : null
     if (derr) throw new Error(derr.message || '判分失败')
     const it = sessionItemByQid.value.get(qid)
-    if (!it || it.gotScore == null) throw new Error('未出分，请确认本题已作答')
+    if (!it) throw new Error('本题不在当前作答批次的条目中，请刷新页面后重新作答')
+    if (it.gotScore == null) throw new Error('未出分，请确认本题已作答')
     const nextScore = Number(it.gotScore)
     const maxScore = Number(it.maxScore ?? 0)
     const driftThreshold = Math.max(1, maxScore * 0.1)
@@ -1611,11 +1627,7 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="qs-nav-bar">
-            <NRadioGroup :value="mainTab" size="small" @update:value="onMainTabChange">
-              <NRadioButton value="paper">作答研习</NRadioButton>
-              <NRadioButton value="drill" :title="hasSealedFirst ? '错题复现' : '首刷封存后开放错题复现'">{{ hasSealedFirst ? '错题复现' : '错题复现（首刷未封存锁定）' }}</NRadioButton>
-              <NRadioButton value="batches">批次与报告（{{ sessionList.length }}）</NRadioButton>
-            </NRadioGroup>
+            <SegmentedSlider :model-value="mainTab" :items="mainTabItems" @update:model-value="onMainTabChange" />
             <div v-if="viewRenderCfg.showStats" class="qs-inline-stats">
               <span>已答 <b>{{ answeredCount }}</b>/{{ totalQ }}</span>
               <span>已判 <b>{{ gradedCount }}</b>/{{ totalQ }}</span>
@@ -1699,11 +1711,7 @@ onBeforeUnmount(() => {
                     placeholder="选择作答批次"
                     @update:value="onPopSelectBatch"
                   />
-                  <NRadioGroup :value="mainTab" size="small" style="width:100%" @update:value="onPopMainTab">
-                    <NRadioButton value="paper" style="flex:1; text-align:center">作答研习</NRadioButton>
-                    <NRadioButton value="drill" style="flex:1; text-align:center" :title="hasSealedFirst ? '错题复现' : '首刷封存后开放错题复现'">错题复现</NRadioButton>
-                    <NRadioButton value="batches" style="flex:1; text-align:center">批次与报告（{{ sessionList.length }}）</NRadioButton>
-                  </NRadioGroup>
+                  <SegmentedSlider block :model-value="mainTab" :items="popMainTabItems" @update:model-value="onPopMainTab" />
                   <div class="qs-head-pop-btns">
                     <NButtonGroup v-if="canWriteBatch">
                       <NButton size="small" type="primary" :loading="gradingAll" :disabled="gradingAll" @click="headOpsPopShow = false; runBatchGrading('ungraded')">

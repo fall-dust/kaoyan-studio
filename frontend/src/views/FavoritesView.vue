@@ -211,6 +211,11 @@ async function saveFolder() {
 }
 
 function confirmDeleteFolder(f: any) {
+  // 后端要求至少保留一个收藏夹：只剩一个时直接给出明确提示，不再发出必然失败（400）的请求
+  if (folders.value.length <= 1) {
+    message.warning('至少保留一个收藏夹，当前只剩这一个，不能删除；请先新建一个收藏夹，再删除它')
+    return
+  }
   const cnt = Number(f.itemCount ?? 0)
   dialog.warning({
     title: `删除收藏夹「${f.name}」？`,
@@ -420,7 +425,7 @@ onMounted(async () => {
               <button type="button" title="上移" :disabled="idx === 0" @click="moveFolder(idx, -1)"><AppIcon name="ChevronUp" :size="12" /></button>
               <button type="button" title="下移" :disabled="idx === folders.length - 1" @click="moveFolder(idx, 1)"><AppIcon name="ChevronDown" :size="12" /></button>
               <button type="button" title="改名 / 换色" @click="openEditFolder(f)"><AppIcon name="Pencil" :size="12" /></button>
-              <button type="button" title="删除收藏夹" @click="confirmDeleteFolder(f)"><AppIcon name="Trash2" :size="12" /></button>
+              <button type="button" :title="folders.length <= 1 ? '至少保留一个收藏夹，不能删除' : '删除收藏夹'" @click="confirmDeleteFolder(f)"><AppIcon name="Trash2" :size="12" /></button>
             </div>
           </div>
         </div>

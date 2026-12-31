@@ -40,6 +40,7 @@ class PersonalMenuLayerMySqlTest {
 
     private static final String U1 = "u_mxzx3q0dxs";       // 真实普通账号 user1（LEARNER）
     private static final String U2 = "t_menu_layer_u2";    // 测试第二普通账号
+    private static final String ADMIN = "t_menu_layer_admin"; // 测试管理员账号（不依赖预设空间的历史 uid 归属）
 
     @Autowired SubsystemService subsystemService;
     @Autowired SubjectDictService subjectDictService;
@@ -70,6 +71,7 @@ class PersonalMenuLayerMySqlTest {
         jdbc.update("DELETE FROM studio_view_def WHERE name LIKE '菜单边界测试%' AND uid IN (?, ?)", U1, U2);
         jdbc.update("DELETE FROM studio_subsystem WHERE name LIKE '菜单边界测试空间%'");
         jdbc.update("DELETE FROM studio_user_subject WHERE name LIKE '菜单边界测试科目%'");
+        jdbc.update("DELETE FROM studio_user_subject WHERE uid IN (?, ?)", U2, ADMIN);
         for (String bc : batchCodes) {
             jdbc.update("DELETE FROM studio_undo_batch WHERE batch_code=?", bc);
         }
@@ -89,9 +91,8 @@ class PersonalMenuLayerMySqlTest {
     }
 
     private void asAdmin() {
-        String adminUid = jdbc.queryForObject("SELECT uid FROM studio_subsystem WHERE id=?", String.class, spaceId);
-        if (adminUid == null) adminUid = U1;
-        asUser(adminUid, "system:admin");
+        // 预设公共空间的 uid 本来就为 NULL（公共空间不属于任何个人），管理员身份用独立测试账号表达
+        asUser(ADMIN, "system:admin");
     }
 
     private MenuNode personalMenu(String title, Long subId, Long parentId, String viewKey, Object cfg) {
@@ -416,10 +417,9 @@ class PersonalMenuLayerMySqlTest {
     }
 
     @Test
-    void publicSpaceNeverBlocksSubjectDeletionEvenWithLegacyCreatorUid() {
+    void publicSpaceBoundSubjectBlocksDeletionEvenWithLegacyCreatorUid() {
         asAdmin();
-        String adminUid = jdbc.queryForObject("SELECT uid FROM studio_subsystem WHERE id=?", String.class, spaceId);
-        assertNotNull(adminUid);
+        String adminUid = ADMIN;
         String code = "s_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         String pubName = "菜单边界测试空间公共引用";
         String privName = "菜单边界测试空间我的引用";
@@ -428,13 +428,16 @@ class PersonalMenuLayerMySqlTest {
         jdbc.update("INSERT INTO studio_user_subject(uid,code,name,tag_type,sort_order) VALUES(?,?,?,?,?)",
                 adminUid, code, "菜单边界测试科目公共引用", "info", 999);
         try {
+            // 公共空间绑定科目：用户不得自行删除（需管理员把空间改为私有后释放）
             Map<String, Object> row = subjectDictService.manageList().stream()
                     .filter(x -> code.equals(String.valueOf(x.get("code")))).findFirst().orElseThrow();
-            assertEquals(Boolean.TRUE, row.get("canDelete"), "公共空间即使历史数据记了创建者 uid 也不应阻断科目删除");
-            assertEquals(0, ((Number) row.get("mySpaceCount")).intValue());
-            assertTrue(((List<?>) row.get("otherSpaceRefs")).contains(pubName));
+            assertEquals(Boolean.FALSE, row.get("canDelete"), "公共空间绑定的科目应阻断用户删除");
+            assertEquals(Boolean.TRUE, row.get("boundByPublicSpace"));
+            assertTrue(((List<?>) row.get("publicSpaceRefs")).contains(pubName));
+            assertEquals(0, ((Number) row.get("mySpaceCount")).intValue(), "公共空间不计入本人私有空间引用");
+            assertTrue(String.valueOf(row.get("deleteBlockReasons")).contains(pubName));
 
-            // 本人私有空间引用才构成阻断
+            // 本人私有空间引用另行阻断
             jdbc.update("INSERT INTO studio_subsystem(code,name,icon,visibility,uid,status,sort_order,settings_json,deletable) VALUES(?,?,?,?,?,?,?,?,?)",
                     "sp_p_" + code.substring(2, 8), privName, "Folder", "PRIVATE", adminUid, "ACTIVE", 1000, "{\"env\":{\"scope\":\"" + code + "\"}}", 1);
             Map<String, Object> row2 = subjectDictService.manageList().stream()
@@ -442,6 +445,13 @@ class PersonalMenuLayerMySqlTest {
             assertEquals(Boolean.FALSE, row2.get("canDelete"));
             assertEquals(1, ((Number) row2.get("mySpaceCount")).intValue());
             assertTrue(String.valueOf(row2.get("deleteBlockReasons")).contains(privName));
+
+            // 公共空间改为私有后不再阻断（私有空间不属于当前用户，故不构成个人引用）
+            jdbc.update("UPDATE studio_subsystem SET visibility='PRIVATE', uid='someone_else' WHERE code=?", "sp_t_" + code.substring(2, 8));
+            jdbc.update("DELETE FROM studio_subsystem WHERE code=?", "sp_p_" + code.substring(2, 8));
+            Map<String, Object> row3 = subjectDictService.manageList().stream()
+                    .filter(x -> code.equals(String.valueOf(x.get("code")))).findFirst().orElseThrow();
+            assertEquals(Boolean.TRUE, row3.get("canDelete"), "公共空间改为私有后，科目应恢复可删除");
         } finally {
             jdbc.update("DELETE FROM studio_subsystem WHERE code IN (?, ?)", "sp_t_" + code.substring(2, 8), "sp_p_" + code.substring(2, 8));
         }

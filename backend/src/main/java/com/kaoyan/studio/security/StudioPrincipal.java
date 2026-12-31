@@ -1,11 +1,11 @@
 package com.kaoyan.studio.security;
 
 import lombok.Getter;
+import org.jspecify.annotations.NonNull;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
 
-import java.util.Collection;
 import java.util.List;
 
 @Getter
@@ -33,9 +33,15 @@ public class StudioPrincipal implements UserDetails {
     }
 
     @Override public String getPassword() { return password; }
-    @Override public String getUsername() { return username; }
-    @Override public boolean isAccountNonExpired() { return true; }
-    @Override public boolean isAccountNonLocked() { return true; }
-    @Override public boolean isCredentialsNonExpired() { return true; }
+    @Override public @NonNull String getUsername() { return username; }
+    @Override public boolean isAccountNonExpired() {
+        return UserDetails.super.isAccountNonExpired();
+    }
+    @Override public boolean isAccountNonLocked() {
+        return UserDetails.super.isAccountNonLocked();
+    }
+    @Override public boolean isCredentialsNonExpired() {
+        return UserDetails.super.isCredentialsNonExpired();
+    }
     @Override public boolean isEnabled() { return enabled; }
 }

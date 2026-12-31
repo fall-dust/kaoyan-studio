@@ -124,6 +124,7 @@ function confirmPick() {
           <div style="flex:1; min-width:0">
             <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-bottom:4px">
               <NTag size="tiny" :bordered="false" type="info">{{ q.qid }}</NTag>
+              <NTag size="tiny" :bordered="false" v-if="q.subNo">小题 {{ q.subNo }}</NTag>
               <NTag size="tiny" :bordered="false">{{ q.qType === 'choice' ? '选择' : q.qType === 'fill' ? '填空' : '主观' }}</NTag>
               <span class="muted-sm" v-if="q.chapterName">{{ q.chapterName }}</span>
             </div>

@@ -1,0 +1,500 @@
+package com.kaoyan.studio.modules.ai.capability;
+
+import com.kaoyan.studio.modules.ai.MemoryService;
+import com.kaoyan.studio.modules.bank.QuestionService;
+import com.kaoyan.studio.modules.bank.entity.Question;
+import com.kaoyan.studio.modules.kb.KbIndexService;
+import com.kaoyan.studio.modules.kb.KbSearchService;
+import com.kaoyan.studio.modules.kb.KbService;
+import com.kaoyan.studio.modules.kb.KbSourceExtractor;
+import com.kaoyan.studio.modules.note.NoteService;
+import com.kaoyan.studio.modules.subsystem.SubsystemService;
+import com.kaoyan.studio.modules.subsystem.entity.MenuNode;
+import com.kaoyan.studio.modules.undo.UndoService;
+import com.kaoyan.studio.common.BizException;
+import com.kaoyan.studio.common.CurrentUser;
+import com.kaoyan.studio.security.PermissionCatalog;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+import java.util.*;
+
+/**
+ * 能力注册表：系统内所有「用户能做、AI 也能做」的操作在这里登记。
+ * - 只登记业务能力；提权类（角色/权限/系统设置/AI 密钥）**永不登记**，从机制上杜绝越权；
+ * - 每个能力复用既有 Service，权限与归属校验和界面完全同构；
+ * - listFor 只返回当前账号有权调用的能力，无权能力对模型完全不可见。
+ */
+@Service
+public class CapabilityRegistry {
+
+    private final Map<String, Capability> all = new LinkedHashMap<>();
+
+    public CapabilityRegistry(JdbcTemplate jdbc,
+                              QuestionService questionService,
+                              NoteService noteService,
+                              SubsystemService subsystemService,
+                              KbService kbService,
+                              KbIndexService kbIndexService,
+                              KbSearchService kbSearchService,
+                              KbSourceExtractor extractor,
+                              MemoryService memoryService,
+                              com.kaoyan.studio.modules.governance.SharePackService sharePackService,
+                              com.kaoyan.studio.security.OwnershipGuard ownershipGuard,
+                              UndoService undoService) {
+
+        // ==================== L0 只读 ====================
+        reg(new Capability("kb.search", "检索知识库",
+                "在知识库（文档/题目/笔记/学习画像）中检索，返回命中的片段与来源编号",
+                List.of(PermissionCatalog.KB_READ), 0,
+                params("q", "string!", "scope", "string", "limit", "number"),
+                args -> kbSearchService.search(str(args, "q"), str(args, "scope"),
+                        num(args, "subsystemId") == null ? null : num(args, "subsystemId"),
+                        num(args, "limit") == null ? 8 : num(args, "limit").intValue())
+                        .stream().map(KbSearchService.Hit::toMap).toList(),
+                null));
+
+        reg(new Capability("question.get", "查看题目",
+                "按题目主键读取题干、答案、解析、章节与科目",
+                List.of(PermissionCatalog.STUDY_SELF, PermissionCatalog.CONTENT_READ), 0,
+                params("id", "number!"),
+                args -> questionService.detail(requireLong(args, "id")),
+                null));
+
+        reg(new Capability("note.list", "列出我的笔记",
+                "按关键词列出本人笔记（标题、正文摘要、关联题号）",
+                List.of(PermissionCatalog.STUDY_SELF), 0,
+                params("keyword", "string"),
+                args -> noteService.list(Map.of("keyword", str(args, "keyword") == null ? "" : str(args, "keyword"))),
+                null));
+
+        reg(new Capability("menu.list", "列出菜单",
+                "列出当前账号可见的空间与菜单清单（含 viewKey 与排序）",
+                List.of(), 0, Map.of(),
+                args -> {
+                    Map<String, Object> out = new LinkedHashMap<>();
+                    List<Map<String, Object>> spaces = new ArrayList<>();
+                    for (var s : subsystemService.listVisible(CurrentUser.uidOrNull())) {
+                        spaces.add(Map.of("id", s.getId(), "code", s.getCode(), "name", s.getName(), "sortOrder", s.getSortOrder()));
+                    }
+                    List<Map<String, Object>> menus = new ArrayList<>();
+                    for (var m : subsystemService.listCurrentUserVisibleMenus()) {
+                        menus.add(Map.of("id", m.getId(), "subsystemId", m.getSubsystemId(), "title", m.getTitle(),
+                                "viewKey", m.getViewKey() == null ? "" : m.getViewKey(), "sortOrder", m.getSortOrder(),
+                                "nodeType", m.getNodeType()));
+                    }
+                    out.put("spaces", spaces);
+                    out.put("menus", menus);
+                    return out;
+                },
+                null));
+
+        reg(new Capability("stats.summary", "我的学习画像",
+                "读取本人作答统计、错题池规模与薄弱章节 Top5",
+                List.of(PermissionCatalog.STUDY_SELF), 0, Map.of(),
+                args -> extractor.collectStats(CurrentUser.uid()).text(),
+                null));
+
+        reg(new Capability("question.list", "检索我的题目",
+                "按关键词 / 章节在「我能看到的题目」里搜索，返回题号、题型、章节与题干摘要（可见性与题库完全一致）",
+                List.of(PermissionCatalog.STUDY_SELF, PermissionCatalog.CONTENT_READ), 0,
+                params("keyword", "string", "chapter", "string", "limit", "number"),
+                args -> {
+                    com.kaoyan.studio.security.OwnershipGuard.SqlCondition rc = ownershipGuard.readableQuestionsCondition("q");
+                    StringBuilder where = new StringBuilder(rc.sql());
+                    List<Object> params = new ArrayList<>(rc.args());
+                    String kw = str(args, "keyword");
+                    if (kw != null && !kw.isBlank()) {
+                        where.append(" AND (q.qid LIKE ? OR q.stem_md LIKE ? OR q.chapter_name LIKE ?) ");
+                        String like = "%" + kw.trim() + "%";
+                        params.add(like);
+                        params.add(like);
+                        params.add(like);
+                    }
+                    String chapter = str(args, "chapter");
+                    if (chapter != null && !chapter.isBlank()) {
+                        where.append(" AND q.chapter_name LIKE ? ");
+                        params.add("%" + chapter.trim() + "%");
+                    }
+                    Long limit = num(args, "limit");
+                    params.add(limit == null ? 8 : Math.min(20, Math.max(1, limit.intValue())));
+                    return jdbc.queryForList(
+                            "SELECT q.id, q.qid, q.q_type AS qType, q.chapter_name AS chapterName, " +
+                                    "q.subject_code AS subjectCode, LEFT(q.stem_md, 160) AS stem " +
+                                    "FROM studio_question q WHERE " + where + " ORDER BY q.id DESC LIMIT ?",
+                            params.toArray());
+                },
+                null));
+
+        // ==================== L1 本人数据新增/小改 ====================
+        reg(new Capability("note.create", "新建笔记",
+                "新建一篇本人笔记，必须关联至少一道题目",
+                List.of(PermissionCatalog.STUDY_SELF), 1,
+                params("title", "string", "contentMd", "string!", "questionIds", "array!"),
+                args -> noteService.save(new LinkedHashMap<>(Map.of(
+                        "title", str(args, "title") == null ? "" : str(args, "title"),
+                        "contentMd", str(args, "contentMd") == null ? "" : str(args, "contentMd"),
+                        "questionIds", args.get("questionIds")))),
+                null));
+
+        reg(new Capability("note.update", "修改笔记",
+                "修改本人已有笔记的标题、正文或关联题目",
+                List.of(PermissionCatalog.STUDY_SELF), 1,
+                params("id", "number!", "title", "string", "contentMd", "string", "questionIds", "array"),
+                args -> {
+                    Map<String, Object> body = new LinkedHashMap<>();
+                    body.put("id", requireLong(args, "id"));
+                    if (args.containsKey("title")) body.put("title", str(args, "title"));
+                    if (args.containsKey("contentMd")) body.put("contentMd", str(args, "contentMd"));
+                    if (args.containsKey("questionIds")) body.put("questionIds", args.get("questionIds"));
+                    return noteService.save(body);
+                },
+                null));
+
+        reg(new Capability("question.create", "新建题目",
+                "新建一道题目（题号、题干必填），写入后可在题库中管理",
+                List.of(PermissionCatalog.LIBRARY_OWN, PermissionCatalog.CONTENT_WRITE), 1,
+                params("qid", "string!", "stemMd", "string!", "qType", "string", "chapterName", "string",
+                        "subjectCode", "string", "answerMd", "string", "analysisMd", "string", "maxScore", "number",
+                        "bankIds", "array"),
+                args -> {
+                    Question q = new Question();
+                    q.setQid(str(args, "qid"));
+                    q.setStemMd(str(args, "stemMd"));
+                    q.setQType(str(args, "qType") == null ? "choice" : str(args, "qType"));
+                    q.setChapterName(str(args, "chapterName"));
+                    q.setSubjectCode(str(args, "subjectCode"));
+                    q.setAnswerMd(str(args, "answerMd"));
+                    q.setAnalysisMd(str(args, "analysisMd"));
+                    if (num(args, "maxScore") != null) q.setMaxScore(new BigDecimal(String.valueOf(num(args, "maxScore"))));
+                    return questionService.saveQuestion(q, null, longList(args.get("bankIds")));
+                },
+                null));
+
+        reg(new Capability("question.update", "修改题目字段",
+                "按题目主键改题干/答案/解析/章节/科目/题型/满分等字段（只改传入的字段）",
+                List.of(PermissionCatalog.LIBRARY_OWN, PermissionCatalog.CONTENT_WRITE), 1,
+                params("id", "number!", "qid", "string", "stemMd", "string", "answerMd", "string", "analysisMd", "string",
+                        "chapterName", "string", "subjectCode", "string", "qType", "string", "maxScore", "number"),
+                args -> {
+                    Long id = requireLong(args, "id");
+                    Question q = new Question();
+                    q.setId(id);
+                    if (args.containsKey("qid")) q.setQid(str(args, "qid"));
+                    if (args.containsKey("stemMd")) q.setStemMd(str(args, "stemMd"));
+                    if (args.containsKey("answerMd")) q.setAnswerMd(str(args, "answerMd"));
+                    if (args.containsKey("analysisMd")) q.setAnalysisMd(str(args, "analysisMd"));
+                    if (args.containsKey("chapterName")) q.setChapterName(str(args, "chapterName"));
+                    if (args.containsKey("subjectCode")) {
+                        q.setSubjectCode(str(args, "subjectCode"));
+                        q.setSubjectCodeProvided(true);
+                    }
+                    if (args.containsKey("qType")) q.setQType(str(args, "qType"));
+                    if (num(args, "maxScore") != null) q.setMaxScore(new BigDecimal(String.valueOf(num(args, "maxScore"))));
+                    return questionService.saveQuestion(q, null, null);
+                },
+                null));
+
+        reg(new Capability("kb.doc.update", "修改知识文档",
+                "修改本人知识文档的标题或 Markdown 正文，并重建分块索引",
+                List.of(PermissionCatalog.KB_WRITE), 1,
+                params("id", "number!", "title", "string", "contentMd", "string"),
+                args -> {
+                    Map<String, Object> body = new LinkedHashMap<>();
+                    if (args.containsKey("title")) body.put("title", str(args, "title"));
+                    if (args.containsKey("contentMd")) body.put("contentMd", str(args, "contentMd"));
+                    return kbService.update(requireLong(args, "id"), body);
+                },
+                null));
+
+        reg(new Capability("memory.forget", "忘掉一条记忆",
+                "删除本人的一条长期记忆（按记忆 id）",
+                List.of(PermissionCatalog.AI_MEMORY), 1,
+                params("id", "number!"),
+                args -> {
+                    memoryService.forget(requireLong(args, "id"));
+                    return Map.of("forgotten", true, "id", requireLong(args, "id"));
+                },
+                null));
+
+        reg(new Capability("menu.create", "新建菜单",
+                "在指定空间下新建菜单或分组（空间编辑权由服务端校验）",
+                List.of(), 1,
+                params("subsystemId", "number!", "title", "string!", "icon", "string", "viewKey", "string",
+                        "nodeType", "string", "parentId", "number", "shortLabel", "string"),
+                args -> {
+                    MenuNode node = new MenuNode();
+                    node.setSubsystemId(requireLong(args, "subsystemId"));
+                    node.setTitle(str(args, "title"));
+                    node.setIcon(str(args, "icon") == null ? "Circle" : str(args, "icon"));
+                    node.setViewKey(str(args, "viewKey"));
+                    node.setNodeType(str(args, "nodeType") == null ? "PAGE" : str(args, "nodeType"));
+                    node.setParentId(num(args, "parentId"));
+                    node.setShortLabel(str(args, "shortLabel"));
+                    return subsystemService.saveMenuNode(node);
+                },
+                null));
+
+        reg(new Capability("menu.update", "修改菜单",
+                "改名、换图标、改短标签或隐藏指定菜单（空间编辑权由服务端校验）",
+                List.of(), 1,
+                params("id", "number!", "title", "string", "icon", "string", "shortLabel", "string", "hidden", "bool"),
+                args -> {
+                    MenuNode node = new MenuNode();
+                    Long id = requireLong(args, "id");
+                    List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM studio_menu_node WHERE id=?", id);
+                    if (rows.isEmpty()) throw new BizException(404, "菜单不存在");
+                    Map<String, Object> exist = rows.get(0);
+                    node.setId(id);
+                    node.setSubsystemId(((Number) exist.get("subsystem_id")).longValue());
+                    node.setTitle(args.containsKey("title") ? str(args, "title") : String.valueOf(exist.get("title")));
+                    node.setIcon(args.containsKey("icon") ? str(args, "icon")
+                            : exist.get("icon") == null ? "Circle" : String.valueOf(exist.get("icon")));
+                    node.setShortLabel(args.containsKey("shortLabel") ? str(args, "shortLabel")
+                            : exist.get("short_label") == null ? null : String.valueOf(exist.get("short_label")));
+                    if (args.containsKey("hidden")) node.setHidden(Boolean.parseBoolean(String.valueOf(args.get("hidden"))));
+                    return subsystemService.saveMenuNode(node);
+                },
+                null));
+
+        reg(new Capability("memory.remember", "记住这件事",
+                "把用户明确要求长期记住的信息写入个人 AI 记忆",
+                List.of(PermissionCatalog.AI_MEMORY), 1,
+                params("content", "string!", "kind", "string"),
+                args -> memoryService.remember(new LinkedHashMap<>(args)),
+                null));
+
+        reg(new Capability("kb.doc.create", "新建知识文档",
+                "以 Markdown 正文新建一篇本人知识文档并自动分块索引",
+                List.of(PermissionCatalog.KB_WRITE), 1,
+                params("title", "string!", "contentMd", "string!"),
+                args -> kbService.createText(new LinkedHashMap<>(args)),
+                null));
+
+        // ==================== L2 破坏性或影响面大（必须确认） ====================
+        reg(new Capability("menu.reorder", "调整菜单顺序",
+                "把某空间下的菜单按给定 id 顺序重排（与界面拖拽同款语义）",
+                List.of(), 2,
+                params("subsystemId", "number!", "orderedIds", "array!"),
+                args -> {
+                    Long subId = requireLong(args, "subsystemId");
+                    List<Long> ids = longList(args.get("orderedIds"));
+                    if (ids.isEmpty()) throw new BizException(400, "请提供菜单顺序列表");
+                    subsystemService.reorderMenus(subId, ids);
+                    return Map.of("subsystemId", subId, "ordered", ids.size());
+                },
+                args -> Map.of("summary", "将调整空间 #" + num(args, "subsystemId") + " 下 " + longList(args.get("orderedIds")).size() + " 个菜单的顺序",
+                        "count", longList(args.get("orderedIds")).size())));
+
+        reg(new Capability("menu.move", "移动菜单",
+                "改菜单的父子关系（挂到新的分组或空间顶层），与界面拖拽改层级同款语义",
+                List.of(), 2,
+                params("id", "number!", "parentId", "number", "subsystemId", "number"),
+                args -> {
+                    Long id = requireLong(args, "id");
+                    List<Map<String, Object>> payload = new ArrayList<>();
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("id", id);
+                    if (args.containsKey("parentId")) item.put("parentId", num(args, "parentId"));
+                    if (args.containsKey("subsystemId")) item.put("subsystemId", num(args, "subsystemId"));
+                    payload.add(item);
+                    subsystemService.moveMenuItems(payload);
+                    return Map.of("moved", true, "id", id);
+                },
+                args -> Map.of("summary", "将移动菜单 #" + num(args, "id")
+                        + (num(args, "parentId") == null ? " 到顶层" : (" 到分组 #" + num(args, "parentId"))),
+                        "count", 1)));
+
+        reg(new Capability("menu.delete", "删除菜单",
+                "删除指定菜单节点（可撤回）",
+                List.of(), 2,
+                params("id", "number!"),
+                args -> {
+                    Long id = requireLong(args, "id");
+                    subsystemService.deleteMenuNode(id);
+                    return Map.of("deleted", true, "id", id);
+                },
+                args -> Map.of("summary", "将删除菜单 #" + num(args, "id"), "count", 1)));
+
+        reg(new Capability("note.delete", "删除笔记",
+                "删除本人笔记并生成可撤回批次",
+                List.of(PermissionCatalog.STUDY_SELF), 2,
+                params("id", "number!"),
+                args -> noteService.delete(requireLong(args, "id")),
+                args -> Map.of("summary", "将删除笔记 #" + num(args, "id") + "（含题目关联）", "count", 1)));
+
+        reg(new Capability("question.delete", "删除题目",
+                "删除题目并生成可撤回批次（同时清理关联作答与笔记归属）",
+                List.of(PermissionCatalog.CONTENT_WRITE, PermissionCatalog.LIBRARY_OWN), 2,
+                params("ids", "array!"),
+                args -> {
+                    List<Long> ids = longList(args.get("ids"));
+                    if (ids.isEmpty()) throw new BizException(400, "请提供要删除的题目 id");
+                    return undoService.executeDirect("QUESTION_DELETE", Map.of("ids", ids));
+                },
+                args -> {
+                    List<Long> ids = longList(args.get("ids"));
+                    int cnt = ids.isEmpty() ? 0 : jdbc.queryForObject(
+                            "SELECT COUNT(*) FROM studio_question WHERE id IN (" + String.join(",", Collections.nCopies(ids.size(), "?")) + ")",
+                            Integer.class, ids.toArray());
+                    return Map.of("summary", "将删除 " + ids.size() + " 道题目（实际命中 " + cnt + " 道），并同步清理关联数据", "count", cnt);
+                }));
+
+        reg(new Capability("kb.sync", "重建知识索引",
+                "把题目/笔记/学习画像重新编入知识库索引（增量或全量）",
+                List.of(PermissionCatalog.KB_SYNC), 2,
+                params("kind", "string"),
+                args -> kbIndexService.sync(str(args, "kind") == null ? "INCR" : str(args, "kind")),
+                args -> Map.of("summary", "将重建本人业务数据知识索引（" + ("FULL".equalsIgnoreCase(str(args, "kind")) ? "全量" : "增量") + "）", "count", 1)));
+
+        reg(new Capability("kb.doc.delete", "删除知识文档",
+                "删除本人知识文档及其全部分块",
+                List.of(PermissionCatalog.KB_WRITE), 2,
+                params("id", "number!"),
+                args -> {
+                    kbService.delete(requireLong(args, "id"));
+                    return Map.of("deleted", true);
+                },
+                args -> Map.of("summary", "将删除知识文档 #" + num(args, "id") + " 及其分块", "count", 1)));
+
+        // ==================== L3 管理级 / 对外可见（双重确认） ====================
+        reg(new Capability("share.publish", "发布共享题包",
+                "把本人题目发布为公共共享包（包内题目与科目快照将进入公共市场，不可撤销为私有）",
+                List.of(), 3,
+                params("title", "string!", "questionIds", "array!", "description", "string",
+                        "labels", "array", "confirmPublic", "bool!"),
+                args -> {
+                    Map<String, Object> body = new LinkedHashMap<>();
+                    body.put("title", str(args, "title"));
+                    body.put("questionIds", args.get("questionIds"));
+                    body.put("description", str(args, "description") == null ? "" : str(args, "description"));
+                    body.put("labels", args.get("labels"));
+                    // 对外公开必须由用户在参数里显式声明，模型不能替用户「默认同意」
+                    body.put("confirmPublic", Boolean.parseBoolean(String.valueOf(args.get("confirmPublic"))));
+                    return sharePackService.publish(body);
+                },
+                args -> Map.of("summary", "将把 " + longList(args.get("questionIds")).size()
+                        + " 道题以《" + str(args, "title") + "》发布到公共共享市场（对外可见，需再次确认）", "count",
+                        longList(args.get("questionIds")).size())));
+
+        reg(new Capability("share.withdraw", "撤回共享题包",
+                "下架本人已发布的共享包，市场将不再可见（已下载副本不受影响，可再用 share.republish 恢复上架）",
+                List.of(), 3,
+                params("packUid", "string!"),
+                args -> {
+                    String packUid = requireStr(args, "packUid");
+                    Map<String, Object> r = sharePackService.withdraw(packUid);
+                    Map<String, Object> out = new LinkedHashMap<>(r == null ? Map.of() : r);
+                    // 补偿动作：下架属于「对外可见性」变更，用重新上架补偿，而不是快照回滚
+                    out.put("revert", Map.of("key", "share.republish", "label", "恢复上架",
+                            "args", Map.of("packUid", packUid)));
+                    return out;
+                },
+                args -> Map.of("summary", "将下架共享包 " + str(args, "packUid") + "，市场不再可见", "count", 1)));
+
+        reg(new Capability("share.republish", "重新上架共享包",
+                "把本人已下架的共享包重新发布到公共市场（内容不变）",
+                List.of(), 3,
+                params("packUid", "string!"),
+                args -> sharePackService.republish(requireStr(args, "packUid")),
+                args -> Map.of("summary", "将把共享包 " + str(args, "packUid") + " 重新上架到公共市场", "count", 1)));
+
+        reg(new Capability("share.updateInfo", "修改共享包信息",
+                "修改本人共享包的名称、简介与标签（不影响包内题目）",
+                List.of(), 2,
+                params("packUid", "string!", "title", "string", "description", "string"),
+                args -> {
+                    Map<String, Object> body = new LinkedHashMap<>();
+                    if (args.containsKey("title")) body.put("title", str(args, "title"));
+                    if (args.containsKey("description")) body.put("description", str(args, "description"));
+                    return sharePackService.updateBasicInfo(requireStr(args, "packUid"), body);
+                },
+                args -> Map.of("summary", "将修改共享包 " + str(args, "packUid") + " 的名称/简介", "count", 1)));
+    }
+
+    private void reg(Capability c) {
+        all.put(c.key(), c);
+    }
+
+    public Capability find(String key) {
+        return key == null ? null : all.get(key.trim());
+    }
+
+    /** 只返回当前账号有权调用的能力（无权能力连定义都不下发）。 */
+    public List<Capability> listFor(Collection<String> authorities) {
+        boolean admin = authorities != null && authorities.contains(PermissionCatalog.SYSTEM_ADMIN);
+        List<Capability> out = new ArrayList<>();
+        for (Capability c : all.values()) {
+            if (c.perms().isEmpty() || admin || c.perms().stream().anyMatch(authorities::contains)) out.add(c);
+        }
+        return out;
+    }
+
+    public List<Capability> all() {
+        return List.copyOf(all.values());
+    }
+
+    // ==================== 参数工具 ====================
+
+    private static Map<String, String> params(String... kv) {
+        Map<String, String> m = new LinkedHashMap<>();
+        for (int i = 0; i + 1 < kv.length; i += 2) m.put(kv[i], kv[i + 1]);
+        return m;
+    }
+
+    public static String str(Map<String, Object> args, String key) {
+        Object v = args.get(key);
+        return v == null ? null : String.valueOf(v);
+    }
+
+    public static Long num(Map<String, Object> args, String key) {
+        Object v = args.get(key);
+        if (v == null) return null;
+        if (v instanceof Number n) return n.longValue();
+        try {
+            return Long.valueOf(String.valueOf(v).trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    public static Long requireLong(Map<String, Object> args, String key) {
+        Long v = num(args, key);
+        if (v == null) throw new BizException(400, "缺少必填参数：" + key);
+        return v;
+    }
+
+    public static String requireStr(Map<String, Object> args, String key) {
+        String v = str(args, key);
+        if (v == null || v.isBlank()) throw new BizException(400, "缺少必填参数：" + key);
+        return v;
+    }
+
+    public static List<Long> longList(Object raw) {
+        List<Long> out = new ArrayList<>();
+        if (raw == null) return out;
+        if (raw instanceof Collection<?> c) {
+            for (Object o : c) {
+                Long v = o instanceof Number n ? n.longValue() : parseLong(o);
+                if (v != null) out.add(v);
+            }
+            return out;
+        }
+        String s = String.valueOf(raw).trim();
+        if (s.isEmpty()) return out;
+        for (String part : s.split("[,\\s]+")) {
+            Long v = parseLong(part);
+            if (v != null) out.add(v);
+        }
+        return out;
+    }
+
+    private static Long parseLong(Object o) {
+        try {
+            return Long.valueOf(String.valueOf(o).trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+}

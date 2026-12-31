@@ -43,23 +43,32 @@ class PermissionSemanticCatalogTest {
             Map.entry("content:write", "公共内容"),
             Map.entry("study:self", "个人学习"),
             Map.entry("library:own", "个人学习"),
-            Map.entry("ai:use", "智能能力"));
+            Map.entry("ai:use", "智能能力"),
+            Map.entry("kb:read", "智能能力"),
+            Map.entry("kb:write", "智能能力"),
+            Map.entry("kb:sync", "智能能力"),
+            Map.entry("ai:memory", "智能能力"));
 
     private record PermRow(String grp, String label, String descr, String detail) {}
 
     @Test
     void migrationAndSeedCarryIdenticalCompleteSemanticCatalog() throws Exception {
-        Path migration = findSemanticMigration();
-        String migrationSql = Files.readString(migration, StandardCharsets.UTF_8);
+        StringBuilder migrationSql = new StringBuilder();
+        for (Path p : findSemanticMigrations()) {
+            migrationSql.append(Files.readString(p, StandardCharsets.UTF_8)).append('\n');
+        }
+        String migrationText = migrationSql.toString();
         String seedSql = Files.readString(RES.resolve("init/02-seed.sql"), StandardCharsets.UTF_8);
         String seedSection = seedSql.substring(
                 seedSql.indexOf("-- 2. 权限字典"), seedSql.indexOf("-- 3. 角色-权限矩阵"));
 
-        Map<String, PermRow> mig = parseTuples(migrationSql);
+        Map<String, PermRow> mig = parseTuples(migrationText);
         Map<String, PermRow> seed = parseTuples(seedSection);
 
-        assertEquals(PermissionCatalog.ALL_CODES.size(), mig.size(), "迁移权限元组数量必须为 11");
-        assertEquals(PermissionCatalog.ALL_CODES.size(), seed.size(), "种子权限元组数量必须为 11");
+        assertEquals(PermissionCatalog.ALL_CODES.size(), mig.size(),
+                "迁移权限元组数量必须为 " + PermissionCatalog.ALL_CODES.size());
+        assertEquals(PermissionCatalog.ALL_CODES.size(), seed.size(),
+                "种子权限元组数量必须为 " + PermissionCatalog.ALL_CODES.size());
         assertEquals(PermissionCatalog.ALL_CODES, mig.keySet(), "迁移权限码集合必须与 PermissionCatalog 一致");
         assertEquals(PermissionCatalog.ALL_CODES, seed.keySet(), "种子权限码集合必须与 PermissionCatalog 一致");
 
@@ -77,9 +86,9 @@ class PermissionSemanticCatalogTest {
         }
 
         // 迁移必须包含加列 DDL 与幂等 upsert
-        assertTrue(migrationSql.contains("studio_sys_permission") && migrationSql.contains("label"));
-        assertTrue(migrationSql.contains("detail"));
-        assertTrue(migrationSql.contains("ON DUPLICATE KEY UPDATE"));
+        assertTrue(migrationText.contains("studio_sys_permission") && migrationText.contains("label"));
+        assertTrue(migrationText.contains("detail"));
+        assertTrue(migrationText.contains("ON DUPLICATE KEY UPDATE"));
     }
 
     @Test
@@ -104,11 +113,15 @@ class PermissionSemanticCatalogTest {
         assertEquals("isAuthenticated()", pre.value(), "权限字典仅要求登录，不得误收紧为管理权限");
     }
 
-    private Path findSemanticMigration() throws Exception {
+    /** 权限语义可分布在多个 __permission_semantic_catalog 迁移中（V66 基础 11 码 + 后续增量），按 code 合并校验。 */
+    private java.util.List<Path> findSemanticMigrations() throws Exception {
         try (Stream<Path> files = Files.list(RES.resolve("migration"))) {
-            return files.filter(p -> p.getFileName().toString().endsWith("__permission_semantic_catalog.sql"))
-                    .findFirst()
-                    .orElseThrow(() -> new AssertionError("缺少 V66+ __permission_semantic_catalog.sql 迁移"));
+            java.util.List<Path> list = files
+                    .filter(p -> p.getFileName().toString().contains("permission_semantic_catalog"))
+                    .sorted()
+                    .toList();
+            if (list.isEmpty()) throw new AssertionError("缺少 *_permission_semantic_catalog.sql 迁移");
+            return list;
         }
     }
 

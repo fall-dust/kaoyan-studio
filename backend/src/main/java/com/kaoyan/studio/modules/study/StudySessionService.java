@@ -155,6 +155,7 @@ public class StudySessionService {
 
     public Map<String, Object> detail(long sessionId) {
         Map<String, Object> s = loadOwned(sessionId);
+        healEmptySnapshot(sessionId, s);
         List<Map<String, Object>> items = jdbc.queryForList("SELECT * FROM studio_study_session_item WHERE session_id=? ORDER BY seq_no, id", sessionId);
         Map<String, Object> out = new LinkedHashMap<>(toSessionSummary(s, currentKindRank(s)));
         List<Map<String, Object>> itemOut = new ArrayList<>();
@@ -308,7 +309,17 @@ public class StudySessionService {
     public Map<String, Object> saveAnswers(long sessionId, List<Map<String, Object>> answers) {
         Map<String, Object> s = loadOwned(sessionId);
         assertWritable(s);
+        healEmptySnapshot(sessionId, s);
         if (answers != null && !answers.isEmpty()) {
+            // 快照缺失该题时 UPDATE 会匹配 0 行并静默成功，作答看似保存、刷新即丢，必须显式报错让前端提示重试
+            Set<Long> inSnapshot = new HashSet<>(jdbc.queryForList(
+                    "SELECT question_id FROM studio_study_session_item WHERE session_id=?", Long.class, sessionId));
+            for (Map<String, Object> a : answers) {
+                long qid = Long.parseLong(String.valueOf(a.get("questionId")));
+                if (!inSnapshot.contains(qid)) {
+                    throw new BizException(409, "本题不在当前作答批次的题目快照中（批次条目缺失），作答未保存：请刷新页面后重新作答");
+                }
+            }
             jdbc.batchUpdate("UPDATE studio_study_session_item SET user_answer=? WHERE session_id=? AND question_id=?",
                     new org.springframework.jdbc.core.BatchPreparedStatementSetter() {
                         @Override public void setValues(java.sql.PreparedStatement ps, int i) throws java.sql.SQLException {
@@ -330,6 +341,7 @@ public class StudySessionService {
     public Map<String, Object> grade(long sessionId, Map<String, Object> body) {
         Map<String, Object> s = loadOwned(sessionId);
         assertWritable(s);
+        healEmptySnapshot(sessionId, s);
         boolean useAi = body.get("useAi") != null && Boolean.parseBoolean(String.valueOf(body.get("useAi")));
         boolean finish = body.get("finish") != null && Boolean.parseBoolean(String.valueOf(body.get("finish")));
         boolean seal = body.get("seal") != null && Boolean.parseBoolean(String.valueOf(body.get("seal")));
@@ -887,6 +899,25 @@ public class StudySessionService {
 
     private void assertWritable(Map<String, Object> s) {
         if (num(s.get("sealed")) == 1) throw new BizException(403, "该批次已封存，永久只读，不能修改或覆盖；请开启新的研习批次");
+    }
+
+    /**
+     * 批次快照自愈：历史异常版本曾产出「批次存在但一条条目都没有」的空批次，
+     * 这种批次上作答 UPDATE 匹配 0 行、判卷也取不到条目（表现为作答刷新即丢、点判本题报「未出分」）。
+     * 只在未封存且条目数为 0、且源视图仍有题目时，按视图题单重建一次快照；正常批次不会触发。
+     */
+    private void healEmptySnapshot(long sessionId, Map<String, Object> s) {
+        if (num(s.get("sealed")) == 1 || s.get("view_id") == null) return;
+        Integer cnt = jdbc.queryForObject("SELECT COUNT(*) FROM studio_study_session_item WHERE session_id=?", Integer.class, sessionId);
+        if (cnt != null && cnt > 0) return;
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT vi.question_id, vi.item_no, COALESCE(vi.max_score, q.max_score) AS eff_max, " +
+                        "q.qid, q.q_type, q.sub_no, q.stem_md, q.opts_json, q.answer_md " +
+                        "FROM studio_view_item vi JOIN studio_question q ON q.id=vi.question_id WHERE vi.view_id=? ORDER BY vi.sort_order, vi.question_id",
+                ((Number) s.get("view_id")).longValue());
+        if (rows.isEmpty()) return;
+        insertSnapshotRows(sessionId, rows);
+        refreshSessionAggregates(sessionId);
     }
 
     private void refreshSessionAggregates(long sessionId) {

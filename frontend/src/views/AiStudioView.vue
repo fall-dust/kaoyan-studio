@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import { NButton, NSpace, NTag, NModal, NForm, NFormItem, NInput, NSelect, NSwitch, NSpin, NAlert, useMessage } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
 import SecretInput from '@/components/SecretInput.vue'
-import { aiApi } from '@/api'
+import { aiApi, aiActionApi } from '@/api'
 import { useDanger } from '@/composables/useDanger'
 import { useAuthStore } from '@/stores/auth'
 import { AI_PROVIDER_PRESETS, guessModelVision, isNonChatModelId } from '@/utils/aiProviderPresets'
@@ -329,6 +329,78 @@ function testFormProvider() {
 }
 
 onMounted(loadProviders)
+
+// ---- 我的记忆：AI 长期记忆（严格按账号隔离，可暂停/删除） ----
+const memories = ref<any[]>([])
+const memoryDraft = ref('')
+const memoryKind = ref('PREF')
+const memorySaving = ref(false)
+const canMemory = computed(() => (auth.user?.permissions || []).includes('ai:memory'))
+const memoryKindOptions = [
+  { label: '偏好（回答风格 / 习惯）', value: 'PREF' },
+  { label: '事实（目标院校 / 科目）', value: 'FACT' },
+  { label: '薄弱点（易错章节）', value: 'MISTAKE' },
+  { label: '历史结论（阶段总结）', value: 'SUMMARY' },
+]
+
+async function loadMemories() {
+  if (!canMemory.value) return
+  try { memories.value = (await aiActionApi.memory()) || [] } catch { /* 静默，面板展示空态 */ }
+}
+
+async function addMemory() {
+  const content = memoryDraft.value.trim()
+  if (!content) { message.warning('请填写要记住的内容'); return }
+  memorySaving.value = true
+  try {
+    await aiActionApi.remember({ content, kind: memoryKind.value })
+    memoryDraft.value = ''
+    await loadMemories()
+    message.success('已记入长期记忆，之后的回答会参考它')
+  } catch (e: any) {
+    message.error(e?.message || '保存失败')
+  } finally {
+    memorySaving.value = false
+  }
+}
+
+async function toggleMemory(m: any) {
+  try {
+    await aiActionApi.pauseMemory(m.id, !m.paused)
+    m.paused = !m.paused
+  } catch (e: any) {
+    message.error(e?.message || '操作失败')
+  }
+}
+
+async function removeMemory(m: any) {
+  try {
+    await aiActionApi.forgetMemory(m.id)
+    memories.value = memories.value.filter(x => x.id !== m.id)
+    message.success('已删除该条记忆')
+  } catch (e: any) {
+    message.error(e?.message || '删除失败')
+  }
+}
+
+function memoryKindLabel(k: string) {
+  return { PREF: '偏好', FACT: '事实', MISTAKE: '薄弱点', SUMMARY: '结论' }[k] || k
+}
+
+// ---- AI 操作记录：能力调用审计（只读） ----
+const actionLogs = ref<any[]>([])
+const logsLoading = ref(false)
+
+async function loadActionLogs() {
+  logsLoading.value = true
+  try { actionLogs.value = (await aiActionApi.logs(30)) || [] } catch { /* 静默 */ } finally { logsLoading.value = false }
+}
+
+function riskLabel(r: number) {
+  return ['只读', '小改', '破坏性', '管理级'][r] ?? `L${r}`
+}
+
+onMounted(() => { loadMemories(); loadActionLogs() })
 </script>
 
 <template>
@@ -383,7 +455,63 @@ onMounted(loadProviders)
       </NSpin>
     </NCard>
 
-    <!-- 提供商精准测试弹窗 -->
+    <!-- 我的记忆：AI 长期记忆 -->
+    <NCard v-if="canMemory" class="paper-card" :bordered="false" style="margin-top:14px">
+      <div class="sec-head">
+        <div>
+          <h2 class="sec-title">我的记忆</h2>
+          <p class="sec-hint">AI 生成前会读取这些记忆做个性化；严格按账号隔离，可随时暂停或删除。</p>
+        </div>
+        <NButton text size="tiny" @click="loadMemories">刷新</NButton>
+      </div>
+      <div class="mem-form">
+        <NSelect v-model:value="memoryKind" :options="memoryKindOptions" size="small" style="width:210px" />
+        <NInput v-model:value="memoryDraft" size="small" placeholder="例如：备考 408，数据结构薄弱，讲题先讲原理再举例" @keyup.enter="addMemory" />
+        <NButton size="small" type="primary" :loading="memorySaving" @click="addMemory">记住</NButton>
+      </div>
+      <ul v-if="memories.length" class="mem-list">
+        <li v-for="m in memories" :key="m.id" :class="{ paused: m.paused }">
+          <NTag size="tiny" :bordered="false" type="info">{{ memoryKindLabel(m.kind) }}</NTag>
+          <span class="mem-text">{{ m.content }}</span>
+          <span class="mem-weight">权重 {{ m.weight }}</span>
+          <NButton size="tiny" text @click="toggleMemory(m)">{{ m.paused ? '恢复' : '暂停' }}</NButton>
+          <NButton size="tiny" text type="error" @click="removeMemory(m)">删除</NButton>
+        </li>
+      </ul>
+      <AppEmpty v-else size="small" description="还没有长期记忆" hint="告诉 AI 一次「记住……」或在对话里让它记住你的偏好" />
+    </NCard>
+
+    <!-- AI 操作记录：能力调用审计 -->
+    <NCard class="paper-card" :bordered="false" style="margin-top:14px">
+      <div class="sec-head">
+        <div>
+          <h2 class="sec-title">AI 操作记录</h2>
+          <p class="sec-hint">AI 代你执行的每一次操作都会在此留痕（含被拒绝的越权尝试），权限与界面完全一致。</p>
+        </div>
+        <NButton text size="tiny" :loading="logsLoading" @click="loadActionLogs">刷新</NButton>
+      </div>
+      <NSpin :show="logsLoading">
+        <table v-if="actionLogs.length" class="log-table">
+          <thead>
+            <tr><th>时间</th><th>能力</th><th>风险</th><th>阶段</th><th>结果</th><th>耗时</th><th>说明</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="l in actionLogs" :key="l.id">
+              <td class="dim">{{ l.createdAt }}</td>
+              <td>{{ l.capabilityKey }}</td>
+              <td><NTag size="tiny" :bordered="false" :type="l.risk >= 2 ? 'warning' : 'default'">{{ riskLabel(l.risk) }}</NTag></td>
+              <td class="dim">{{ l.phase }}</td>
+              <td><NTag size="tiny" :bordered="false" :type="l.ok ? 'success' : 'error'">{{ l.ok ? '成功' : '失败' }}</NTag></td>
+              <td class="dim">{{ l.latencyMs }}ms</td>
+              <td class="dim">{{ l.errMsg || '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <AppEmpty v-else size="small" description="还没有 AI 操作记录" hint="在 AI 对话里让它新建笔记、调整菜单顺序等，这里会出现执行回执" />
+      </NSpin>
+    </NCard>
+
+
     <NModal v-model:show="showTestModal" preset="card" title="模型连通测试结果" style="width:min(560px,92vw)" :bordered="false">
       <template v-if="testResult">
         <NAlert :type="testResult.ok ? 'success' : 'error'" :bordered="false" style="margin-bottom:10px">
@@ -459,4 +587,27 @@ onMounted(loadProviders)
 .provider-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
 .prov-card { padding: 16px 18px; }
 .preset-hint { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--paper-bg-soft); border: 1px solid var(--border-soft); border-radius: 8px; padding: 10px 12px; margin: -4px 0 14px; font-size: 12.5px; line-height: 1.6; color: var(--ink-secondary); }
+
+.sec-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.sec-title { margin: 0; font-family: var(--font-serif); font-size: 16px; color: var(--ink-primary); }
+.sec-hint { margin: 4px 0 0; font-size: 12px; color: var(--ink-muted); line-height: 1.6; }
+
+.mem-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+.mem-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.mem-list li {
+  display: flex; align-items: center; gap: 10px; padding: 8px 12px;
+  background: var(--paper-bg-soft); border: 1px solid var(--border-soft); border-radius: var(--radius-sm);
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.mem-list li.paused { opacity: .55; }
+.mem-text { flex: 1; min-width: 0; font-size: 12.5px; color: var(--ink-primary); line-height: 1.6; }
+.mem-weight { font-size: 11px; color: var(--ink-muted); }
+
+.log-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.log-table th {
+  text-align: left; font-weight: 500; font-size: 11.5px; color: var(--ink-muted);
+  padding: 6px 8px; border-bottom: 1px solid var(--border-soft);
+}
+.log-table td { padding: 8px; border-bottom: 1px solid var(--border-soft); color: var(--ink-secondary); }
+.log-table .dim { color: var(--ink-muted); font-size: 11.5px; }
 </style>

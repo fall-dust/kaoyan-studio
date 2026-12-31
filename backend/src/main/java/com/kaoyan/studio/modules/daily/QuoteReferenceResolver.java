@@ -214,6 +214,39 @@ public class QuoteReferenceResolver {
         return lookupCharacter(theme, preferredCatCode, true);
     }
 
+    /**
+     * 只查本地已缓存参考资料（原神磁盘语料 + 王者官方缓存），不发起任何网络请求。
+     * 供批量核对把「该角色真实原台词」注入模型，避免只靠模型记忆误杀新角色。
+     */
+    public CharacterReference lookupLocalCharacter(String name, String preferredCatCode) {
+        String core = normalizeTheme(name);
+        if (core.isEmpty()) return null;
+        for (String code : workLookupOrder(preferredCatCode)) {
+            if ("wangzhe".equals(code)) {
+                try {
+                    CharacterReference ref = lookupWzHero(core, true);
+                    if (ref != null) return ref;
+                } catch (Exception ignored) { /* 缓存不可用时继续试其它作品 */ }
+            } else if (WIKIS.containsKey(code)) {
+                for (CharacterReference c : loadYsCorpus()) {
+                    if (c.canonicalName().equals(core) || isNearCharacterName(core, c.canonicalName())) return c;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 本地语料已知角色名（去重、按名称排序），供核对时告知模型「官方角色名册」。 */
+    public List<String> localCharacterNames() {
+        Set<String> names = new HashSet<>();
+        for (CharacterReference c : loadYsCorpus()) {
+            if (c.canonicalName() != null && !c.canonicalName().isBlank()) names.add(c.canonicalName());
+        }
+        List<String> out = new ArrayList<>(names);
+        out.sort(String::compareTo);
+        return out;
+    }
+
     public CharacterReference lookupCharacter(String theme, String preferredCatCode, boolean allowFuzzy) {
         CharacterReference exact = lookupCharacterExact(theme, preferredCatCode);
         if (exact != null || !allowFuzzy) return exact;

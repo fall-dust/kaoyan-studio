@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import {
-  NAlert, NButton, NCard, NForm, NFormItem, NInput, NInputNumber, NModal, NSpace, NTable, useMessage,
+  NAlert, NButton, NCard, NForm, NFormItem, NInput, NInputNumber, NModal, NSpace, NTable, NTag, useMessage,
 } from 'naive-ui'
 import AppColorPicker from '@/components/AppColorPicker.vue'
 import SubjectTag from '@/components/SubjectTag.vue'
@@ -42,6 +42,8 @@ async function loadSubjects() {
     const rows = await dictApi.subjectsManage()
     if (seq !== loadSeq) return
     subjects.value = Array.isArray(rows) ? rows : []
+    // 管理列表可能刚补齐了公共空间绑定的科目，同步刷新全局科目选项
+    refreshDictCatalog(true)
   } finally {
     if (seq === loadSeq) loading.value = false
   }
@@ -134,7 +136,7 @@ onMounted(() => { loadSubjects() })
         <div class="toolbar">
           <div>
             <h2 class="title">我的科目</h2>
-            <div class="sub">每个账号拥有独立科目命名空间；初始科目只是本地模板，无内置不可删特权。共享引入时按科目名称匹配已有科目，找不到则自动新建本地科目。</div>
+            <div class="sub">每个账号拥有独立科目命名空间；初始科目只是本地模板。被公共空间 env.scope 绑定的科目会自动出现在这里，且需管理员把该空间改为私有后才能删除。</div>
           </div>
           <NSpace :size="8">
             <NInput v-model:value="subjectKw" size="small" clearable placeholder="搜索科目名称 / 代码" style="width: 210px" />
@@ -163,6 +165,7 @@ onMounted(() => { loadSubjects() })
               <td>
                 <NSpace align="center" :size="8">
                   <SubjectTag :tag-type="row.tagType" size="small">{{ row.name }}</SubjectTag>
+                  <NTag v-if="row.boundByPublicSpace" size="tiny" :bordered="true" type="info">公共空间绑定</NTag>
                 </NSpace>
               </td>
               <td><code class="code-text">{{ row.code }}</code></td>
@@ -221,9 +224,6 @@ onMounted(() => { loadSubjects() })
     <NModal :show="!!pendingDelete" preset="card" :style="{ width: '460px' }" title="确认删除我的科目" :mask-closable="false" @update:show="(v: boolean) => { if (!v) pendingDelete = null }">
       <p style="margin:0 0 8px">确定删除科目 <b>「{{ pendingDelete?.name }}」</b>（{{ pendingDelete?.code }}）吗？</p>
       <p class="muted" style="font-size:12px; margin:0">该科目当前没有你的本地题目或本人空间引用。删除后不可恢复，需要你手动重新创建。</p>
-      <p v-if="pendingDelete?.otherSpaceRefs?.length" class="muted" style="font-size:12px; margin:8px 0 0; line-height:1.6">
-        注：以下公共/共享空间也引用了此科目代码（{{ pendingDelete.otherSpaceRefs.join('、') }}），删除你的科目不会影响这些空间与已挂号题目。
-      </p>
       <template #footer>
         <NSpace justify="end">
           <NButton :disabled="deleting" @click="pendingDelete = null">取消</NButton>
@@ -240,7 +240,7 @@ onMounted(() => { loadSubjects() })
           <li v-for="(r, i) in (deleteReasonTarget?.deleteBlockReasons || [])" :key="i">{{ r }}</li>
         </ul>
       </NAlert>
-      <div class="muted" style="font-size:12px; margin-top:10px">如需快速处理绑定题目，可前往「题库管理」筛选科目后批量改科目；空间范围请到对应空间的设置中修改。</div>
+      <div class="muted" style="font-size:12px; margin-top:10px">如需快速处理绑定题目，可前往「题库管理」筛选科目后批量改科目；本人私有空间的科目范围可在该空间设置中修改；公共空间绑定的科目需由管理员把空间改为私有后才能删除。</div>
       <template #footer>
         <NSpace justify="end">
           <NButton @click="deleteReasonTarget = null">知道了</NButton>

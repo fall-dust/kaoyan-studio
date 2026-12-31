@@ -1,11 +1,10 @@
--- ============================================================================
 -- 考研书斋（kaoyan-studio）数据库基线结构快照  [01-schema.sql]
 -- ----------------------------------------------------------------------------
--- 对应 Flyway 版本：V74（由生产库 61 张 studio_* 业务表 + studio_flyway_schema_history 导出；V70/V71/V72/V73 为数据/注释收敛迁移；V74 为题目彻底私有化 + 一题一库唯一索引迁移）
+-- 对应 Flyway 版本：V84（由生产库 69 张 studio_* 业务表 + studio_flyway_schema_history 导出）
 -- 用途：全新空库首次建表（一键导入），替代从 V1 起逐版执行历史迁移脚本。
 -- 说明：
---   1. 本文件末尾写入 Flyway baseline 记录（version = 74），
---      后端启动时 Flyway 会跳过 V1..V74，后续新增的 V75+ 迁移仍会正常执行。
+--   1. 本文件末尾写入 Flyway baseline 记录（version = 84），
+--      后端启动时 Flyway 会跳过 V1..V84，后续新增的 V85+ 迁移仍会正常执行。
 --   2. 仅包含表结构，不包含任何业务数据、账号、密钥或上传文件；
 --      自增计数器（AUTO_INCREMENT=n）已剔除，避免空库带上生产库的行数痕迹；
 --      系统角色/权限种子见同目录 02-seed.sql；owner 账号由后端首次启动按
@@ -13,8 +12,7 @@
 --   3. 导入方式（在仓库根目录启动 mysql 客户端，相对路径 SOURCE，避免 Windows 中文路径问题）：
 --      mysql -h 127.0.0.1 -P 3306 -u kaoyan -p --default-character-set=utf8mb4 kaoyan
 --      mysql> SOURCE backend/src/main/resources/db/init/01-schema.sql;
---   4. 维护约定（2026-12-30 起强制）：任何表结构迁移（V70+）落地后，必须重新从
---      生产库导出本快照，并把文件末尾 baseline 记录的 version 改成最新迁移版本号，
+--   4. 维护约定：任何迁移落地后，必须重新从生产库导出本快照并同步 baseline，
 --      保证「空库一键初始化」与「逐版迁移后的库」结构完全一致。
 -- ============================================================================
 /*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;
@@ -27,6 +25,12 @@
 /*!40014 SET @OLD_FOREIGN_KEY_CHECKS=@@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS=0 */;
 /*!40101 SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='NO_AUTO_VALUE_ON_ZERO' */;
 /*!40111 SET @OLD_SQL_NOTES=@@SQL_NOTES, SQL_NOTES=0 */;
+
+--
+-- Table structure for table `studio_ai_chat_message`
+--
+
+DROP TABLE IF EXISTS `studio_ai_chat_message`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_ai_chat_message` (
@@ -41,6 +45,12 @@ CREATE TABLE `studio_ai_chat_message` (
   CONSTRAINT `fk_acm_s` FOREIGN KEY (`session_id`) REFERENCES `studio_ai_chat_session` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_ai_chat_session`
+--
+
+DROP TABLE IF EXISTS `studio_ai_chat_session`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_ai_chat_session` (
@@ -48,13 +58,40 @@ CREATE TABLE `studio_ai_chat_session` (
   `uid` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `title` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '新会话',
   `context_view_key` varchar(80) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
-  `draft_json` json DEFAULT NULL,
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
   KEY `idx_acs_uid` (`uid`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_ai_memory`
+--
+
+DROP TABLE IF EXISTS `studio_ai_memory`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `studio_ai_memory` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `uid` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `kind` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'FACT' COMMENT 'PREF/FACT/SUMMARY/MISTAKE',
+  `content` varchar(500) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `weight` int NOT NULL DEFAULT '50',
+  `source_session_id` bigint DEFAULT NULL,
+  `paused` tinyint(1) NOT NULL DEFAULT '0',
+  `last_used_at` datetime(3) DEFAULT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  KEY `idx_ai_memory_uid` (`uid`,`kind`,`paused`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_ai_prompt`
+--
+
+DROP TABLE IF EXISTS `studio_ai_prompt`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_ai_prompt` (
@@ -89,6 +126,12 @@ CREATE TABLE `studio_ai_prompt` (
   KEY `idx_ai_prompt_allow_personal` (`allow_personal`,`enabled`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_ai_prompt_version`
+--
+
+DROP TABLE IF EXISTS `studio_ai_prompt_version`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_ai_prompt_version` (
@@ -106,6 +149,12 @@ CREATE TABLE `studio_ai_prompt_version` (
   CONSTRAINT `fk_apv_p` FOREIGN KEY (`prompt_id`) REFERENCES `studio_ai_prompt` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_ai_provider`
+--
+
+DROP TABLE IF EXISTS `studio_ai_provider`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_ai_provider` (
@@ -125,6 +174,42 @@ CREATE TABLE `studio_ai_provider` (
   KEY `idx_ai_provider_uid` (`uid`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_ai_tool_log`
+--
+
+DROP TABLE IF EXISTS `studio_ai_tool_log`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `studio_ai_tool_log` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `uid` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `session_id` bigint DEFAULT NULL,
+  `capability_key` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `args_json` json DEFAULT NULL,
+  `risk` tinyint NOT NULL DEFAULT '0',
+  `phase` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'EXEC' COMMENT 'PREVIEW/EXEC/REJECT',
+  `diff_before` json DEFAULT NULL,
+  `diff_after` json DEFAULT NULL,
+  `result_json` json DEFAULT NULL,
+  `undo_batch_id` bigint DEFAULT NULL,
+  `ok` tinyint(1) NOT NULL DEFAULT '1',
+  `err_msg` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `latency_ms` int NOT NULL DEFAULT '0',
+  `confirmed_by` varchar(32) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  KEY `idx_ai_tool_uid` (`uid`,`created_at`),
+  KEY `idx_ai_tool_key` (`capability_key`,`ok`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_answer_record`
+--
+
+DROP TABLE IF EXISTS `studio_answer_record`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_answer_record` (
@@ -137,7 +222,6 @@ CREATE TABLE `studio_answer_record` (
   `user_ans_html` mediumtext CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
   `review_json` json DEFAULT NULL,
   `loss_json` json DEFAULT NULL,
-  `fix_json` json DEFAULT NULL,
   `solution_md` mediumtext CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
   `note_md` mediumtext CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
   `judged_at` datetime(3) DEFAULT NULL,
@@ -147,6 +231,12 @@ CREATE TABLE `studio_answer_record` (
   CONSTRAINT `fk_ar_question` FOREIGN KEY (`question_id`) REFERENCES `studio_question` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_audit_log`
+--
+
+DROP TABLE IF EXISTS `studio_audit_log`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_audit_log` (
@@ -163,6 +253,12 @@ CREATE TABLE `studio_audit_log` (
   KEY `idx_al_created` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_bank`
+--
+
+DROP TABLE IF EXISTS `studio_bank`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_bank` (
@@ -187,6 +283,12 @@ CREATE TABLE `studio_bank` (
   KEY `idx_bank_kind_scope` (`kind`,`scope_type`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_bank_group`
+--
+
+DROP TABLE IF EXISTS `studio_bank_group`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_bank_group` (
@@ -204,6 +306,12 @@ CREATE TABLE `studio_bank_group` (
   KEY `idx_bank_group_scope_uid` (`scope_type`,`uid`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_bank_item`
+--
+
+DROP TABLE IF EXISTS `studio_bank_item`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_bank_item` (
@@ -221,6 +329,12 @@ CREATE TABLE `studio_bank_item` (
   CONSTRAINT `fk_bi_q` FOREIGN KEY (`question_id`) REFERENCES `studio_question` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_bg_task_state`
+--
+
+DROP TABLE IF EXISTS `studio_bg_task_state`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_bg_task_state` (
@@ -232,6 +346,12 @@ CREATE TABLE `studio_bg_task_state` (
   PRIMARY KEY (`uid`,`task_key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='后台任务中心已读与隐藏投影';
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_daily_auto_check_job`
+--
+
+DROP TABLE IF EXISTS `studio_daily_auto_check_job`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_daily_auto_check_job` (
@@ -253,6 +373,12 @@ CREATE TABLE `studio_daily_auto_check_job` (
   KEY `idx_dacj_uid_status_id` (`uid`,`status`,`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='每日一句后台自动核对任务';
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_daily_category`
+--
+
+DROP TABLE IF EXISTS `studio_daily_category`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_daily_category` (
@@ -270,6 +396,12 @@ CREATE TABLE `studio_daily_category` (
   UNIQUE KEY `uk_daily_cat_uid_label` (`uid`,`label`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_daily_draw`
+--
+
+DROP TABLE IF EXISTS `studio_daily_draw`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_daily_draw` (
@@ -292,6 +424,12 @@ CREATE TABLE `studio_daily_draw` (
   CONSTRAINT `chk_dd_flag_bounds` CHECK (((`comment_tried` in (0,1)) and (`seq` >= 0)))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_daily_gen_job`
+--
+
+DROP TABLE IF EXISTS `studio_daily_gen_job`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_daily_gen_job` (
@@ -325,6 +463,12 @@ CREATE TABLE `studio_daily_gen_job` (
   KEY `idx_daily_gen_job_uid_seen` (`uid`,`seen`,`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_daily_line`
+--
+
+DROP TABLE IF EXISTS `studio_daily_line`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_daily_line` (
@@ -356,6 +500,12 @@ CREATE TABLE `studio_daily_line` (
   KEY `idx_daily_line_pub_ref` (`adopted_public_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_daily_line_feedback`
+--
+
+DROP TABLE IF EXISTS `studio_daily_line_feedback`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_daily_line_feedback` (
@@ -376,6 +526,12 @@ CREATE TABLE `studio_daily_line_feedback` (
   CONSTRAINT `fk_daily_feedback_line` FOREIGN KEY (`line_id`) REFERENCES `studio_daily_line` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_daily_user_pref`
+--
+
+DROP TABLE IF EXISTS `studio_daily_user_pref`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_daily_user_pref` (
@@ -392,6 +548,12 @@ CREATE TABLE `studio_daily_user_pref` (
   PRIMARY KEY (`uid`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_drill_state`
+--
+
+DROP TABLE IF EXISTS `studio_drill_state`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_drill_state` (
@@ -409,6 +571,12 @@ CREATE TABLE `studio_drill_state` (
   CONSTRAINT `chk_drill_state` CHECK ((`state` in (_utf8mb4'UNSEEN',_utf8mb4'OK',_utf8mb4'WRONG',_utf8mb4'SKIP')))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_drill_state_log`
+--
+
+DROP TABLE IF EXISTS `studio_drill_state_log`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_drill_state_log` (
@@ -426,6 +594,12 @@ CREATE TABLE `studio_drill_state_log` (
   CONSTRAINT `chk_dsl_action` CHECK ((`action` in (_utf8mb4'SKIP',_utf8mb4'UNSKIP',_utf8mb4'RESET_UNSEEN')))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='全局复现进度操作留痕（不改删作答档案）';
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_fav_folder`
+--
+
+DROP TABLE IF EXISTS `studio_fav_folder`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_fav_folder` (
@@ -440,6 +614,12 @@ CREATE TABLE `studio_fav_folder` (
   KEY `idx_ff_uid_sort` (`uid`,`sort_order`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_fav_item`
+--
+
+DROP TABLE IF EXISTS `studio_fav_item`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_fav_item` (
@@ -456,9 +636,171 @@ CREATE TABLE `studio_fav_item` (
   CONSTRAINT `fk_fi_question` FOREIGN KEY (`question_id`) REFERENCES `studio_question` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_flyway_schema_history`
+--
+
+DROP TABLE IF EXISTS `studio_flyway_schema_history`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `studio_flyway_schema_history` (
+  `installed_rank` int NOT NULL,
+  `version` varchar(50) DEFAULT NULL,
+  `description` varchar(200) NOT NULL,
+  `type` varchar(20) NOT NULL,
+  `script` varchar(1000) NOT NULL,
+  `checksum` int DEFAULT NULL,
+  `installed_by` varchar(100) NOT NULL,
+  `installed_on` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `execution_time` int NOT NULL,
+  `success` tinyint(1) NOT NULL,
+  PRIMARY KEY (`installed_rank`),
+  KEY `studio_flyway_schema_history_s_idx` (`success`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_kb_chunk`
+--
+
+DROP TABLE IF EXISTS `studio_kb_chunk`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `studio_kb_chunk` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `doc_id` bigint NOT NULL,
+  `ord` int NOT NULL DEFAULT '0',
+  `kind` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'TEXT' COMMENT 'TEXT/TABLE/CODE',
+  `heading` varchar(300) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `text` mediumtext COLLATE utf8mb4_unicode_ci NOT NULL,
+  `char_len` int NOT NULL DEFAULT '0',
+  `meta_json` json DEFAULT NULL,
+  `vec_json` json DEFAULT NULL COMMENT '二期向量检索预留',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  KEY `idx_kb_chunk_doc` (`doc_id`,`ord`),
+  FULLTEXT KEY `ft_kb_chunk` (`heading`,`text`) /*!50100 WITH PARSER `ngram` */ ,
+  CONSTRAINT `fk_kb_chunk_doc` FOREIGN KEY (`doc_id`) REFERENCES `studio_kb_document` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_kb_document`
+--
+
+DROP TABLE IF EXISTS `studio_kb_document`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `studio_kb_document` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `uid` varchar(32) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '归属用户；SYSTEM 公共文档为 NULL',
+  `subsystem_id` bigint DEFAULT NULL,
+  `scope_type` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'USER' COMMENT 'USER 私有 / SYSTEM 公共',
+  `title` varchar(200) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `source_type` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'PASTE' COMMENT 'UPLOAD/PASTE/WEB/BUSINESS',
+  `folder_path` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '' COMMENT '上传时的相对目录（多级用 / 分隔）',
+  `folder_id` bigint DEFAULT NULL COMMENT '所属目录（studio_kb_folder.id），NULL=根目录',
+  `file_id` bigint DEFAULT NULL COMMENT 'studio_sys_file.id（上传时）',
+  `mime` varchar(120) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `size_bytes` bigint NOT NULL DEFAULT '0',
+  `lang` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'zh',
+  `status` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'READY' COMMENT 'PARSING/READY/FAILED',
+  `error_msg` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `chunk_count` int NOT NULL DEFAULT '0',
+  `char_count` int NOT NULL DEFAULT '0',
+  `labels_json` json DEFAULT NULL,
+  `meta_json` json DEFAULT NULL,
+  `content_md` mediumtext COLLATE utf8mb4_unicode_ci,
+  `content_hash` char(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  KEY `idx_kb_doc_owner` (`uid`,`status`,`updated_at`),
+  KEY `idx_kb_doc_scope` (`scope_type`,`subsystem_id`,`status`),
+  KEY `idx_kb_doc_hash` (`content_hash`),
+  KEY `idx_kb_doc_folder` (`uid`,`folder_path`),
+  KEY `idx_kb_doc_folder_id` (`folder_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_kb_folder`
+--
+
+DROP TABLE IF EXISTS `studio_kb_folder`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `studio_kb_folder` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `uid` varchar(64) NOT NULL COMMENT '归属用户（目录是个人资产）',
+  `parent_id` bigint NOT NULL DEFAULT '0' COMMENT '父目录，0=根',
+  `name` varchar(120) NOT NULL COMMENT '目录名',
+  `path` varchar(500) NOT NULL COMMENT '从根开始的完整路径（用 / 连接），便于子树查询',
+  `subsystem_id` bigint DEFAULT NULL,
+  `sort_order` int NOT NULL DEFAULT '0',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_kb_folder` (`uid`,`parent_id`,`name`),
+  KEY `idx_kb_folder_uid` (`uid`,`parent_id`),
+  KEY `idx_kb_folder_path` (`uid`,`path`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='知识库目录树';
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_kb_source`
+--
+
+DROP TABLE IF EXISTS `studio_kb_source`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `studio_kb_source` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `ref_type` varchar(24) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'QUESTION/NOTE/VIEW/SHARE_PACK/STATS',
+  `ref_id` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `uid` varchar(32) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `subsystem_id` bigint DEFAULT NULL,
+  `scope_type` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'USER',
+  `doc_id` bigint DEFAULT NULL,
+  `content_hash` char(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `indexed_at` datetime(3) DEFAULT NULL,
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_kb_source` (`ref_type`,`ref_id`,`uid`),
+  KEY `idx_kb_source_uid` (`uid`,`ref_type`),
+  KEY `idx_kb_source_doc` (`doc_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_kb_sync_job`
+--
+
+DROP TABLE IF EXISTS `studio_kb_sync_job`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `studio_kb_sync_job` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `uid` varchar(32) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `kind` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'INCR' COMMENT 'INCR/FULL/DOC',
+  `state` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'RUNNING' COMMENT 'RUNNING/DONE/FAILED',
+  `total` int NOT NULL DEFAULT '0',
+  `done` int NOT NULL DEFAULT '0',
+  `failed` int NOT NULL DEFAULT '0',
+  `message` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `started_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `finished_at` datetime(3) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_kb_job_uid` (`uid`,`started_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_menu_node`
+--
+
+DROP TABLE IF EXISTS `studio_menu_node`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_menu_node` (
@@ -485,6 +827,12 @@ CREATE TABLE `studio_menu_node` (
   CONSTRAINT `chk_menu_scope_uid` CHECK ((((`scope_type` = _utf8mb4'SYSTEM') and (`uid` is null)) or ((`scope_type` = _utf8mb4'USER') and (`uid` is not null))))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_note`
+--
+
+DROP TABLE IF EXISTS `studio_note`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_note` (
@@ -498,6 +846,12 @@ CREATE TABLE `studio_note` (
   KEY `idx_note_uid` (`uid`,`updated_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_note_question`
+--
+
+DROP TABLE IF EXISTS `studio_note_question`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_note_question` (
@@ -513,6 +867,12 @@ CREATE TABLE `studio_note_question` (
   CONSTRAINT `fk_nq_question` FOREIGN KEY (`question_id`) REFERENCES `studio_question` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_practice_attempt`
+--
+
+DROP TABLE IF EXISTS `studio_practice_attempt`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_practice_attempt` (
@@ -533,6 +893,12 @@ CREATE TABLE `studio_practice_attempt` (
   CONSTRAINT `fk_pa_question` FOREIGN KEY (`question_id`) REFERENCES `studio_question` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_profile`
+--
+
+DROP TABLE IF EXISTS `studio_profile`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_profile` (
@@ -566,6 +932,12 @@ CREATE TABLE `studio_profile` (
   PRIMARY KEY (`user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_prompt_personal`
+--
+
+DROP TABLE IF EXISTS `studio_prompt_personal`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_prompt_personal` (
@@ -582,6 +954,12 @@ CREATE TABLE `studio_prompt_personal` (
   KEY `idx_prompt_personal_uid` (`uid`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户个人提示词配置';
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_prompt_personal_version`
+--
+
+DROP TABLE IF EXISTS `studio_prompt_personal_version`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_prompt_personal_version` (
@@ -598,6 +976,12 @@ CREATE TABLE `studio_prompt_personal_version` (
   CONSTRAINT `fk_prompt_personal_version_owner` FOREIGN KEY (`personal_id`) REFERENCES `studio_prompt_personal` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户个人提示词私有副本版本';
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_question`
+--
+
+DROP TABLE IF EXISTS `studio_question`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_question` (
@@ -633,6 +1017,12 @@ CREATE TABLE `studio_question` (
   CONSTRAINT `chk_q_max_score_pos` CHECK ((`max_score` >= 0))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_question_tag`
+--
+
+DROP TABLE IF EXISTS `studio_question_tag`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_question_tag` (
@@ -646,6 +1036,12 @@ CREATE TABLE `studio_question_tag` (
   CONSTRAINT `fk_qt_t` FOREIGN KEY (`tag_id`) REFERENCES `studio_tag` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_question_user_meta`
+--
+
+DROP TABLE IF EXISTS `studio_question_user_meta`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_question_user_meta` (
@@ -663,6 +1059,12 @@ CREATE TABLE `studio_question_user_meta` (
   CONSTRAINT `fk_qum_q` FOREIGN KEY (`question_id`) REFERENCES `studio_question` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_report_file`
+--
+
+DROP TABLE IF EXISTS `studio_report_file`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_report_file` (
@@ -678,6 +1080,12 @@ CREATE TABLE `studio_report_file` (
   KEY `idx_rf_uid` (`uid`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_share_pack`
+--
+
+DROP TABLE IF EXISTS `studio_share_pack`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_share_pack` (
@@ -701,6 +1109,12 @@ CREATE TABLE `studio_share_pack` (
   KEY `idx_share_pack_author` (`author_uid`,`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='共享包（一次发布一个不可变包，含任意题量）';
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_share_pack_import`
+--
+
+DROP TABLE IF EXISTS `studio_share_pack_import`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_share_pack_import` (
@@ -717,6 +1131,12 @@ CREATE TABLE `studio_share_pack_import` (
   CONSTRAINT `fk_spimp_pack` FOREIGN KEY (`pack_id`) REFERENCES `studio_share_pack` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='包引入记录（仅做同目标幂等及撤回后已引入者资产授权）';
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_share_pack_import_item`
+--
+
+DROP TABLE IF EXISTS `studio_share_pack_import_item`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_share_pack_import_item` (
@@ -734,6 +1154,12 @@ CREATE TABLE `studio_share_pack_import_item` (
   CONSTRAINT `fk_spii_question` FOREIGN KEY (`question_id`) REFERENCES `studio_question` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='包内单项引入映射（用于幂等与删除后恢复，不做版本升级）';
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_share_pack_item`
+--
+
+DROP TABLE IF EXISTS `studio_share_pack_item`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_share_pack_item` (
@@ -753,6 +1179,12 @@ CREATE TABLE `studio_share_pack_item` (
   CONSTRAINT `fk_spi_pack` FOREIGN KEY (`pack_id`) REFERENCES `studio_share_pack` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='共享包内有序题目快照（不含作者学习数据）';
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_study_session`
+--
+
+DROP TABLE IF EXISTS `studio_study_session`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_study_session` (
@@ -780,6 +1212,12 @@ CREATE TABLE `studio_study_session` (
   CONSTRAINT `chk_ss_core_bounds` CHECK (((`total_score` >= 0) and (`max_score` >= 0) and (`graded_count` >= 0) and (`item_count` >= 0) and (`graded_count` <= `item_count`) and (`total_score` <= `max_score`)))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_study_session_item`
+--
+
+DROP TABLE IF EXISTS `studio_study_session_item`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_study_session_item` (
@@ -812,6 +1250,12 @@ CREATE TABLE `studio_study_session_item` (
   CONSTRAINT `chk_ssi_score_bounds` CHECK ((((`max_score` is null) or (`max_score` >= 0)) and ((`got_score` is null) or (`got_score` >= 0)) and ((`got_score` is null) or (`max_score` is null) or (`got_score` <= `max_score`))))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_study_time_log`
+--
+
+DROP TABLE IF EXISTS `studio_study_time_log`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_study_time_log` (
@@ -825,6 +1269,12 @@ CREATE TABLE `studio_study_time_log` (
   KEY `idx_stl_uid_time` (`uid`,`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_subsystem`
+--
+
+DROP TABLE IF EXISTS `studio_subsystem`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_subsystem` (
@@ -848,6 +1298,12 @@ CREATE TABLE `studio_subsystem` (
   UNIQUE KEY `uk_sub_code` (`code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_sys_file`
+--
+
+DROP TABLE IF EXISTS `studio_sys_file`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_sys_file` (
@@ -862,6 +1318,12 @@ CREATE TABLE `studio_sys_file` (
   UNIQUE KEY `uk_file_path` (`rel_path`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_sys_permission`
+--
+
+DROP TABLE IF EXISTS `studio_sys_permission`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_sys_permission` (
@@ -873,6 +1335,12 @@ CREATE TABLE `studio_sys_permission` (
   PRIMARY KEY (`code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_sys_role`
+--
+
+DROP TABLE IF EXISTS `studio_sys_role`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_sys_role` (
@@ -887,6 +1355,12 @@ CREATE TABLE `studio_sys_role` (
   UNIQUE KEY `uk_role_code` (`code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_sys_role_permission`
+--
+
+DROP TABLE IF EXISTS `studio_sys_role_permission`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_sys_role_permission` (
@@ -898,6 +1372,28 @@ CREATE TABLE `studio_sys_role_permission` (
   CONSTRAINT `fk_rp_role` FOREIGN KEY (`role_id`) REFERENCES `studio_sys_role` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_sys_setting`
+--
+
+DROP TABLE IF EXISTS `studio_sys_setting`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `studio_sys_setting` (
+  `setting_key` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '参数键，如 account.cancel.cooling-days',
+  `setting_value` varchar(500) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '参数值（统一按字符串存储，读取方自行解析）',
+  `updated_by` varchar(32) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '最后一次修改人 uid',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`setting_key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='系统级可配置参数（管理员在系统治理中维护）';
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_sys_user`
+--
+
+DROP TABLE IF EXISTS `studio_sys_user`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_sys_user` (
@@ -914,10 +1410,19 @@ CREATE TABLE `studio_sys_user` (
   `last_login_at` datetime(3) DEFAULT NULL,
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  `cancel_requested_at` datetime(3) DEFAULT NULL COMMENT '自助申请注销的时间',
+  `cancel_effective_at` datetime(3) DEFAULT NULL COMMENT '注销生效时间，到期后被彻底清理',
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_username` (`username`)
+  UNIQUE KEY `uk_username` (`username`),
+  KEY `idx_user_cancel_effective` (`cancel_effective_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_sys_user_role`
+--
+
+DROP TABLE IF EXISTS `studio_sys_user_role`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_sys_user_role` (
@@ -929,6 +1434,12 @@ CREATE TABLE `studio_sys_user_role` (
   CONSTRAINT `fk_ur_user` FOREIGN KEY (`user_id`) REFERENCES `studio_sys_user` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_tag`
+--
+
+DROP TABLE IF EXISTS `studio_tag`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_tag` (
@@ -943,6 +1454,12 @@ CREATE TABLE `studio_tag` (
   CONSTRAINT `fk_tag_cat` FOREIGN KEY (`category_id`) REFERENCES `studio_tag_category` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_tag_category`
+--
+
+DROP TABLE IF EXISTS `studio_tag_category`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_tag_category` (
@@ -956,6 +1473,12 @@ CREATE TABLE `studio_tag_category` (
   UNIQUE KEY `uk_tc_uid_name` (`uid`,`name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_tutor_batch`
+--
+
+DROP TABLE IF EXISTS `studio_tutor_batch`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_tutor_batch` (
@@ -979,6 +1502,12 @@ CREATE TABLE `studio_tutor_batch` (
   KEY `idx_tutor_batch_state` (`state`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_tutor_doc`
+--
+
+DROP TABLE IF EXISTS `studio_tutor_doc`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_tutor_doc` (
@@ -1002,6 +1531,12 @@ CREATE TABLE `studio_tutor_doc` (
   CONSTRAINT `fk_tdoc_run` FOREIGN KEY (`run_id`) REFERENCES `studio_tutor_run` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_tutor_run`
+--
+
+DROP TABLE IF EXISTS `studio_tutor_run`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_tutor_run` (
@@ -1033,6 +1568,12 @@ CREATE TABLE `studio_tutor_run` (
   CONSTRAINT `fk_trun_question` FOREIGN KEY (`question_id`) REFERENCES `studio_question` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_tutor_step`
+--
+
+DROP TABLE IF EXISTS `studio_tutor_step`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_tutor_step` (
@@ -1059,6 +1600,12 @@ CREATE TABLE `studio_tutor_step` (
   CONSTRAINT `fk_tstep_run` FOREIGN KEY (`run_id`) REFERENCES `studio_tutor_run` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_undo_batch`
+--
+
+DROP TABLE IF EXISTS `studio_undo_batch`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_undo_batch` (
@@ -1078,6 +1625,12 @@ CREATE TABLE `studio_undo_batch` (
   KEY `idx_undo_uid_status` (`uid`,`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_user_space_pref`
+--
+
+DROP TABLE IF EXISTS `studio_user_space_pref`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_user_space_pref` (
@@ -1088,6 +1641,12 @@ CREATE TABLE `studio_user_space_pref` (
   PRIMARY KEY (`uid`,`subsystem_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_user_subject`
+--
+
+DROP TABLE IF EXISTS `studio_user_subject`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_user_subject` (
@@ -1105,6 +1664,12 @@ CREATE TABLE `studio_user_subject` (
   KEY `idx_user_subject_uid_sort` (`uid`,`sort_order`,`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='我的科目（每用户独立命名空间）';
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_view_def`
+--
+
+DROP TABLE IF EXISTS `studio_view_def`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_view_def` (
@@ -1130,6 +1695,12 @@ CREATE TABLE `studio_view_def` (
   KEY `idx_vd_group_id` (`group_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_view_group`
+--
+
+DROP TABLE IF EXISTS `studio_view_group`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_view_group` (
@@ -1147,6 +1718,12 @@ CREATE TABLE `studio_view_group` (
   KEY `idx_view_group_scope_uid` (`scope_type`,`uid`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_view_item`
+--
+
+DROP TABLE IF EXISTS `studio_view_item`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_view_item` (
@@ -1167,6 +1744,12 @@ CREATE TABLE `studio_view_item` (
   CONSTRAINT `fk_vi_view` FOREIGN KEY (`view_id`) REFERENCES `studio_view_def` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_view_source`
+--
+
+DROP TABLE IF EXISTS `studio_view_source`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_view_source` (
@@ -1180,6 +1763,12 @@ CREATE TABLE `studio_view_source` (
   CONSTRAINT `fk_vs_view` FOREIGN KEY (`view_id`) REFERENCES `studio_view_def` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `studio_wrong_pool_item`
+--
+
+DROP TABLE IF EXISTS `studio_wrong_pool_item`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `studio_wrong_pool_item` (
@@ -1209,26 +1798,11 @@ CREATE TABLE `studio_wrong_pool_item` (
 /*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;
 /*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
 
-
-CREATE TABLE `studio_flyway_schema_history` (
-  `installed_rank` int NOT NULL,
-  `version` varchar(50) DEFAULT NULL,
-  `description` varchar(200) NOT NULL,
-  `type` varchar(20) NOT NULL,
-  `script` varchar(1000) NOT NULL,
-  `checksum` int DEFAULT NULL,
-  `installed_by` varchar(100) NOT NULL,
-  `installed_on` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  `execution_time` int NOT NULL,
-  `success` tinyint(1) NOT NULL,
-  PRIMARY KEY (`installed_rank`),
-  KEY `studio_flyway_schema_history_s_idx` (`success`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
+-- Dump completed on 2026-12-31 20:52:39
 -- ----------------------------
--- Flyway 基线记录（对应 V73 快照；后续 V74+ 迁移会在此之后继续执行）
+-- Flyway 基线记录（对应 V84 快照；后续 V85+ 迁移会在此之后继续执行）
 -- ----------------------------
 INSERT INTO `studio_flyway_schema_history`
   (`installed_rank`, `version`, `description`, `type`, `script`, `checksum`, `installed_by`, `installed_on`, `execution_time`, `success`)
 VALUES
-  (1, '74', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);
+  (1, '84', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);

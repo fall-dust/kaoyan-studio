@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NModal, NForm, NFormItem, NInput, NSelect, NRadioGroup, NRadioButton, NButton, NSpace, NAlert, NTag, useMessage } from 'naive-ui'
+import { NModal, NForm, NFormItem, NInput, NSelect, NButton, NSpace, NAlert, NTag, useMessage } from 'naive-ui'
+import SegmentedSlider from '@/components/SegmentedSlider.vue'
 import { viewApi, sysApi } from '@/api'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -102,6 +103,11 @@ const scopeLayerOptions = computed(() => {
   if (canWriteSpace(form.value.subsystemId)) list.unshift({ label: '公共空间骨架（对空间可见者公开）', value: 'SYSTEM' as MountScope })
   return list
 })
+// 滑块里用短文案（完整说明在下方提示区）
+const scopeLayerItems = computed(() => scopeLayerOptions.value.map(o => ({
+  value: o.value,
+  label: o.value === 'USER' ? '我的个人菜单' : '公共骨架',
+})))
 
 /** 当前所选视图已经挂在哪些菜单下（只含调用方可见菜单；菜单只是快捷方式，同一视图允许多处挂载）。 */
 const existingMounts = computed<string[]>(() => {
@@ -284,9 +290,7 @@ async function save() {
           <NSelect v-model:value="form.subsystemId" :options="subsystemOptions" />
         </NFormItem>
         <NFormItem label="归属层（公共骨架 vs 我的个人菜单）">
-          <NRadioGroup v-model:value="form.scopeType" size="small" style="width:100%">
-            <NRadioButton v-for="o in scopeLayerOptions" :key="o.value" :value="o.value" style="flex:1">{{ o.value === 'USER' ? '我的个人菜单' : '公共骨架' }}</NRadioButton>
-          </NRadioGroup>
+          <SegmentedSlider v-model="form.scopeType" :items="scopeLayerItems" block />
         </NFormItem>
       </div>
       <div style="margin:-4px 0 10px;font-size:12px;color:var(--ink-muted);line-height:1.6">

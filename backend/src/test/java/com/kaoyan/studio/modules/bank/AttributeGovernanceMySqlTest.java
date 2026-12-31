@@ -180,6 +180,45 @@ class AttributeGovernanceMySqlTest {
         assertEquals(0, profileCols);
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void publicSpaceBoundSubjectIsAutoProvisionedAndCannotBeDeletedByUser() {
+        subjectDictService.seedDefaultsForUser(uidA);
+        String code = prefix + "pub";
+        String spaceCode = prefix + "pubsp";
+        String spaceName = "公共科目空间" + prefix;
+        jdbc.update("INSERT INTO studio_subsystem(code, name, uid, visibility, status, settings_json) VALUES (?,?,NULL,'PUBLIC','ACTIVE', JSON_OBJECT('env', JSON_OBJECT('scope', ?)))",
+                spaceCode, spaceName, code);
+        try {
+            asUser(uidA);
+            assertFalse(subjectDictService.ownsCode(uidA, code), "前置：本人的科目表里没有该公共空间绑定的科目");
+
+            // 读取「我的科目」时自动补齐，保证空间预设的科目一定有对应数据行
+            Map<String, Object> row = manageRow(code);
+            assertNotNull(row, "公共空间绑定的科目必须自动出现在我的科目中");
+            assertEquals(true, row.get("boundByPublicSpace"));
+            assertEquals(false, row.get("canDelete"));
+            assertTrue(String.join(" ", (List<String>) row.get("deleteBlockReasons")).contains(spaceName));
+
+            Map<String, Object> cat = subjectDictService.catalog();
+            List<Map<String, Object>> subs = (List<Map<String, Object>>) cat.get("subjects");
+            assertTrue(subs.stream().anyMatch(s -> code.equals(String.valueOf(s.get("code")))), "字典目录也必须含该科目");
+
+            // 用户无权删除公共空间绑定的科目
+            BizException ex = assertThrows(BizException.class, () -> subjectDictService.deleteSubject(code));
+            assertEquals(409, ex.getCode());
+            assertNotNull(manageRow(code));
+
+            // 管理员把空间改为私有后，公共绑定解除，用户才能删除
+            jdbc.update("UPDATE studio_subsystem SET visibility='PRIVATE', uid=? WHERE code=?", uidB, spaceCode);
+            assertEquals(true, manageRow(code).get("canDelete"));
+            subjectDictService.deleteSubject(code);
+            assertNull(manageRow(code), "公共空间改为私有后，用户删除的科目不应被自动补齐复活");
+        } finally {
+            jdbc.update("DELETE FROM studio_subsystem WHERE code=?", spaceCode);
+        }
+    }
+
     private Map<String, Object> manageRow(String code) {
         return subjectDictService.manageList().stream().filter(r -> code.equals(String.valueOf(r.get("code")))).findFirst().orElse(null);
     }

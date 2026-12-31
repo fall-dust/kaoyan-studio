@@ -177,8 +177,8 @@ public class SubsystemService {
     public Subsystem createSpace(Subsystem body) {
         String uid = CurrentUser.uid();
         boolean admin = guard.isAdmin();
-        String vis = admin && "PRIVATE".equalsIgnoreCase(String.valueOf(body.getVisibility())) ? "PRIVATE" : (admin ? "PUBLIC" : "PRIVATE");
-        if (!admin) vis = "PRIVATE";
+        // 只有管理员能建公共空间，其余账号一律建成私人空间
+        String vis = admin && !"PRIVATE".equalsIgnoreCase(String.valueOf(body.getVisibility())) ? "PUBLIC" : "PRIVATE";
         String name = body.getName() != null ? body.getName().trim() : "";
         if (name.isEmpty()) throw new BizException("空间名称不能为空");
         if (name.length() > 50) name = name.substring(0, 50);
@@ -224,7 +224,6 @@ public class SubsystemService {
         String icon = body.getIcon() != null && !body.getIcon().isBlank() ? body.getIcon() : cur.getIcon();
         Integer sortOrder = body.getSortOrder() != null ? body.getSortOrder() : cur.getSortOrder();
         Object rawSettings = body.getSettingsJson() != null ? body.getSettingsJson() : cur.getSettingsJson();
-        String settingsJson = toJson(sanitizeSettings(rawSettings));
         String status = cur.getStatus();
         if (admin && body.getStatus() != null && List.of("ACTIVE", "DISABLED", "ARCHIVED").contains(body.getStatus())) {
             status = body.getStatus();
