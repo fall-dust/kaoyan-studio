@@ -33,7 +33,7 @@ const items = computed<FigureItem[]>(() => {
   <div v-if="items.length" class="q-figures">
     <div v-for="it in items" :key="it.key" class="q-fig-item">
       <NImageGroup v-if="it.url">
-        <NImage :src="it.url" class="q-fig-img" object-fit="contain" />
+        <NImage :src="it.url" :alt="it.caption || '题目附图'" class="q-fig-img" object-fit="contain" />
       </NImageGroup>
       <div v-if="it.html" class="q-fig-svg" v-html="it.html" />
       <div v-if="it.caption" class="q-fig-cap">{{ it.caption }}</div>
@@ -43,8 +43,19 @@ const items = computed<FigureItem[]>(() => {
 
 <style scoped>
 .q-figures { margin: 8px 0; display: flex; flex-direction: column; gap: 10px; }
-.q-fig-item { text-align: center; }
-.q-fig-img { max-width: 100%; max-height: 420px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--img-paper); }
+.q-fig-item { min-width: 0; text-align: center; }
+.q-fig-img { display: block; max-width: 100%; margin: 0 auto; }
+.q-fig-img :deep(img) {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 420px;
+  object-fit: contain;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--img-paper);
+}
 .q-fig-svg :deep(svg) { max-width: 100%; height: auto; background: var(--img-paper); border-radius: 8px; padding: 8px; border: 1px solid var(--border-soft); margin: 4px auto; display: block; box-sizing: border-box; }
 .q-fig-cap { font-size: 12px; color: var(--ink-muted); margin-top: 4px; }
 </style>
