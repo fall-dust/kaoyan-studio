@@ -623,10 +623,10 @@ const settingsMenuOptions = computed(() => {
     aiItems.push({ label: 'AI 工作台', key: 'go:/ai/chat', icon: renderNavIcon('Sparkles') })
   }
   const opts: any[] = [
-    { label: '收藏（题目星标与收藏夹）', key: 'go:/favorites', icon: renderNavIcon('Star') },
-    { label: '笔记（与题目绑定）', key: 'go:/notes', icon: renderNavIcon('NotebookPen') },
+    { label: '收藏', key: 'go:/favorites', icon: renderNavIcon('Star') },
+    { label: '笔记', key: 'go:/notes', icon: renderNavIcon('NotebookPen') },
     { type: 'divider', key: 'd0' },
-    { label: '主题中心（切换书斋主题）', key: 'go:/theme', icon: renderNavIcon('Palette') },
+    { label: '主题中心', key: 'go:/theme', icon: renderNavIcon('Palette') },
     ...aiItems,
     { type: 'divider', key: 'd1' },
     { label: '空间显示与隐藏…', key: 'space-vis', icon: renderNavIcon('Layers') },
