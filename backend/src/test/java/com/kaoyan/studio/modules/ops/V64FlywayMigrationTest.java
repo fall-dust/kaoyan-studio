@@ -73,11 +73,11 @@ class V64FlywayMigrationTest {
     }
 
     @Test
-    void freshInitBaseline84PlusFlywayAndV64BackfillIdempotent() throws Exception {
+    void freshInitBaseline85PlusFlywayAndV64BackfillIdempotent() throws Exception {
         String db = "bg_sandbox_v64";
         createDb(db);
         try {
-            // 路径 1：全新空库导入 V84 基线 01-schema.sql（已含 V62/V63/V64 至 V84 的终态结构），
+            // 路径 1：全新空库导入 V85 基线 01-schema.sql（已含 V62/V63/V64 至 V85 的终态结构），
             // Flyway 必须只认这条 BASELINE 记录、不再重跑任何历史迁移
             importBaseline(db);
             importSeed(db);
@@ -95,8 +95,8 @@ class V64FlywayMigrationTest {
                         baselineVersion = rs.getString("version");
                     }
                 }
-                assertEquals(1, rows, "V84 基线之上不应再追加任何迁移记录（否则说明基线版本号与最新迁移不一致）");
-                assertEquals("84", baselineVersion, "基线记录版本必须等于最新迁移版本 84");
+                assertEquals(1, rows, "V85 基线之上不应再追加任何迁移记录（否则说明基线版本号与最新迁移不一致）");
+                assertEquals("85", baselineVersion, "基线记录版本必须等于最新迁移版本 85");
                 assertEquals("3", queryScalar(c, "SELECT setting_value FROM studio_sys_setting "
                                 + "WHERE setting_key='account.cancel.cooling-days'"),
                         "空库种子必须与 V76 历史升级库一样写入注销冷静期默认值");

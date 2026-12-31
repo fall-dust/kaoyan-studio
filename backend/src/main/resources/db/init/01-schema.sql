@@ -1,10 +1,10 @@
 -- 考研书斋（kaoyan-studio）数据库基线结构快照  [01-schema.sql]
 -- ----------------------------------------------------------------------------
--- 对应 Flyway 版本：V84（由生产库 69 张 studio_* 业务表 + studio_flyway_schema_history 导出）
+-- 对应 Flyway 版本：V85（由生产库 69 张 studio_* 业务表 + V85 新增 2 张 + studio_flyway_schema_history 导出）
 -- 用途：全新空库首次建表（一键导入），替代从 V1 起逐版执行历史迁移脚本。
 -- 说明：
---   1. 本文件末尾写入 Flyway baseline 记录（version = 84），
---      后端启动时 Flyway 会跳过 V1..V84，后续新增的 V85+ 迁移仍会正常执行。
+--   1. 本文件末尾写入 Flyway baseline 记录（version = 85），
+--      后端启动时 Flyway 会跳过 V1..V85，后续新增的 V86+ 迁移仍会正常执行。
 --   2. 仅包含表结构，不包含任何业务数据、账号、密钥或上传文件；
 --      自增计数器（AUTO_INCREMENT=n）已剔除，避免空库带上生产库的行数痕迹；
 --      系统角色/权限种子见同目录 02-seed.sql；owner 账号由后端首次启动按
@@ -1800,9 +1800,71 @@ CREATE TABLE `studio_wrong_pool_item` (
 
 -- Dump completed on 2026-12-31 20:52:39
 -- ----------------------------
--- Flyway 基线记录（对应 V84 快照；后续 V85+ 迁移会在此之后继续执行）
+-- V85 新增表（切片 1：冻结意图 + 模型调用台账），与 V85__ai_action_intent_and_model_ledger.sql 同构
+-- ----------------------------
+DROP TABLE IF EXISTS `studio_ai_action_intent`;
+CREATE TABLE `studio_ai_action_intent` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `uid` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `session_id` bigint DEFAULT NULL,
+  `capability_key` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `capability_version` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '1',
+  `args_hash` char(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '规范化参数 JSON 的 SHA-256',
+  `args_json` json DEFAULT NULL COMMENT '经允许清单与脱敏后的参数快照',
+  `perms_snapshot_json` json DEFAULT NULL,
+  `resource_version` varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `risk` tinyint NOT NULL DEFAULT '0',
+  `preview_json` json DEFAULT NULL,
+  `confirmation_token_hash` char(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `expires_at` datetime(3) NOT NULL,
+  `status` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING/CONFIRMED/EXECUTED/EXPIRED/STALE/REJECTED',
+  `idempotency_key` varchar(128) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `exec_result_json` json DEFAULT NULL,
+  `exec_status` varchar(24) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `tool_log_id` bigint DEFAULT NULL,
+  `undo_batch_code` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `trace_id` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `confirmed_at` datetime(3) DEFAULT NULL,
+  `executed_at` datetime(3) DEFAULT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_aiai_uid_idem` (`uid`,`idempotency_key`),
+  KEY `idx_aiai_uid_status` (`uid`,`status`,`created_at`),
+  KEY `idx_aiai_trace` (`trace_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI 行动意图（冻结参数、确认令牌与幂等执行事实源）';
+
+DROP TABLE IF EXISTS `studio_ai_model_call_ledger`;
+CREATE TABLE `studio_ai_model_call_ledger` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `trace_id` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `run_id` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `step_id` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `uid` varchar(32) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `purpose` varchar(24) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `provider_ref` bigint DEFAULT NULL,
+  `model` varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `required_capabilities` varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `privacy_class` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'PRIVATE',
+  `prompt_key` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `prompt_version_id` bigint DEFAULT NULL,
+  `context_snapshot_id` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `idempotency_key` varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `finish_reason` varchar(32) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `error_category` varchar(32) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `outcome` varchar(24) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'OK' COMMENT 'OK/FAILED/OUTCOME_UNKNOWN',
+  `latency_ms` int NOT NULL DEFAULT '0',
+  `vision_used` tinyint(1) NOT NULL DEFAULT '0',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_aimc_idem` (`uid`,`idempotency_key`),
+  KEY `idx_aimc_trace` (`trace_id`),
+  KEY `idx_aimc_uid_time` (`uid`,`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='模型调用台账（脱敏，不含密钥与正文）';
+
+-- ----------------------------
+-- Flyway 基线记录（对应 V85 快照；后续 V86+ 迁移会在此之后继续执行）
 -- ----------------------------
 INSERT INTO `studio_flyway_schema_history`
   (`installed_rank`, `version`, `description`, `type`, `script`, `checksum`, `installed_by`, `installed_on`, `execution_time`, `success`)
 VALUES
-  (1, '84', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);
+  (1, '85', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);

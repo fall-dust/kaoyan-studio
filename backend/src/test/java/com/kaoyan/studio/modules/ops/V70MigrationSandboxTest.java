@@ -17,10 +17,10 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * V70（题目 meta_json.exam 白名单来源标记回填）在 13307 独立沙箱实例上的实测。
  *
- * <p>当前 db/init/01-schema.sql 已是 V84 终态基线，不能再用「把 BASELINE 回拨到 V69 再跑迁移链」
+ * <p>当前 db/init/01-schema.sql 已是 V85 终态基线，不能再用「把 BASELINE 回拨到 V69 再跑迁移链」
  * 来模拟存量库（结构已是终态，V74 会重复添加 uk_bank_item_question 而报 Duplicate key）。
  * V70 是纯 UPDATE 幂等迁移、与表结构无关，因此改为在当前基线上直接执行该脚本两次，
- * 覆盖回填规则与幂等性，并确认 Flyway 不会在 BASELINE 84 之上追加任何历史迁移。</p>
+ * 覆盖回填规则与幂等性，并确认 Flyway 不会在 BASELINE 85 之上追加任何历史迁移。</p>
  */
 @EnabledIfSystemProperty(named = "kaoyan.bg.sandbox.port", matches = "13307")
 class V70MigrationSandboxTest {
@@ -84,8 +84,8 @@ class V70MigrationSandboxTest {
             try (Connection c = conn(db); Statement st = c.createStatement()) {
                 ResultSet hist = st.executeQuery("SELECT COUNT(*), MAX(version) FROM studio_flyway_schema_history");
                 assertTrue(hist.next());
-                assertEquals(1, hist.getInt(1), "V84 基线之上不应再追加任何历史迁移记录");
-                assertEquals("84", hist.getString(2), "基线记录版本必须等于最新迁移版本 84");
+                assertEquals(1, hist.getInt(1), "V85 基线之上不应再追加任何历史迁移记录");
+                assertEquals("85", hist.getString(2), "基线记录版本必须等于最新迁移版本 85");
 
                 assertEquals("2013/PAST", examOf(st, "2013-1"), "408 真题回填 exam.year/kind，原有 bookName 保留");
                 assertEquals("2015/PAST", examOf(st, "M-2015-1"), "数二真题按 qid 年份回填 PAST");

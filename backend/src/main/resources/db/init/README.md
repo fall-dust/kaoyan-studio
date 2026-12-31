@@ -1,16 +1,16 @@
 # 数据库初始化脚本（db/init）
 
-面向**全新空库**的一键初始化文件。`../migration/` 下的 73 个 `V*.sql` 是项目演进历史（含依赖旧系统遗留数据的语句），空库请勿直接让 Flyway 从 V1 开始跑。
+面向**全新空库**的一键初始化文件。`../migration/` 下的 74 个 `V*.sql` 是项目演进历史（含依赖旧系统遗留数据的语句），空库请勿直接让 Flyway 从 V1 开始跑。
 
 | 文件 | 内容 | 是否可重复执行 |
 | --- | --- | --- |
-| `01-schema.sql` | **V84 基线结构快照**：69 张 `studio_*` 业务表 + `studio_flyway_schema_history`（含 `BASELINE 84` 记录）。不含任何业务数据、账号、密钥；`AUTO_INCREMENT` 计数器已剔除 | 否（仅用于空库） |
+| `01-schema.sql` | **V85 基线结构快照**：71 张 `studio_*` 业务表 + `studio_flyway_schema_history`（含 `BASELINE 85` 记录）。不含任何业务数据、账号、密钥；`AUTO_INCREMENT` 计数器已剔除 | 否（仅用于空库） |
 | `02-seed.sql` | 4 个角色（ADMIN / LEARNER / OWNER 三个业务内置角色 + 受保护的系统角色 GATE）、15 项权限（`code/grp/label/descr/detail` 五列，含 Markdown 能力说明）、39 条角色-权限关系、1 条系统参数默认值（`account.cancel.cooling-days=3`，与 V76 历史升级路径一致） | 是（`INSERT IGNORE`） |
 
 ## 与迁移链的关系
 
-- `01-schema.sql` 末尾写入 `studio_flyway_schema_history` 的 `BASELINE 84` 记录，后端启动时 Flyway 只继续执行 **V85 及以后**的迁移，不会重跑 V1..V84。
-- 迁移文件共 73 个（V1..V84），其中 V10–V20 是历史上合并后删除的空号，不影响基线跳过逻辑。
+- `01-schema.sql` 末尾写入 `studio_flyway_schema_history` 的 `BASELINE 85` 记录，后端启动时 Flyway 只继续执行 **V86 及以后**的迁移，不会重跑 V1..V85。
+- 迁移文件共 74 个（V1..V85），其中 V10–V20 是历史上合并后删除的空号，不影响基线跳过逻辑。
 - 基线版本号必须与「已应用的最新迁移版本」一致；两者不一致时，空库会重复执行已有迁移或漏掉结构。
 
 ## 初始化步骤
@@ -29,7 +29,7 @@ SOURCE backend/src/main/resources/db/init/02-seed.sql;
 
 3. 设置环境变量 `KAOYAN_OWNER_PASSWORD`（8–64 位且同时包含字母与数字）后启动后端。首次启动会自动：
 
-- 识别基线 84，跳过 V1..V84，仅执行未来新增的 V85+；
+- 识别基线 85，跳过 V1..V85，仅执行未来新增的 V86+；
 - 用 `KAOYAN_OWNER_PASSWORD` 创建 `owner` 账号并绑定 `OWNER` 角色（已存在 `owner` 时不覆盖既有密码）；
 - 播种默认子系统/菜单、AI 提示词模板、每日一句真实语录库等运行期基础数据。
 
@@ -37,12 +37,18 @@ SOURCE backend/src/main/resources/db/init/02-seed.sql;
 
 ## 维护约定（强制）
 
-1. **任何表结构迁移落地后同步快照**：新增 `V85__xxx.sql` 之类的迁移并应用后，必须重新从生产库导出 `01-schema.sql`，并把末尾 `INSERT INTO studio_flyway_schema_history` 里的 `version` 改成该迁移版本号；`README`、`docs/architecture.md`、根 `README.md` 中涉及表数/迁移数/baseline 的描述一并更新。纯数据迁移虽不改结构，也必须把 baseline 号推进到该版本（本文件「最近一次同步」记录即按此执行）。
+1. **任何表结构迁移落地后同步快照**：新增 `V86__xxx.sql` 之类的迁移并应用后，必须重新从生产库导出 `01-schema.sql`，并把末尾 `INSERT INTO studio_flyway_schema_history` 里的 `version` 改成该迁移版本号；`README`、`docs/architecture.md`、根 `README.md` 中涉及表数/迁移数/baseline 的描述一并更新。纯数据迁移虽不改结构，也必须把 baseline 号推进到该版本（本文件「最近一次同步」记录即按此执行）。
 2. **快照只含结构**：导出用 `mysqldump --no-data`，并剔除 `AUTO_INCREMENT=n`；不要带数据、账号、密钥或上传文件。
 3. **种子保持幂等**：`02-seed.sql` 全部用 `INSERT IGNORE`，重复执行不报错；权限字典文案的唯一权威是迁移（V66 起）+ 本种子双写，由 `PermissionSemanticCatalogTest` 锁定一致。
 4. **改了初始化文件要实测**：空库导入 → 结构与生产库逐表逐列逐索引对比 → 启动后端 → `/api/health` 与 owner 登录通过。
 
-## 最近一次同步（2026-12-31，V74 → V84）
+## 最近一次同步（2026-12-31，V84 → V85）
+
+- 切片 1 新增 `V85__ai_action_intent_and_model_ledger.sql`：`studio_ai_action_intent`（冻结意图、确认令牌哈希、`uk_aiai_uid_idem` 幂等兜底）与 `studio_ai_model_call_ledger`（脱敏调用台账）。`01-schema.sql` 追加同构两张表并把 baseline 推进到 `BASELINE 85`，业务表 69→71。
+- 实测：13307 独立沙箱重建 **V85 空库** 与 **V84→V85 历史升级库**，逐表、列、索引、外键、CHECK 零差异，均为 **71 张业务表 / 781 列 / 329 个索引字段项 / 41 个外键**；`V85FlywayMigrationTest` 覆盖空库不再重跑历史迁移、存量库只执行 V85 一次且结构一致。
+- 全量回归：`mvn package`（345 项测试 0 失败 0 错误，含沙箱迁移与行动意图契约）、`npm run typecheck` 与 `npm run build` 均通过。
+
+## 上一次同步（2026-12-31，V74 → V84）
 
 - 快照基线从 **V74** 推进到 **V84**：V75（废弃列与空引入项清理）、V76（账号注销与冷静期）、V77（审计动作码规范化）、V78（知识库空间与索引）、V79（权限语义目录）、V80（LEARNER 授予 `kb:sync`）、V81/V83（知识库文件夹路径与树）、V82（空间去除 scope/env）、V84（知识库系统菜单）。`01-schema.sql` 重新从生产库导出为 **69 张业务表** 的 V84 终态，末尾 baseline 改为 `BASELINE 84`；`02-seed.sql` 同步 15 项权限字典与 39 条角色-权限矩阵。
 - 种子口径缺口修复：与历史升级库对账发现空库种子缺 `account.cancel.cooling-days=3`（V76 写入），已补 `INSERT IGNORE INTO studio_sys_setting`，并在 `V64FlywayMigrationTest` 加断言锁定两条初始化路径一致（先变红、修后变绿）。

@@ -90,25 +90,53 @@ public class CapabilityExecutor {
             return new Outcome(true, true, key, cap.title(), null, null, preview, logId, null, cap.risk());
         }
 
+        return executeValidated(key, args, sessionId);
+    }
+
+    /**
+     * V2 ActionIntent 的唯一执行通道：调用方已完成「冻结意图 + 用户确认令牌 + 参数哈希重检」，
+     * 这里再对能力存在性、权限与参数契约做一次服务端双保险，然后复用同一套执行与审计逻辑。
+     * 不经过 confirmed 布尔量，避免模型绕过确认卡。
+     */
+    public Outcome executeValidated(String key, Map<String, Object> args, Long sessionId) {
+        Map<String, Object> a = args == null ? new LinkedHashMap<>() : new LinkedHashMap<>(args);
+        Capability cap = registry.find(key);
+        String uid = CurrentUser.uid();
+        if (cap == null) {
+            Long logId = audit(uid, sessionId, String.valueOf(key), a, 3, "REJECT", null, false, "能力未注册", 0L, null);
+            return new Outcome(false, false, String.valueOf(key), "未注册能力", null, "能力未注册", null, logId, null, 3);
+        }
+        Set<String> auth = authorities();
+        boolean allowed = cap.perms().isEmpty() || auth.contains("system:admin") || cap.perms().stream().anyMatch(auth::contains);
+        if (!allowed) {
+            return new Outcome(false, false, key, cap.title(), null, "当前账号缺少该操作所需权限", null, null, null, cap.risk());
+        }
+        String invalid = validate(cap, a);
+        if (invalid != null) {
+            return new Outcome(false, false, key, cap.title(), null, invalid, null, null, null, cap.risk());
+        }
         long start = System.currentTimeMillis();
         try {
-            Object result = cap.executor().execute(args);
+            Object result = cap.executor().execute(a);
             long cost = System.currentTimeMillis() - start;
             String undoBatchCode = extractUndoBatch(result);
             Long undoBatchId = null;
             if (undoBatchCode != null) {
                 undoBatchId = jdbc.query("SELECT id FROM studio_undo_batch WHERE batch_code=?", rs -> rs.next() ? rs.getLong(1) : null, undoBatchCode);
             }
-            Long logId = audit(uid, sessionId, key, args, cap.risk(), "EXEC", result, true, null, cost, undoBatchId);
+            Long logId = audit(uid, sessionId, key, a, cap.risk(), "EXEC", result, true, null, cost, undoBatchId);
             return new Outcome(true, false, key, cap.title(), result, null, null, logId, undoBatchCode, cap.risk());
         } catch (BizException e) {
             long cost = System.currentTimeMillis() - start;
-            Long logId = audit(uid, sessionId, key, args, cap.risk(), "EXEC", null, false, e.getMessage(), cost, null);
-            return new Outcome(false, false, key, cap.title(), null, e.getMessage(), null, logId, null, cap.risk());
+            Long logId = audit(uid, sessionId, key, a, cap.risk(), "EXEC", null, false,
+                    com.kaoyan.studio.modules.ai.v2.AuditRedactor.redactText(e.getMessage()), cost, null);
+            return new Outcome(false, false, key, cap.title(), null,
+                    com.kaoyan.studio.modules.ai.v2.AuditRedactor.redactText(e.getMessage()), null, logId, null, cap.risk());
         } catch (Exception e) {
             long cost = System.currentTimeMillis() - start;
-            String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-            Long logId = audit(uid, sessionId, key, args, cap.risk(), "EXEC", null, false, msg, cost, null);
+            String msg = com.kaoyan.studio.modules.ai.v2.AuditRedactor.redactText(
+                    e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            Long logId = audit(uid, sessionId, key, a, cap.risk(), "EXEC", null, false, msg, cost, null);
             return new Outcome(false, false, key, cap.title(), null, "执行失败：" + msg, null, logId, null, cap.risk());
         }
     }
@@ -138,8 +166,9 @@ public class CapabilityExecutor {
         try {
             jdbc.update("INSERT INTO studio_ai_tool_log(uid, session_id, capability_key, args_json, risk, phase, result_json, " +
                             "undo_batch_id, ok, err_msg, latency_ms, confirmed_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                    uid, sessionId, key, json(args), risk, phase, result == null ? null : json(result), undoBatchId,
-                    ok ? 1 : 0, err == null ? null : (err.length() > 480 ? err.substring(0, 480) : err), (int) latency,
+                    uid, sessionId, key, json(com.kaoyan.studio.modules.ai.v2.AuditRedactor.redact(args)), risk, phase,
+                    result == null ? null : json(result), undoBatchId,
+                    ok ? 1 : 0, com.kaoyan.studio.modules.ai.v2.AuditRedactor.redactText(err), (int) latency,
                     "EXEC".equals(phase) ? uid : null);
             return jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
         } catch (Exception e) {

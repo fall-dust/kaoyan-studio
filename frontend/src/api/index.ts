@@ -457,6 +457,43 @@ export const aiActionApi = {
   pauseMemory: (id: number, paused: boolean) => apiPost(`/api/ai/memory/${id}/pause`, { paused }),
 }
 
+// AI 行动 V2：冻结意图 + 用户确认令牌 + 幂等执行（替代 V1 的 confirmed 布尔量）
+export type ActionExecStatus =
+  | 'EXECUTED' | 'ALREADY_EXECUTED' | 'NEED_CONFIRM' | 'STALE' | 'REJECTED' | 'FAILED' | 'PARTIAL'
+
+export interface ActionV2Outcome {
+  status: ActionExecStatus
+  intentId?: number
+  argsHash?: string
+  idempotencyKey?: string
+  risk?: number
+  needConfirm?: boolean
+  preview?: Record<string, any>
+  result?: Record<string, any>
+  error?: string
+  confirmationToken?: string
+  expiresAt?: number
+  undoBatchCode?: string
+}
+
+export const aiActionV2Api = {
+  // 预演并冻结意图：L0/L1 直接返回服务端签发的令牌，L2/L3 需先 confirm
+  preview: (key: string, args: Record<string, any>, idempotencyKey?: string, sessionId?: number) =>
+    apiPost<ActionV2Outcome>('/api/ai/v2/actions/preview', { key, args, idempotencyKey, sessionId }),
+  // 用户确认动作换取短期一次性令牌（模型不能代替用户确认）
+  confirm: (intentId: number, argsHash: string) =>
+    apiPost<ActionV2Outcome>('/api/ai/v2/actions/confirm', { intentId, argsHash }),
+  execute: (data: {
+    intentId?: number
+    confirmationToken?: string
+    args: Record<string, any>
+    idempotencyKey?: string
+    sessionId?: number
+  }) => apiPost<ActionV2Outcome>('/api/ai/v2/actions/execute', data),
+  // 响应丢失后查询真实状态，不重复提交
+  inspect: (intentId: number) => apiGet<Record<string, any>>(`/api/ai/v2/actions/intents/${intentId}`),
+}
+
 // 我的科目与固定题型字典
 export const dictApi = {
   subjectsManage: () => apiGet<any[]>('/api/dict/my-subjects/manage'),

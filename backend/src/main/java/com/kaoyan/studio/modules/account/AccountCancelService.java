@@ -193,6 +193,9 @@ public class AccountCancelService {
         del(counts, "studio_kb_folder", "uid=?", uid);
         del(counts, "studio_ai_memory", "uid=?", uid);
         del(counts, "studio_ai_tool_log", "uid=?", uid);
+        // V85（切片 1）：冻结意图与模型调用台账同属本人私有派生数据，注销时一并清理
+        del(counts, "studio_ai_action_intent", "uid=?", uid);
+        del(counts, "studio_ai_model_call_ledger", "uid=?", uid);
         del(counts, "studio_question", "uid=?", uid);
         del(counts, "studio_bank", "uid=?", uid);
         del(counts, "studio_bank_group", "uid=?", uid);

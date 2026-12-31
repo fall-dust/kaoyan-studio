@@ -44,6 +44,7 @@
 - AI 域（9）：`ai_provider`, `ai_prompt`, `ai_prompt_version`, `ai_answer_version`（`is_active` 内置标记，合并原 ai_answer/ai_answer_version/aiq 文档三处），`ai_task`, `ai_task_step`, `ai_chat_session`, `ai_chat_message`（8 张）。
 - 模块/数据（5）：`card_module`, `card_module_field`, `data_module`, `data_module_field`, `data_module_record`。
 - **知识库与 AI 原生层（现行，V78–V84）**：`studio_kb_document` / `studio_kb_chunk` / `studio_kb_source` / `studio_kb_sync_job` / `studio_kb_folder`；`studio_ai_memory` / `studio_ai_tool_log`。检索一期用 FULLTEXT ngram；Chat / Tutor / 判分经 `KbContextService` 注入引用；写操作走 `CapabilityRegistry`（权限同构、L2/L3 确认、可撤销审计）。空间 `code=kb` 含总览/文档/检索/同步/公共知识五菜单；全局助手 `Ctrl+K`。旧 `kb_doc` 已于 V47 退役，勿复活。
+- **统一模型网关与行动事务（切片 1，V85）**：`modules/ai/v2/` 下 `AiModelGateway`（唯一模型调用入口，AiEngine 退为 Provider Adapter）、`ContextAssembler`/`ContextEnvelope`（优先级分层、知识标记不可信、字段哈希）、`ActionIntentService`（冻结意图 → 用户确认令牌 → 重检 → 幂等执行）、`CapabilitySchemaValidator`、`AuditRedactor`（SECRET 不入 prompt/审计/trace）。落库 `studio_ai_action_intent`（`uk_aiai_uid_idem` 为幂等兜底）与 `studio_ai_model_call_ledger`（脱敏台账）；V2 接口 `/api/ai/v2/actions/*`，V1 `confirmed=true` 保留迁移窗口。完成标准由 `ActionIntentContractTest` / `AiModelGatewayTest` / `CapabilityVisibilityTest` / `V85FlywayMigrationTest` 锁定。
 - 个人/语录/文件/审计/回撤（7）：`profile`（以 `user_id` 主键）, `daily_category`, `daily_line`, `daily_quote_day`, `sys_file`, `audit_log`, `undo_batch`（7 张）。
 
 ## 4. 旧库 → 新库迁移映射与核对标准
@@ -72,7 +73,7 @@
 - 旧 48 张表不增删改、不重命名；旧系统 `8788` 继续运行至最终切换。迁移工具重跑前只清理 `studio_*` 业务表（绝不动 `studio_flyway_schema_history` 与旧表）。
 - 正式切换验收完成且用户确认后，旧表可统一归档；新表可选择保留 `studio_` 前缀或一次性去前缀。
 - **2026-12-29 终态**：旧系统已退役删除；V61 已清除 `kaoyan` 库内全部 33 张旧表（含旧 `flyway_schema_history`）与 4 张零引用 `z_archive_*` 表。当时保留的 `z_archive_studio_view_bank` / `z_archive_studio_view_question` 已于 **V69 一并删除**（复核确认无任何运行期读取方，历史撤回快照靠 `SnapshotStore.restore` 跳过未知表）。旧表数据清理前全量备份在 `数据备份/专项留档/遗留表清理-20261229/`，V69 删除的 5 张表备份在 `运行数据/kaoyan-studio/backups/表清理-20261230/`。
-- **全新空库初始化**：`backend/src/main/resources/db/init/01-schema.sql`（**V84 基线结构快照**，69 张业务表 + Flyway `BASELINE 84` 记录）与 `02-seed.sql`（内置角色、15 项权限、39 条角色-权限矩阵及 1 条系统参数默认值 `account.cancel.cooling-days=3`）；`V1..V84` 迁移基于旧系统数据演进，空库不要直接从 V1 执行，后续结构变更继续追加 `V85+`。每次新增迁移落地后必须重新导出该快照并同步 baseline 版本号（约定见 `db/init/README.md`）。
+- **全新空库初始化**：`backend/src/main/resources/db/init/01-schema.sql`（**V85 基线结构快照**，71 张业务表 + Flyway `BASELINE 85` 记录）与 `02-seed.sql`（内置角色、15 项权限、39 条角色-权限矩阵及 1 条系统参数默认值 `account.cancel.cooling-days=3`）；`V1..V85` 迁移基于旧系统数据演进，空库不要直接从 V1 执行，后续结构变更继续追加 `V86+`。每次新增迁移落地后必须重新导出该快照并同步 baseline 版本号（约定见 `db/init/README.md`）。
 
 ## 5. 端口与切换策略
 - 新后端开发/验收端口 **8789**（旧 8788 全程不动）；前端 Vite 开发端口 **5188** 代理 `/api` 到 8789。
