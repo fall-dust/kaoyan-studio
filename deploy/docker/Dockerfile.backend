@@ -6,8 +6,10 @@ WORKDIR /src
 COPY backend/pom.xml ./
 RUN mvn -B -q -DskipTests dependency:go-offline
 COPY backend/src ./src
+# 注意：pom 把构建输出目录改成了 build（<directory>${project.basedir}/build</directory>），
+# 产物是 build/kaoyan-studio-backend-exec.jar，不是默认的 target/
 RUN mvn -B -q -DskipTests package \
- && ls -l target/kaoyan-studio-backend-exec.jar
+ && ls -l build/kaoyan-studio-backend-exec.jar
 
 FROM eclipse-temurin:21-jre-jammy
 
@@ -18,7 +20,7 @@ RUN apt-get update \
  && groupadd -r app && useradd -r -g app -m -d /home/app app
 
 WORKDIR /app
-COPY --from=build --chown=app:app /src/target/kaoyan-studio-backend-exec.jar /app/app.jar
+COPY --from=build --chown=app:app /src/build/kaoyan-studio-backend-exec.jar /app/app.jar
 
 # 运行数据（上传题图、报告、日志）统一挂到 /data，容器内不写应用目录
 ENV JAVA_OPTS="-XX:MaxRAMPercentage=70 -XX:+EnableDynamicAgentLoading -Djava.io.tmpdir=/data/tmp" \

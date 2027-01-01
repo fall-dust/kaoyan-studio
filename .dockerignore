@@ -11,4 +11,6 @@ backend/logs
 runtime
 运行数据
 docs
-tools
+# 前端构建需要 tools/build-frontend.mjs，其余工具脚本不进上下文
+tools/*
+!tools/build-frontend.mjs
