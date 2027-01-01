@@ -57,7 +57,7 @@ public class KbIndexWorker {
     private final KbChunkService chunkService;
     private final String workerId = "kbw-" + UUID.randomUUID().toString().substring(0, 8);
 
-    @Value("${kaoyan.kb.worker.enabled:false}")
+    @Value("${kaoyan.kb.worker.enabled:true}")
     private boolean scheduledEnabled;
 
     public KbIndexWorker(JdbcTemplate jdbc, KbOutboxService outbox, KbRevisionService revisions,
@@ -70,7 +70,7 @@ public class KbIndexWorker {
         this.chunkService = chunkService;
     }
 
-    /** 定时触发默认关闭（kaoyan.kb.worker.enabled=true 开启），tick() 可直接调用做恢复演练。 */
+    /** 定时触发默认开启（kaoyan.kb.worker.enabled=false 可关闭），tick() 也可直接调用做恢复演练。 */
     @Scheduled(initialDelayString = "${kaoyan.kb.worker.initial-delay-ms:30000}", fixedDelayString = "${kaoyan.kb.worker.interval-ms:15000}")
     public void scheduledTick() {
         if (!scheduledEnabled) return;

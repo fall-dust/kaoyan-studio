@@ -38,10 +38,10 @@
 | `kaoyan.ai.chat.stream-lease-seconds` | 15 | Chat SSE DB 租约时长（秒），代码下限 5 秒；持有者每约 1/3 租期心跳一次 |
 | `kaoyan.ai.chat.stream-poll-ms` | 300 | SSE 轮询 DB 停止标记 / 租约归属的最小间隔（毫秒） |
 | `kaoyan.tutor.lease-seconds` | 60 | 精讲 run / 批次租约秒数，代码下限 10 秒；独立守护线程 `tutor-lease-heartbeat` 定时续租 |
-| `kaoyan.kb.worker.enabled` | `false` | KB 索引 Worker 开关。**默认关闭**：多节点要让后台索引跑起来必须显式设 `true`（多实例同时开启安全，靠 `studio_kb_index_job.worker_id` 租约协调） |
-| `kaoyan.kb.worker.interval-ms` / `initial-delay-ms` | 15000 / 30000 | KB Worker 调度间隔与首次延迟 |
-| `kaoyan.ai.run.worker.enabled` | `false` | AI Run 过期租约恢复 Worker 开关。**默认关闭**：多节点需开启以便实例崩溃后接管未完成 run（单实例 crash 恢复同样依赖它） |
-| `kaoyan.ai.run.worker.interval-ms` / `initial-delay-ms` | 15000 / 5000 | AI Run Worker 扫描过期租约间隔与首次延迟 |
+| `kaoyan.kb.worker.enabled`（`KAOYAN_KB_WORKER_ENABLED`） | `true` | KB 索引 Worker 开关。**默认开启**：应用启动后自动排空 outbox、按租约构建并激活版本（多实例同时开启安全，靠 `studio_kb_index_job.worker_id` 租约协调）；需要停用时显式设 `false` |
+| `kaoyan.kb.worker.interval-ms` / `initial-delay-ms` | 15000 / 30000 | KB Worker 调度间隔与首次延迟（环境变量 `KAOYAN_KB_WORKER_INTERVAL_MS` / `KAOYAN_KB_WORKER_INITIAL_DELAY_MS`） |
+| `kaoyan.ai.run.worker.enabled`（`KAOYAN_AI_RUN_WORKER_ENABLED`） | `true` | AI Run 过期租约恢复 Worker 开关。**默认开启**：实例崩溃后未完成 run 由其他实例/重启后的实例自动接管（单实例 crash 恢复同样依赖它）；需要停用时显式设 `false` |
+| `kaoyan.ai.run.worker.interval-ms` / `initial-delay-ms` / `batch-size` | 15000 / 5000 / 5 | AI Run Worker 扫描过期租约间隔、首次延迟与每轮认领批量（环境变量 `KAOYAN_AI_RUN_WORKER_INTERVAL_MS` / `KAOYAN_AI_RUN_WORKER_INITIAL_DELAY_MS` / `KAOYAN_AI_RUN_WORKER_BATCH_SIZE`） |
 | `kaoyan.kb.vector.enabled` | `true` | 向量开关；置 `false` 用于向量故障演练，检索显式降级为 `DEGRADED_LEXICAL`（保留词法检索与本人数据隔离） |
 
 ---

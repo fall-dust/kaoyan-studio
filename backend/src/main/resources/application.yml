@@ -103,6 +103,19 @@ kaoyan:
       acquire-timeout-ms: ${KAOYAN_AI_GATEWAY_ACQUIRE_TIMEOUT_MS:3000}
       circuit-failure-threshold: ${KAOYAN_AI_GATEWAY_CB_FAILURE_THRESHOLD:5}
       circuit-open-ms: ${KAOYAN_AI_GATEWAY_CB_OPEN_MS:30000}
+    # AI Run 后台恢复 Worker：默认开启，实例崩溃/租约过期的未完成运行自动被接管（多节点靠数据库租约协调）
+    run:
+      worker:
+        enabled: ${KAOYAN_AI_RUN_WORKER_ENABLED:true}
+        interval-ms: ${KAOYAN_AI_RUN_WORKER_INTERVAL_MS:15000}
+        initial-delay-ms: ${KAOYAN_AI_RUN_WORKER_INITIAL_DELAY_MS:5000}
+        batch-size: ${KAOYAN_AI_RUN_WORKER_BATCH_SIZE:5}
+  # 知识库 V2 后台索引 Worker：默认开启，outbox 排空、版本构建/激活与崩溃恢复自动执行
+  kb:
+    worker:
+      enabled: ${KAOYAN_KB_WORKER_ENABLED:true}
+      interval-ms: ${KAOYAN_KB_WORKER_INTERVAL_MS:15000}
+      initial-delay-ms: ${KAOYAN_KB_WORKER_INITIAL_DELAY_MS:30000}
   auth:
     max-failed: 8
     lock-minutes: 15
