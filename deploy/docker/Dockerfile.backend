@@ -1,0 +1,42 @@
+# 考研书斋后端镜像：多阶段构建（Maven 打包 + JDK 21 运行时），不依赖宿主机 JDK/Maven
+# 构建上下文必须是仓库根目录：docker build -f deploy/docker/Dockerfile.backend .
+FROM maven:3.9-eclipse-temurin-21 AS build
+WORKDIR /src
+# 先只用 pom 拉依赖，源码改动时可复用这一层缓存
+COPY backend/pom.xml ./
+RUN mvn -B -q -DskipTests dependency:go-offline
+COPY backend/src ./src
+RUN mvn -B -q -DskipTests package \
+ && ls -l target/kaoyan-studio-backend-exec.jar
+
+FROM eclipse-temurin:21-jre-jammy
+
+# curl 供 HEALTHCHECK；tini 负责 PID 1 信号转发（优雅停机依赖 SIGTERM）
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl tini \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd -r app && useradd -r -g app -m -d /home/app app
+
+WORKDIR /app
+COPY --from=build --chown=app:app /src/target/kaoyan-studio-backend-exec.jar /app/app.jar
+
+# 运行数据（上传题图、报告、日志）统一挂到 /data，容器内不写应用目录
+ENV JAVA_OPTS="-XX:MaxRAMPercentage=70 -XX:+EnableDynamicAgentLoading -Djava.io.tmpdir=/data/tmp" \
+    KAOYAN_STUDIO_PORT=8788 \
+    KAOYAN_STUDIO_DATA_DIR=/data \
+    KAOYAN_STUDIO_UPLOAD_DIR=/data/uploads \
+    KAOYAN_STUDIO_REPORT_DIR=/data/报告 \
+    KAOYAN_STUDIO_REPORT_ENG_DIR=/data/报告/考研英语 \
+    KAOYAN_LOG_FILE=/data/logs/backend.log \
+    TZ=Asia/Shanghai
+
+RUN mkdir -p /data/tmp /data/uploads /data/logs "/data/报告/考研英语" && chown -R app:app /data
+USER app
+VOLUME ["/data"]
+EXPOSE 8788
+
+# 90s 冷启动窗口（含依赖首次下载与 Flyway 迁移）；不健康时编排器自动重启
+HEALTHCHECK --interval=20s --timeout=5s --start-period=90s --retries=5 \
+  CMD curl -fsS "http://127.0.0.1:8788/api/health" || exit 1
+
+ENTRYPOINT ["/usr/bin/tini", "--", "sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar"]

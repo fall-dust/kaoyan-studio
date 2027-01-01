@@ -1,0 +1,3 @@
+# 部署资产统一 LF：Dockerfile 的续行、nginx 配置、systemd unit 在 CRLF 下都可能解析异常
+deploy/** text eol=lf
+*.sh text eol=lf

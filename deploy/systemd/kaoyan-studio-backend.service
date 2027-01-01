@@ -1,0 +1,27 @@
+[Unit]
+Description=kaoyan-studio 后端（Spring Boot 8788）
+Documentation=https://github.com/fall-dust/kaoyan-studio
+After=network-online.target mysql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kaoyan
+Group=kaoyan
+WorkingDirectory=/opt/kaoyan-studio
+# 环境变量单独放文件（权限 600，owner root），避免密码出现在 unit 或进程命令行
+EnvironmentFile=/etc/kaoyan-studio/backend.env
+# JAVA_OPTS 在 env 文件里定义；systemd 支持 ${VAR} 展开
+ExecStart=/usr/bin/java ${JAVA_OPTS} -jar /opt/kaoyan-studio/app.jar
+# Graceful shutdown：SIGTERM → 停止接新请求、等在途请求（对应 server.shutdown=graceful + lifecycle.timeout 20s）
+KillSignal=SIGTERM
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=5
+SuccessExitStatus=143
+LimitNOFILE=65535
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

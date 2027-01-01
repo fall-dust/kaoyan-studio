@@ -1,0 +1,14 @@
+# 构建上下文裁剪（上下文是仓库根目录）
+.git
+.gitignore
+.workbuddy
+.memory
+**/node_modules
+frontend/dist
+backend/target
+backend/build
+backend/logs
+runtime
+运行数据
+docs
+tools

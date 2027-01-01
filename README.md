@@ -409,6 +409,18 @@ python db/rehearse-upgrade.py --out ../运行数据/kaoyan-studio/报告/rehears
 
 > 历史说明：旧版「考研真题系统」已于 2026-12-29 退役删除，不再参与运行、构建或回滚；旧表清理与重写基线均在工作区的 `数据备份/` 与 `_归档/` 中留档。
 
+### 9.6 对外部署（Docker 单机一键）
+
+仓库自带一套编排，让一台干净的 Linux 机器不必预装 JDK / Maven / Node / MySQL 就能对外跑起来：
+
+```bash
+cp deploy/docker/.env.example deploy/docker/.env   # 填 DB_PASSWORD / DB_ROOT_PASSWORD / OWNER_PASSWORD / AI_SECRET
+docker compose -f deploy/docker/docker-compose.yml --env-file deploy/docker/.env up -d --build
+curl -fsS http://127.0.0.1:8080/api/health          # 200 即后端 + 数据库就绪
+```
+
+编排包含 `db`（MySQL 8，首启直接导入 `db/init` 的 V89 基线快照与权限种子）、`backend`（多阶段 Maven + JDK 21，数据挂 `/data`）、`web`（Nginx 托管 `dist` 并反代 `/api` `/uploads` `/reports`，SSE 不缓冲）。备份、升级（先跑 `rehearse-upgrade.py` 预演）、回滚、多节点注意项与「哪些环节已实测/未实测」见 [`deploy/docker/README.md`](deploy/docker/README.md)；裸机 systemd 部署模板在 `deploy/systemd/`。
+
 ---
 
 ## 10. 质量保障与工程约定
@@ -432,7 +444,8 @@ kaoyan-studio/
 ├── backend/    Spring Boot 后端源码与 pom.xml
 ├── frontend/   Vue 3 + TypeScript + Vite 前端源码、dist 与依赖
 ├── docs/       架构与设计文档；introduction.md 为介绍入口，diagrams/ 为图源 HTML，images/ 为插图 PNG
-├── tools/      启动、构建、回滚、备份等运维脚本
+├── tools/      启动、构建、回滚、备份、升级预演等运维脚本
+├── deploy/     对外部署资产：docker/（Dockerfile、compose、nginx 站点配置、.env 模板）、systemd/（后端 unit）、nginx-multi-node.conf.example
 ├── .gitignore
 └── README.md
 ```

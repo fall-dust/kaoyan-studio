@@ -35,3 +35,7 @@ backend/data/.ai-master-secret
 # Python 演练工具缓存（tools/ha）
 __pycache__/
 *.pyc
+
+# 部署用真实变量文件（只提交 .env.example）
+deploy/docker/.env
+deploy/**/*.env.local
