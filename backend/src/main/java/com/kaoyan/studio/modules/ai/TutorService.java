@@ -4,10 +4,13 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kaoyan.studio.common.BizException;
 import com.kaoyan.studio.common.CurrentUser;
+import com.kaoyan.studio.common.NodeIdentity;
 import com.kaoyan.studio.modules.bank.entity.Question;
 import com.kaoyan.studio.modules.bank.mapper.QuestionMapper;
 import com.kaoyan.studio.security.OwnershipGuard;
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -40,6 +43,14 @@ public class TutorService {
     private final KbContextService kbContextService;
     private final Set<Long> runningIds = ConcurrentHashMap.newKeySet();
     private final Set<Long> activeBatchIds = ConcurrentHashMap.newKeySet();
+    /** 多节点执行租约：令牌每次执行唯一，防止旧线程心跳/收尾覆盖新持有者租约 */
+    private final Map<Long, String> runLeaseTokens = new ConcurrentHashMap<>();
+    private final Map<Long, String> batchLeaseTokens = new ConcurrentHashMap<>();
+    @Value("${kaoyan.node.id:}")
+    private String configuredNodeId;
+    @Value("${kaoyan.tutor.lease-seconds:60}")
+    private int tutorLeaseSeconds;
+    private volatile java.util.concurrent.ScheduledExecutorService leaseHeartbeatExecutor;
     /** 契约校验自动重试的审计说明，键为 runId|stepKey，在步骤落库时写入 output_text 首行后即清除 */
     private final Map<String, String> CONTRACT_NOTES = new ConcurrentHashMap<>();
     private final Object batchLock = new Object();
@@ -82,24 +93,111 @@ public class TutorService {
     @PostConstruct
     public void recoverStaleRuns() {
         try {
-            jdbc.update("UPDATE studio_tutor_step SET state='FAILED', error_msg='服务重启导致中断，可点击重试从本步继续', finished_at=NOW(3) WHERE state IN ('RUNNING','PENDING') AND run_id IN (SELECT id FROM (SELECT id FROM studio_tutor_run WHERE state='RUNNING') t)");
-            jdbc.update("UPDATE studio_tutor_run SET state='FAILED', error_msg='服务重启导致任务中断，可点击「继续重试」从断点继续', finished_at=NOW(3) WHERE state='RUNNING'");
+            // 仅接管租约已失效（NULL=历史遗留或未租约运行，或已过期）的 RUNNING 记录；
+            // 有效租约仍由其他实例持有，实例启动/重启绝不可误杀它们的任务。
+            String staleCond = "state='RUNNING' AND (lease_until IS NULL OR lease_until < NOW(3))";
+            jdbc.update("UPDATE studio_tutor_step SET state='FAILED', error_msg='原执行租约失效导致中断，可点击重试从本步继续', finished_at=NOW(3) WHERE state IN ('RUNNING','PENDING') AND run_id IN (SELECT id FROM (SELECT id FROM studio_tutor_run WHERE "
+                    + staleCond + ") t)");
+            jdbc.update("UPDATE studio_tutor_run SET state='FAILED', error_msg='原执行租约失效导致任务中断，可点击「继续重试」从断点继续', finished_at=NOW(3), lease_owner=NULL, lease_until=NULL WHERE "
+                    + staleCond);
             try {
-                List<Map<String, Object>> staleBatches = jdbc.queryForList("SELECT id, detail_json FROM studio_tutor_batch WHERE state='RUNNING'");
+                List<Map<String, Object>> staleBatches = jdbc.queryForList(
+                        "SELECT b.id, b.detail_json FROM studio_tutor_batch b WHERE b.state='RUNNING' "
+                                + "AND (b.lease_until IS NULL OR b.lease_until < NOW(3)) "
+                                + "AND NOT EXISTS (SELECT 1 FROM studio_tutor_run r WHERE r.batch_id=b.id AND r.state='RUNNING' AND r.lease_until >= NOW(3))");
                 for (Map<String, Object> sb : staleBatches) {
                     List<Map<String, Object>> items = readBatchItems(sb.get("detail_json"));
                     for (Map<String, Object> it : items) {
                         String st = String.valueOf(it.get("status"));
                         if ("QUEUED".equals(st) || "RUNNING".equals(st)) {
                             it.put("status", "FAILED");
-                            it.put("message", "服务重启中断，可在卷页重新一键解析");
+                            it.put("message", "原执行租约失效中断，可在卷页重新一键解析");
                         }
                     }
-                    jdbc.update("UPDATE studio_tutor_batch SET state='FAILED', done_count=?, success_count=?, failed_count=?, detail_json=?, finished_at=NOW(3) WHERE id=?",
+                    jdbc.update("UPDATE studio_tutor_batch SET state='FAILED', done_count=?, success_count=?, failed_count=?, detail_json=?, finished_at=NOW(3), lease_owner=NULL, lease_until=NULL WHERE id=? AND state='RUNNING' AND (lease_until IS NULL OR lease_until < NOW(3))",
                             items.size(), countBatchItems(items, "SUCCESS"), countBatchItems(items, "FAILED"), writeJson(items), sb.get("id"));
                 }
-            } catch (Exception ignored) { /* V7 未就绪兜底 */ }
+            } catch (Exception ignored) { /* 历史批次字段差异兜底 */ }
         } catch (Exception ignored) { /* Flyway 首次执行时序兜底 */ }
+        startLeaseHeartbeat();
+    }
+
+    private String nodeId() {
+        return NodeIdentity.resolve(configuredNodeId);
+    }
+
+    private synchronized void startLeaseHeartbeat() {
+        if (leaseHeartbeatExecutor != null) return;
+        int leaseSec = Math.max(10, tutorLeaseSeconds);
+        long beatMs = Math.max(2000L, leaseSec * 1000L / 4L);
+        java.util.concurrent.ScheduledExecutorService ex = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "tutor-lease-heartbeat");
+            t.setDaemon(true);
+            return t;
+        });
+        leaseHeartbeatExecutor = ex;
+        ex.scheduleAtFixedRate(() -> {
+            try {
+                for (Map.Entry<Long, String> e : runLeaseTokens.entrySet()) {
+                    heartbeatRunLease(e.getKey(), e.getValue());
+                }
+                for (Map.Entry<Long, String> e : batchLeaseTokens.entrySet()) {
+                    heartbeatBatchLease(e.getKey(), e.getValue());
+                }
+            } catch (Exception ignored) { /* 心跳单轮失败下轮继续 */ }
+        }, beatMs, beatMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+    }
+
+    @PreDestroy
+    public void shutdownLeaseHeartbeat() {
+        java.util.concurrent.ScheduledExecutorService ex = leaseHeartbeatExecutor;
+        if (ex != null) {
+            ex.shutdownNow();
+            leaseHeartbeatExecutor = null;
+        }
+    }
+
+    private boolean heartbeatRunLease(long runId, String token) {
+        try {
+            return jdbc.update("UPDATE studio_tutor_run SET heartbeat_at=NOW(3), "
+                            + "lease_until=DATE_ADD(NOW(3), INTERVAL ? SECOND) WHERE id=? AND lease_owner=? AND lease_until > NOW(3)",
+                    Math.max(10, tutorLeaseSeconds), runId, token) == 1;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean heartbeatBatchLease(long batchId, String token) {
+        try {
+            return jdbc.update("UPDATE studio_tutor_batch SET heartbeat_at=NOW(3), "
+                            + "lease_until=DATE_ADD(NOW(3), INTERVAL ? SECOND) WHERE id=? AND lease_owner=? AND lease_until > NOW(3)",
+                    Math.max(10, tutorLeaseSeconds), batchId, token) == 1;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean isRunLeaseOwned(long runId, String token) {
+        if (token == null) return true;
+        try {
+            Integer c = jdbc.queryForObject("SELECT COUNT(*) FROM studio_tutor_run WHERE id=? AND lease_owner=? AND lease_until > NOW(3)",
+                    Integer.class, runId, token);
+            return c != null && c > 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void releaseRunLease(long runId, String token) {
+        try {
+            jdbc.update("UPDATE studio_tutor_run SET lease_owner=NULL, lease_until=NULL WHERE id=? AND lease_owner=?", runId, token);
+        } catch (Exception ignored) { }
+    }
+
+    private void releaseBatchLease(long batchId, String token) {
+        try {
+            jdbc.update("UPDATE studio_tutor_batch SET lease_owner=NULL, lease_until=NULL WHERE id=? AND lease_owner=?", batchId, token);
+        } catch (Exception ignored) { }
     }
 
     // ---------------- 查询 ----------------
@@ -209,12 +307,6 @@ public class TutorService {
         guard.assertQuestionReadable(questionId);
         String uid = CurrentUser.uid();
 
-        // 同一题同一用户同一时间只允许一个运行中的任务（超过 30 分钟未推进的遗留任务自动标记中断）
-        jdbc.update("UPDATE studio_tutor_step SET state='FAILED', error_msg='超时中断，可重试', finished_at=NOW(3) WHERE state IN ('PENDING','RUNNING') AND run_id IN (SELECT id FROM (SELECT id FROM studio_tutor_run WHERE question_id=? AND uid=? AND state='RUNNING' AND started_at < DATE_SUB(NOW(3), INTERVAL 30 MINUTE)) t)", questionId, uid);
-        jdbc.update("UPDATE studio_tutor_run SET state='FAILED', error_msg='任务超时中断，可重试', finished_at=NOW(3) WHERE question_id=? AND uid=? AND state='RUNNING' AND started_at < DATE_SUB(NOW(3), INTERVAL 30 MINUTE)", questionId, uid);
-        Integer doing = jdbc.queryForObject("SELECT COUNT(*) FROM studio_tutor_run WHERE question_id=? AND uid=? AND state='RUNNING'", Integer.class, questionId, uid);
-        if (doing != null && doing > 0) throw new BizException(409, "这道题已有一个正在生成的精讲任务，请稍候或在下方进度卡中取消");
-
         AiEngine.ProviderConfig cfg = aiService.activeProvider();
         if (cfg == null || cfg.apiKey() == null || cfg.apiKey().isBlank()) {
             throw new BizException(AiEngine.NO_PRIVATE_KEY_MSG);
@@ -225,12 +317,11 @@ public class TutorService {
         String feedback = body.get("feedback") != null ? String.valueOf(body.get("feedback")).trim() : "";
         // 前端选择的配图形式（静态/动态/分步）并入特别要求：下游模板均已注入 {{feedback}}，无需新增模板变量
         feedback = applyDiagramMode(feedback, body.get("diagramMode"));
-        long runIdLong = insertRunRow(questionId, uid, "USER", feedback, null, cfg);
-        Long runId = runIdLong;
+        Long runId = insertRunGuarded(questionId, uid, "USER", feedback, null, cfg);
 
         runningIds.add(runId);
         Thread.ofVirtual().name("tutor-run-" + runId).start(() -> {
-            try { executeRun(runId, cfg); }
+            try { executeRun(runId, cfg, null); }
             finally { runningIds.remove(runId); }
         });
         Map<String, Object> r = new LinkedHashMap<>();
@@ -264,7 +355,7 @@ public class TutorService {
 
     public void cancelRun(long runId) {
         Map<String, Object> r = ownedRun(runId);
-        jdbc.update("UPDATE studio_tutor_run SET cancel_requested=1, state='CANCELLED', finished_at=NOW(3) WHERE id=? AND state='RUNNING'", r.get("id"));
+        jdbc.update("UPDATE studio_tutor_run SET cancel_requested=1, state='CANCELLED', finished_at=NOW(3), lease_owner=NULL, lease_until=NULL WHERE id=? AND state='RUNNING'", r.get("id"));
         jdbc.update("UPDATE studio_tutor_step SET state='CANCELLED', finished_at=NOW(3) WHERE run_id=? AND state IN ('PENDING','RUNNING')", r.get("id"));
     }
 
@@ -275,21 +366,40 @@ public class TutorService {
         if ("SUCCESS".equals(state)) throw new BizException("该任务已生成成功，如需不同版本请点击「新建精讲」");
         if ("CANCELLED".equals(state)) throw new BizException("该任务已取消并回退，不能从断点继续；请点击「重编 / 优化」发起全新生成");
         String stepKey = body.get("stepKey") != null ? String.valueOf(body.get("stepKey")) : "";
-        if (!stepKey.isBlank()) {
-            jdbc.update("UPDATE studio_tutor_step SET state='PENDING', error_msg=NULL, retry_count=retry_count+1, finished_at=NULL WHERE run_id=? AND step_key=?", runId, stepKey);
-            // 若重跑 plan，已写好的后续 write/fix 块可能过时，由 plan 执行器统一重建 write 步骤
-        } else {
-            jdbc.update("UPDATE studio_tutor_step SET state='PENDING', error_msg=NULL, retry_count=retry_count+1, finished_at=NULL WHERE run_id=? AND state='FAILED'", runId);
-        }
         // 若剩余 PENDING 步为 0（例如最后一步失败且所有 PENDING 已处理完）则重新检查是否还有可推进的步
-        jdbc.update("UPDATE studio_tutor_run SET state='RUNNING', error_msg=NULL, cancel_requested=0, finished_at=NULL WHERE id=?", runId);
-
         AiEngine.ProviderConfig cfg = aiService.activeProvider();
         if (cfg == null) throw new BizException(AiEngine.NO_PRIVATE_KEY_MSG);
-        // 用最近一次运行时的 model 优先保持一致（若提供商被切换则用当前激活提供商并记录）
+
+        // 跨实例租约 CAS + 同题防双 RUNNING：短事务内锁题目父行，只有 FAILED 或租约已过期的 RUNNING 行能被重新抢占
+        String token = NodeIdentity.newOwnerToken(nodeId());
+        long questionId = ((Number) r.get("question_id")).longValue();
+        String uidStr = String.valueOf(r.get("uid"));
+        tx.executeWithoutResult(status -> {
+            List<Long> locked = jdbc.queryForList("SELECT id FROM studio_question WHERE id=? FOR UPDATE", Long.class, questionId);
+            if (locked.isEmpty()) throw new BizException(404, "题目不存在");
+            Integer otherRunning = jdbc.queryForObject("SELECT COUNT(*) FROM studio_tutor_run WHERE question_id=? AND uid=? AND state='RUNNING' AND id<>?", Integer.class, questionId, uidStr, runId);
+            if (otherRunning != null && otherRunning > 0) {
+                throw new BizException(409, "这道题已有一个正在生成的精讲任务，请勿重复重试");
+            }
+            int claimed = jdbc.update("UPDATE studio_tutor_run SET state='RUNNING', lease_owner=?, "
+                            + "lease_until=DATE_ADD(NOW(3), INTERVAL ? SECOND), heartbeat_at=NOW(3), "
+                            + "error_msg=NULL, cancel_requested=0, finished_at=NULL "
+                            + "WHERE id=? AND (state='FAILED' OR (state='RUNNING' AND (lease_until IS NULL OR lease_until < NOW(3))))",
+                    token, Math.max(10, tutorLeaseSeconds), runId);
+            if (claimed != 1) {
+                throw new BizException(409, "任务正在其他实例执行中，请勿重复提交");
+            }
+            if (!stepKey.isBlank()) {
+                jdbc.update("UPDATE studio_tutor_step SET state='PENDING', error_msg=NULL, retry_count=retry_count+1, finished_at=NULL WHERE run_id=? AND step_key=?", runId, stepKey);
+                // 若重跑 plan，已写好的后续 write/fix 块可能过时，由 plan 执行器统一重建 write 步骤
+            } else {
+                jdbc.update("UPDATE studio_tutor_step SET state='PENDING', error_msg=NULL, retry_count=retry_count+1, finished_at=NULL WHERE run_id=? AND state IN ('FAILED','RUNNING')", runId);
+            }
+        });
         runningIds.add(runId);
+        runLeaseTokens.put(runId, token);
         Thread.ofVirtual().name("tutor-retry-" + runId).start(() -> {
-            try { executeRun(runId, cfg); }
+            try { executeRun(runId, cfg, token); }
             finally { runningIds.remove(runId); }
         });
         return ownedRun(runId);
@@ -306,6 +416,23 @@ public class TutorService {
 
 
     // ---------------- 一键解析 / 批量精讲队列（并发 2，单题内 DAG 步串行） ----------------
+
+    /**
+     * 跨实例防重插入：短事务内锁题目父行（SELECT ... FOR UPDATE）序列化同题所有启动者，
+     * 锁内完成超时扫尾、RUNNING 计数检查与插入。AI 生成在事务外异步执行，持锁仅毫秒级。
+     * 注：不使用引用 question_id 的 STORED 生成列唯一键，避免破坏 fk_trun_question 的 ON DELETE CASCADE。
+     */
+    long insertRunGuarded(long questionId, String uid, String scope, String feedback, Long batchId, AiEngine.ProviderConfig cfg) {
+        return tx.execute(status -> {
+            List<Long> locked = jdbc.queryForList("SELECT id FROM studio_question WHERE id=? FOR UPDATE", Long.class, questionId);
+            if (locked.isEmpty()) throw new BizException(404, "题目不存在");
+            jdbc.update("UPDATE studio_tutor_step SET state='FAILED', error_msg='超时中断，可重试', finished_at=NOW(3) WHERE state IN ('PENDING','RUNNING') AND run_id IN (SELECT id FROM (SELECT id FROM studio_tutor_run WHERE question_id=? AND uid=? AND state='RUNNING' AND started_at < DATE_SUB(NOW(3), INTERVAL 30 MINUTE) AND (lease_until IS NULL OR lease_until < NOW(3))) t)", questionId, uid);
+            jdbc.update("UPDATE studio_tutor_run SET state='FAILED', error_msg='任务超时中断，可重试', finished_at=NOW(3), lease_owner=NULL, lease_until=NULL WHERE question_id=? AND uid=? AND state='RUNNING' AND started_at < DATE_SUB(NOW(3), INTERVAL 30 MINUTE) AND (lease_until IS NULL OR lease_until < NOW(3))", questionId, uid);
+            Integer doing = jdbc.queryForObject("SELECT COUNT(*) FROM studio_tutor_run WHERE question_id=? AND uid=? AND state='RUNNING'", Integer.class, questionId, uid);
+            if (doing != null && doing > 0) throw new BizException(409, "这道题已有一个正在生成的精讲任务，请稍候或在下方进度卡中取消");
+            return insertRunRow(questionId, uid, scope, feedback, batchId, cfg);
+        });
+    }
 
     private long insertRunRow(long questionId, String uid, String scope, String feedback, Long batchId, AiEngine.ProviderConfig cfg) {
         jdbc.update("INSERT INTO studio_tutor_run(question_id, batch_id, uid, scope, model, provider_id, state, feedback, vision_used) VALUES(?,?,?,?,?,?,'RUNNING',?,0)",
@@ -368,10 +495,22 @@ public class TutorService {
     }
 
     private void launchBatchWorkers(long batchId, AiEngine.ProviderConfig cfg) {
-        if (!activeBatchIds.add(batchId)) return;
+        String bToken = NodeIdentity.newOwnerToken(nodeId());
+        int bClaimed = jdbc.update("UPDATE studio_tutor_batch SET lease_owner=?, "
+                        + "lease_until=DATE_ADD(NOW(3), INTERVAL ? SECOND), heartbeat_at=NOW(3) "
+                        + "WHERE id=? AND state='RUNNING' AND (lease_until IS NULL OR lease_until < NOW(3))",
+                bToken, Math.max(10, tutorLeaseSeconds), batchId);
+        if (bClaimed != 1) return;
+        if (!activeBatchIds.add(batchId)) {
+            releaseBatchLease(batchId, bToken);
+            return;
+        }
+        batchLeaseTokens.put(batchId, bToken);
         List<Map<String, Object>> initItems = readBatchItems(batchRow(batchId).get("detail_json"));
         int workCount = countBatchItems(initItems, "QUEUED");
         if (workCount <= 0) {
+            batchLeaseTokens.remove(batchId);
+            releaseBatchLease(batchId, bToken);
             activeBatchIds.remove(batchId);
             finishBatch(batchId);
             return;
@@ -391,6 +530,8 @@ public class TutorService {
                 } catch (Exception ignored) {
                 } finally {
                     if (alive.decrementAndGet() == 0) {
+                        batchLeaseTokens.remove(batchId);
+                        releaseBatchLease(batchId, bToken);
                         activeBatchIds.remove(batchId);
                         finishBatch(batchId);
                     }
@@ -429,16 +570,26 @@ public class TutorService {
         Long runId = null;
         try {
             List<Long> doing = jdbc.queryForList("SELECT id FROM studio_tutor_run WHERE question_id=? AND uid=? AND state='RUNNING' ORDER BY id DESC LIMIT 1", Long.class, qid, uid);
-            if (!doing.isEmpty()) {
+            boolean joinedExisting = !doing.isEmpty();
+            if (joinedExisting) {
                 runId = doing.get(0);
             } else {
-                runId = insertRunRow(qid, uid, scope, feedback, batchId, cfg);
+                try {
+                    runId = insertRunGuarded(qid, uid, scope, feedback, batchId, cfg);
+                } catch (BizException conflict) {
+                    // 其他节点/手动任务并发插入同题 RUNNING（父行锁内判定 409）：复用并等待该运行收敛
+                    if (conflict.getCode() != 409) throw conflict;
+                    List<Long> raced = jdbc.queryForList("SELECT id FROM studio_tutor_run WHERE question_id=? AND uid=? AND state='RUNNING' ORDER BY id DESC LIMIT 1", Long.class, qid, uid);
+                    if (raced.isEmpty()) throw conflict;
+                    runId = raced.get(0);
+                    joinedExisting = true;
+                }
             }
             setBatchItemRunId(batchId, idx, runId);
 
-            if (doing.isEmpty()) {
+            if (!joinedExisting) {
                 runningIds.add(runId);
-                try { executeRun(runId, cfg); }
+                try { executeRun(runId, cfg, null); }
                 finally { runningIds.remove(runId); }
             } else {
                 waitRunSettled(batchId, runId);
@@ -836,11 +987,29 @@ public class TutorService {
 
     // ---------------- DAG 执行循环 ----------------
 
-    private void executeRun(long runId, AiEngine.ProviderConfig cfg) {
+    private void executeRun(long runId, AiEngine.ProviderConfig cfg, String preClaimedToken) {
+        String token = preClaimedToken != null ? preClaimedToken : NodeIdentity.newOwnerToken(nodeId());
+        if (preClaimedToken == null) {
+            int claimed;
+            try {
+                claimed = jdbc.update("UPDATE studio_tutor_run SET lease_owner=?, "
+                                + "lease_until=DATE_ADD(NOW(3), INTERVAL ? SECOND), heartbeat_at=NOW(3) "
+                                + "WHERE id=? AND state='RUNNING' AND cancel_requested=0 "
+                                + "AND (lease_owner IS NULL OR lease_until IS NULL OR lease_until < NOW(3))",
+                        token, Math.max(10, tutorLeaseSeconds), runId);
+            } catch (Exception e) {
+                return;
+            }
+            if (claimed != 1) return; // 租约已被其他实例持有
+        } else if (!isRunLeaseOwned(runId, token)) {
+            return;
+        }
+        runLeaseTokens.put(runId, token);
         try {
             while (true) {
                 Map<String, Object> run = jdbc.queryForMap("SELECT * FROM studio_tutor_run WHERE id=?", runId);
                 if (!"RUNNING".equals(String.valueOf(run.get("state"))) || toBool(run.get("cancel_requested"))) return;
+                if (!token.equals(String.valueOf(run.get("lease_owner")))) return; // 租约已被其他节点接管
                 long questionId = ((Number) run.get("question_id")).longValue();
                 Question q = questionMapper.selectById(questionId);
                 if (q == null) throw new BizException("题目已被删除");
@@ -868,6 +1037,7 @@ public class TutorService {
 
                 try {
                     runStep(runId, run, q, stepKey, stepTitle, cfg);
+                    if (!isRunLeaseOwned(runId, token)) return; // 租约易主：迟到结果绝不写入
                     // 步骤返回瞬间若已被取消，不再把该步标记 SUCCESS 或追加配图/后续步骤，直接按取消回退收尾
                     if (isRunCancelRequested(runId)) {
                         jdbc.update("UPDATE studio_tutor_step SET state='CANCELLED', finished_at=NOW(3) WHERE run_id=? AND state IN ('RUNNING','PENDING')", runId);
@@ -877,6 +1047,7 @@ public class TutorService {
                     if (stepKey.startsWith("write_")) ensureDiagramStepIfNeeded(runId, step);
                     else if ("review".equals(stepKey)) ensureFeedbackDiagramFallback(runId);
                 } catch (Exception e) {
+                    if (!isRunLeaseOwned(runId, token)) return; // 租约易主：不把运行改失败
                     String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
                     if (isRunCancelRequested(runId) || "__TUTOR_CANCELLED__".equals(msg)) {
                         jdbc.update("UPDATE studio_tutor_step SET state='CANCELLED', finished_at=NOW(3) WHERE id=? AND state IN ('RUNNING','PENDING')", stepId);
@@ -891,9 +1062,14 @@ public class TutorService {
             }
         } catch (Exception e) {
             try {
-                jdbc.update("UPDATE studio_tutor_run SET state='FAILED', error_msg=?, finished_at=NOW(3) WHERE id=? AND state='RUNNING'",
-                        "执行异常：" + String.valueOf(e.getMessage()).substring(0, Math.min(400, String.valueOf(e.getMessage()).length())), runId);
+                if (isRunLeaseOwned(runId, token)) {
+                    jdbc.update("UPDATE studio_tutor_run SET state='FAILED', error_msg=?, finished_at=NOW(3) WHERE id=? AND state='RUNNING' AND lease_owner=?",
+                            "执行异常：" + String.valueOf(e.getMessage()).substring(0, Math.min(400, String.valueOf(e.getMessage()).length())), runId, token);
+                }
             } catch (Exception ignored) {}
+        } finally {
+            runLeaseTokens.remove(runId, token);
+            releaseRunLease(runId, token);
         }
     }
 
@@ -1423,6 +1599,8 @@ public class TutorService {
         tx.executeWithoutResult(status -> {
             Map<String, Object> run = jdbc.queryForMap("SELECT * FROM studio_tutor_run WHERE id=? FOR UPDATE", runId);
             if (!"RUNNING".equals(String.valueOf(run.get("state"))) || toBool(run.get("cancel_requested"))) return;
+            String curToken = runLeaseTokens.get(runId);
+            if (curToken != null && !curToken.equals(String.valueOf(run.get("lease_owner")))) return;
             long questionId = ((Number) run.get("question_id")).longValue();
             String uidPart = String.valueOf(run.get("uid"));
 

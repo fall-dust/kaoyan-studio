@@ -23,6 +23,8 @@ class V88FlywayMigrationTest {
 
     private static final String TABLES = "'studio_ai_mastery_state','studio_ai_study_plan','studio_ai_study_plan_item',"
             + "'studio_ai_grade_trace','studio_ai_eval_run'";
+    private static final String COMPARE_TABLES = TABLES
+            + ",'studio_ai_chat_session','studio_tutor_run','studio_tutor_batch'";
 
     private String baseUrl(String db) {
         String url = "jdbc:mysql://127.0.0.1:13307/" + db
@@ -83,7 +85,7 @@ class V88FlywayMigrationTest {
                 while (rs.next()) {
                     rows++;
                     assertEquals(1, rs.getInt("success"));
-                    assertEquals("88", rs.getString("version"));
+                    assertEquals("89", rs.getString("version"));
                     assertEquals("BASELINE", rs.getString("type"));
                 }
                 assertEquals(1, rows, "BASELINE 88 之上不应再执行任何历史迁移");
@@ -121,13 +123,17 @@ class V88FlywayMigrationTest {
             try (Connection c = conn(db); Statement st = c.createStatement()) {
                 st.execute("DROP TABLE IF EXISTS studio_ai_study_plan_item, studio_ai_study_plan, studio_ai_mastery_state, "
                         + "studio_ai_grade_trace, studio_ai_eval_run");
-                st.execute("UPDATE studio_flyway_schema_history SET version='87' WHERE installed_rank=1");
+st.execute("ALTER TABLE studio_ai_chat_session DROP INDEX idx_acs_stream_lease, DROP COLUMN stream_owner, DROP COLUMN stream_lease_until, DROP COLUMN stream_heartbeat_at, DROP COLUMN stream_cancel_requested");
+                st.execute("ALTER TABLE studio_tutor_run DROP INDEX idx_tutor_run_lease, DROP COLUMN lease_owner, DROP COLUMN lease_until, DROP COLUMN heartbeat_at");
+                st.execute("ALTER TABLE studio_tutor_batch DROP INDEX idx_tutor_batch_lease, DROP COLUMN lease_owner, DROP COLUMN lease_until, DROP COLUMN heartbeat_at");
+                                st.execute("UPDATE studio_flyway_schema_history SET version='87' WHERE installed_rank=1");
             }
             flyway(db).migrate();
             flyway(db).migrate();
             try (Connection c = conn(db); Statement st = c.createStatement()) {
                 assertEquals("1", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history WHERE version='88' AND type='SQL' AND success=1"));
-                assertEquals("2", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history"), "重复 migrate 不得产生第二条 V88 记录");
+                assertEquals("1", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history WHERE version='89' AND type='SQL' AND success=1"));
+                assertEquals("3", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history"), "重复 migrate 不得产生重复迁移记录（87基线+88+89）");
                 assertEquals(expected, structure(c, db), "升级后 V88 结构必须与 V88 空库快照逐列逐索引一致");
             }
         } finally {
@@ -140,7 +146,7 @@ class V88FlywayMigrationTest {
         try (Statement st = c.createStatement()) {
             ResultSet cols = st.executeQuery("SELECT TABLE_NAME,ORDINAL_POSITION,COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,"
                     + "IFNULL(COLUMN_DEFAULT,'<NULL>'),EXTRA,COLUMN_COMMENT FROM information_schema.COLUMNS "
-                    + "WHERE TABLE_SCHEMA='" + db + "' AND TABLE_NAME IN (" + TABLES + ") "
+                    + "WHERE TABLE_SCHEMA='" + db + "' AND TABLE_NAME IN (" + COMPARE_TABLES + ") "
                     + "ORDER BY TABLE_NAME,ORDINAL_POSITION");
             while (cols.next()) {
                 for (int i = 1; i <= 8; i++) sb.append(cols.getString(i)).append('|');
@@ -148,7 +154,7 @@ class V88FlywayMigrationTest {
             }
             ResultSet idx = st.executeQuery("SELECT TABLE_NAME,INDEX_NAME,SEQ_IN_INDEX,IFNULL(COLUMN_NAME,'-'),NON_UNIQUE "
                     + "FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='" + db
-                    + "' AND TABLE_NAME IN (" + TABLES + ") ORDER BY TABLE_NAME,INDEX_NAME,SEQ_IN_INDEX");
+                    + "' AND TABLE_NAME IN (" + COMPARE_TABLES + ") ORDER BY TABLE_NAME,INDEX_NAME,SEQ_IN_INDEX");
             while (idx.next()) {
                 for (int i = 1; i <= 5; i++) sb.append(idx.getString(i)).append('|');
                 sb.append('\n');

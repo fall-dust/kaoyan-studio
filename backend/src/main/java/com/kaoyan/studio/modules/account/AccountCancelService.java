@@ -149,6 +149,38 @@ public class AccountCancelService {
      */
     @Transactional
     public Map<String, Object> purgeUser(String uid, String trigger, String reason) {
+        // 跨实例注销互斥：MySQL 连接级命名锁，抢不到锁说明另一节点/线程正在清理同一账号，返回 409。
+        // 直接持有独立物理连接，RELEASE_LOCK 与 close 在同一连接上执行；锁释放早于外层事务提交时，
+        // 数据库行锁与事务幂等删除仍会串行保护同一账号不被写坏。
+        javax.sql.DataSource ds = jdbc.getDataSource();
+        if (ds == null) return doPurgeUser(uid, trigger, reason); // 纯 mock 单测无数据源时直接执行
+        String lockName = ("kaoyan:purge-user:" + uid);
+        if (lockName.length() > 64) lockName = lockName.substring(0, 64);
+        try (java.sql.Connection lockConn = ds.getConnection()) {
+            boolean got = false;
+            try (java.sql.PreparedStatement ps = lockConn.prepareStatement("SELECT GET_LOCK(?, 0)")) {
+                ps.setString(1, lockName);
+                try (java.sql.ResultSet rs = ps.executeQuery()) {
+                    got = rs.next() && rs.getInt(1) == 1;
+                }
+            }
+            if (!got) throw new BizException(409, "该账号的注销清理正在其他实例执行，请稍后重试");
+            try {
+                return doPurgeUser(uid, trigger, reason);
+            } finally {
+                try (java.sql.PreparedStatement rel = lockConn.prepareStatement("SELECT RELEASE_LOCK(?)")) {
+                    rel.setString(1, lockName);
+                    rel.execute();
+                } catch (Exception ignored) { }
+            }
+        } catch (BizException be) {
+            throw be;
+        } catch (java.sql.SQLException se) {
+            throw new BizException(503, "注销互斥锁服务异常，请稍后重试");
+        }
+    }
+
+    private Map<String, Object> doPurgeUser(String uid, String trigger, String reason) {
         Map<String, Object> row = requireUserRow(uid);
         String username = String.valueOf(row.get("username"));
         if (isOwner(row)) throw new BizException(403, "所有者账号受保护，不可注销");

@@ -25,7 +25,7 @@ public class AiRunWorker {
         this.batchSize = batchSize;
     }
 
-    @Scheduled(fixedDelayString = "${kaoyan.ai.run.worker.interval-ms:15000}", initialDelay = 5000)
+    @Scheduled(fixedDelayString = "${kaoyan.ai.run.worker.interval-ms:15000}", initialDelayString = "${kaoyan.ai.run.worker.initial-delay-ms:5000}")
     public void tick() {
         if (!enabled) return;
         try {

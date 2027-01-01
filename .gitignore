@@ -31,3 +31,7 @@ runtime/
 # Local backups & generated master secrets
 backups/
 backend/data/.ai-master-secret
+
+# Python 演练工具缓存（tools/ha）
+__pycache__/
+*.pyc

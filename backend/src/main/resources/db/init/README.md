@@ -4,13 +4,13 @@
 
 | 文件 | 内容 | 是否可重复执行 |
 | --- | --- | --- |
-| `01-schema.sql` | **V88 基线结构快照**：85 张 `studio_*` 业务表 + `studio_flyway_schema_history`（含 `BASELINE 88` 记录）。不含任何业务数据、账号、密钥；`AUTO_INCREMENT` 计数器已剔除 | 否（仅用于空库） |
+| `01-schema.sql` | **V89 基线结构快照**：85 张 `studio_*` 业务表 + `studio_flyway_schema_history`（含 `BASELINE 89` 记录）。不含任何业务数据、账号、密钥；`AUTO_INCREMENT` 计数器已剔除 | 否（仅用于空库） |
 | `02-seed.sql` | 4 个角色（ADMIN / LEARNER / OWNER 三个业务内置角色 + 受保护的系统角色 GATE）、15 项权限（`code/grp/label/descr/detail` 五列，含 Markdown 能力说明）、39 条角色-权限关系、1 条系统参数默认值（`account.cancel.cooling-days=3`，与 V76 历史升级路径一致） | 是（`INSERT IGNORE`） |
 
 ## 与迁移链的关系
 
-- `01-schema.sql` 末尾写入 `studio_flyway_schema_history` 的 `BASELINE 88` 记录，后端启动时 Flyway 只继续执行 **V89 及以后**的迁移，不会重跑 V1..V88。
-- 迁移文件共 77 个（V1..V88），其中 V10–V20 是历史上合并后删除的空号，不影响基线跳过逻辑。
+- `01-schema.sql` 末尾写入 `studio_flyway_schema_history` 的 `BASELINE 89` 记录，后端启动时 Flyway 只继续执行 **V90 及以后**的迁移，不会重跑 V1..V89。
+- 迁移文件共 78 个（V1..V89），其中 V10–V20 是历史上合并后删除的空号，不影响基线跳过逻辑。
 - 基线版本号必须与「已应用的最新迁移版本」一致；两者不一致时，空库会重复执行已有迁移或漏掉结构。
 
 ## 初始化步骤
@@ -29,7 +29,7 @@ SOURCE backend/src/main/resources/db/init/02-seed.sql;
 
 3. 设置环境变量 `KAOYAN_OWNER_PASSWORD`（8–64 位且同时包含字母与数字）后启动后端。首次启动会自动：
 
-- 识别基线 88，跳过 V1..V88，仅执行未来新增的 V89+；
+- 识别基线 89，跳过 V1..V89，仅执行未来新增的 V90+；
 - 用 `KAOYAN_OWNER_PASSWORD` 创建 `owner` 账号并绑定 `OWNER` 角色（已存在 `owner` 时不覆盖既有密码）；
 - 播种默认子系统/菜单、AI 提示词模板、每日一句真实语录库等运行期基础数据。
 
@@ -41,6 +41,12 @@ SOURCE backend/src/main/resources/db/init/02-seed.sql;
 2. **快照只含结构**：导出用 `mysqldump --no-data`，并剔除 `AUTO_INCREMENT=n`；不要带数据、账号、密钥或上传文件。
 3. **种子保持幂等**：`02-seed.sql` 全部用 `INSERT IGNORE`，重复执行不报错；权限字典文案的唯一权威是迁移（V66 起）+ 本种子双写，由 `PermissionSemanticCatalogTest` 锁定一致。
 4. **改了初始化文件要实测**：空库导入 → 结构与生产库逐表逐列逐索引对比 → 启动后端 → `/api/health` 与 owner 登录通过。
+
+## 最近一次同步（2027-01-01，V88 → V89）
+
+- 切片 5 新增 `V89__multinode_coordination.sql`：零新增表，给 `studio_ai_chat_session` 增加 4 个流租约列与 1 个索引、给 `studio_tutor_run` / `studio_tutor_batch` 各增加 3 个租约列与 1 个复合索引，共 **10 个普通租约列 + 3 个二级索引**。同步 `01-schema.sql` 全部列、索引与 `BASELINE 89` 记录。
+- 方案修正留痕：最初设计的 `studio_tutor_run.active_run_key` STORED 生成列唯一键在 `01-schema.sql` 导入时触发 MySQL `1215 Cannot add foreign key constraint`。经二分实验确认根因是**生成列表达式引用了带 `ON DELETE CASCADE` 的外键列 `question_id`**（去掉生成列或去掉 CASCADE 均立即成功）。为保留原级联删除与外键语义，移除生成列与 `uk_tutor_run_active_q`，同题同用户单 RUNNING 约束改由服务层事务内题目父行 `FOR UPDATE` 行锁实现，V89 迁移库与快照库列顺序通过 `AFTER` 严格对齐。
+- 实测留痕（2027-01-01，切片 5 演练 `main-run-13`）：在空库 `kaoyan_ha_drill` 依次导入 `01-schema.sql` + `02-seed.sql` 后用 V89 jar 启动双节点，Flyway 最高成功版本 89（BASELINE 89 不重放 V1..V88，两节点健康检查 200、用户注册/登录成功）。`V89FlywayMigrationTest` 在 13307 沙箱双路径实测：空库只留 `BASELINE 89` 一条记录且 10 个租约列、3 个租约索引、`fk_trun_question` 级联删除保留、无 `uk_tutor_run_active_q`；V88 存量库重复 migrate 只执行一次 V89，升级后三张租约表逐列逐索引与 V89 空库快照一致。
 
 ## 最近一次同步（2027-01-01，V87 → V88）
 

@@ -62,7 +62,7 @@ public class SecurityConfig {
                 .requestMatchers(
                     "/api/auth/login", "/api/auth/register", "/api/auth/username-availability",
                     "/api/auth/csrf", "/api/auth/me",
-                    "/api/health", "/actuator/health",
+                    "/api/health", "/actuator/health", "/actuator/health/**",
                     "/uploads/**"
                 ).permitAll()
                 .requestMatchers("/api/**", "/reports/**").authenticated()

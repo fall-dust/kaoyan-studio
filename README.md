@@ -44,7 +44,7 @@
 | 后端 | Spring Boot 4.2.0 · Java 21（虚拟线程）· MyBatis-Plus 3.5.19 · Spring Security 7 · Spring AI 2.1.0 · Flyway |
 | 前端 | Vue 3.5 · TypeScript 5.6 · Vite 6 · Pinia · Vue Router 4 · Naive UI 2.41 · ECharts 5 · md-editor-v3 |
 | 数据库 | MySQL 8 · `kaoyan` 库内 `studio_` 前缀表，共 85 张业务表 |
-| 数据库基线 | Flyway V88；77 个 SQL 迁移文件；85 张 `studio_*` 业务表 |
+| 数据库基线 | Flyway V89；78 个 SQL 迁移文件；85 张 `studio_*` 业务表 |
 | 运行拓扑 | 前端静态服务 `:5180`（代理 `/api` `/uploads` `/reports`）→ 后端 API `:8788` → MySQL `:3306` |
 
 ---
@@ -260,8 +260,8 @@ kaoyan-studio/
 │   │                          governance note ops paper profile rbac study subsystem undo）
 │   ├── src/main/resources/
 │   │   ├── application.yml    端口、数据源、MyBatis-Plus、Flyway、上传与 AI 配置
-│   │   ├── db/init/           全新空库初始化：01-schema.sql（V88 基线快照）+ 02-seed.sql（角色权限种子）
-│   │   └── db/migration/      Flyway 历史迁移 77 个版本文件（V1..V88，供存量库演进）
+│   │   ├── db/init/           全新空库初始化：01-schema.sql（V89 基线快照）+ 02-seed.sql（角色权限种子）
+│   │   └── db/migration/      Flyway 历史迁移 78 个版本文件（V1..V89，供存量库演进）
 │   └── src/test/java/         52 个测试类（MVC、菜单层、共享闭环、引用完整性、回退、统计大盘契约与迁移沙箱等）
 ├── frontend/                Vue 3 + TS + Vite 前端
 │   └── src/{api,components,composables,layout,router,stores,utils,views}
@@ -271,7 +271,8 @@ kaoyan-studio/
 │   ├── images/              界面截图与架构图（PNG，共 14 张）
 │   ├── diagrams/            架构图/数据模型图/学习闭环图的 HTML 源文件
 │   └── audit-input/         重写时的旧表结构、接口与迁移核对素材
-├── tools/                   启动、构建、回滚、备份、题图闸门等 PowerShell/Node 脚本
+├── deploy/                  Nginx 多节点反向代理示例（会话亲和、SSE 透传、探针内网限制）
+├── tools/                   启动、构建、回滚、备份、题图闸门等脚本；tools/ha/ 为切片 5 多节点演练与压测工具（纯 Python 标准库）
 ├── .gitignore               排除 target、node_modules、dist、运行数据、密钥与备份
 └── README.md                本文件：项目介绍 + 快速上手 + 运维命令
 ```
@@ -319,7 +320,7 @@ kaoyan-studio/
 
 | 文件 | 内容 | 说明 |
 | --- | --- | --- |
-| `01-schema.sql` | V88 基线结构快照：85 张 `studio_*` 业务表 + Flyway 历史表（含 `BASELINE 88` 记录） | 仅用于空库导入；后端启动时 Flyway 会跳过 V1..V88，后续 V89+ 迁移正常执行 |
+| `01-schema.sql` | V89 基线结构快照：85 张 `studio_*` 业务表 + Flyway 历史表（含 `BASELINE 89` 记录） | 仅用于空库导入；后端启动时 Flyway 会跳过 V1..V89，后续 V90+ 迁移正常执行 |
 | `02-seed.sql` | 4 个内置角色（ADMIN / GATE / LEARNER / OWNER）、15 项权限（含能力说明 detail）、39 条角色-权限关系、1 条系统参数默认值（注销冷静期 3 天） | 可重复执行（`INSERT IGNORE`），不含任何账号密码 |
 
 ```powershell
@@ -349,8 +350,8 @@ cd tools; ./spring.ps1 start
 
 - **owner 账号初始化**：若库内无 `owner` 则按 `KAOYAN_OWNER_PASSWORD` 创建并绑定 `OWNER` 角色（已存在则只做角色兜底，不覆盖既有密码）；普通考生走登录页自助注册（固定 `LEARNER` 角色）。
 - **运行期基础数据播种**：默认子系统与菜单、AI 提示词模板（30 套：15 个 RUNTIME 槽位 + 15 个 FRAGMENT 片段，由 `PromptCallerContractTest` 锁定）、每日一句真实语录库（404 条）等由启动器幂等写入。
-- **迁移链衔接**：`01-schema.sql` 已写入 `studio_flyway_schema_history` 的 `BASELINE 88` 记录，Flyway 不会重跑历史迁移。`db/migration/` 的 77 个脚本是从旧系统演进到 V88 的历史记录（其中少量语句依赖旧库遗留表；V70 为幂等纯数据回填，V71–V74 为零关联笔记/悬挂引用/错题库壳/题目私有化收敛，V75–V84 为废弃列清理、账号注销、审计码规范化、知识库与 AI 原生层、权限语义目录与系统菜单，V85 为冻结意图与模型调用台账，V86 为版本化文档、outbox、租约任务与混合检索台账，V87 为持久化 AI 运行、步骤与事件流，V88 为证据化学习状态、确认制学习计划、判卷追踪与离线评测），**全新空库请导入初始化脚本，不要直接让 Flyway 从 V1 开始跑**。
-- **快照同步约定**：任何新迁移（V88+）合入后，必须从生产库重新导出 `01-schema.sql` 并把 baseline 记录的 version 改成最新迁移版本号，保持「空库一键初始化」与「逐版迁移后的库」结构一致。
+- **迁移链衔接**：`01-schema.sql` 已写入 `studio_flyway_schema_history` 的 `BASELINE 89` 记录，Flyway 不会重跑历史迁移。`db/migration/` 的 78 个脚本是从旧系统演进到 V89 的历史记录（其中少量语句依赖旧库遗留表；V70 为幂等纯数据回填，V71–V74 为零关联笔记/悬挂引用/错题库壳/题目私有化收敛，V75–V84 为废弃列清理、账号注销、审计码规范化、知识库与 AI 原生层、权限语义目录与系统菜单，V85 为冻结意图与模型调用台账，V86 为版本化文档、outbox、租约任务与混合检索台账，V87 为持久化 AI 运行、步骤与事件流，V88 为证据化学习状态、确认制学习计划、判卷追踪与离线评测，V89 为多节点协调新增会话流/精讲/批次租约列与索引），**全新空库请导入初始化脚本，不要直接让 Flyway 从 V1 开始跑**。
+- **快照同步约定**：任何新迁移（V90+）合入后，必须从生产库重新导出 `01-schema.sql` 并把 baseline 记录的 version 改成最新迁移版本号，保持「空库一键初始化」与「逐版迁移后的库」结构一致。
 
 > 已在全新空 MySQL 8 实例上实测：导入两份脚本 → 后端启动 → `owner` 登录与 `/api/rbac` 鉴权 → 新考生自助注册并取得 `LEARNER` 权限，全流程通过。
 
@@ -362,6 +363,8 @@ cd tools; ./spring.ps1 start
 | `KAOYAN_OWNER_PASSWORD` | 全新空库首次启动时创建 `owner` 账号的密码（8–64 位且含字母和数字）；`owner` 已存在时仅核对提示，不会覆盖库内密码 |
 | `KAOYAN_AI_SECRET` | 可选：AI API Key 加密主密钥；留空时自动生成本机密钥文件 |
 | `KAOYAN_STUDIO_PORT` `KAOYAN_DB_NAME` `KAOYAN_STUDIO_DATA_DIR` 等 | 可选覆盖端口与数据目录 |
+| `KAOYAN_NODE_ID`（`kaoyan.node.id`） | 可选实例标识；多节点部署建议逐节点显式指定，用于 `X-Studio-Node` 响应头与 `/api/health` |
+| `KAOYAN_DB_POOL_MAX` / `KAOYAN_DB_POOL_MIN_IDLE` / `KAOYAN_SERVER_SHUTDOWN` | Hikari 连接池上限/最小空闲（默认 16/2）与优雅停机开关（默认 `graceful`）；多节点说明见 `docs/ha-production.md` |
 
 ### 9.4 常用命令（在 `tools/` 目录下，PowerShell 7）
 
@@ -408,7 +411,7 @@ cd ../frontend; npm run build
 
 - **后端测试**：72 个测试类覆盖认证注册策略与限流、菜单层与树顺序、共享发布就绪边界、共享闭环、引用完整性、视图删除与菜单匹配、回退回滚、提示词模板与默认值契约、遗留表清理终态、真题来源元数据治理与统计大盘契约等；其中多个为真实 MySQL 集成测试。
 - **前端校验**：`vue-tsc --noEmit` 类型检查 + `vite build` 生产构建；主题切换、对比度与关键页面均在 5180 实际运行环境复测。
-- **迁移可追溯**：77 个 Flyway 迁移文件记录从初始化到当前第 88 版 schema 的演进；另提供全新空库初始化基线 `db/init/01-schema.sql`（V88 快照，含 85 张业务表）与 `db/init/02-seed.sql`（角色权限种子）。空库与历史库结构一致性按 `V64FlywayMigrationTest`、`V86FlywayMigrationTest`、`V87FlywayMigrationTest`、`V88FlywayMigrationTest` 及真实沙箱实测验收。
+- **迁移可追溯**：78 个 Flyway 迁移文件记录从初始化到当前第 89 版 schema 的演进；另提供全新空库初始化基线 `db/init/01-schema.sql`（V89 快照，含 85 张业务表）与 `db/init/02-seed.sql`（角色权限种子）。空库与历史库结构一致性按 `V64FlywayMigrationTest`、`V86FlywayMigrationTest`、`V87FlywayMigrationTest`、`V88FlywayMigrationTest`、`V89FlywayMigrationTest` 及真实沙箱实测验收。
 - **题图闸门**：`tools/fig-gate.cjs` 登录后有权限地扫描并验证题目中引用的 `/uploads` 图片全部 HTTP 200 且非空。
 - **约定**：提交信息用 `feat(scope): / fix(scope): / refactor:` 前缀；改动了架构、表结构或使用方式时同步更新 `docs/` 文档与 README。
 - **凭据约定**：数据库密码、账号密码、AI 密钥均从系统用户级环境变量或本机运行目录注入，不写入仓库明文文件。
@@ -445,7 +448,8 @@ kaoyan-studio/
 | [`docs/diagrams/`](docs/diagrams/) | 架构图、核心数据模型图、学习闭环图的 HTML 源文件（可重新渲染为 PNG） |
 | [`docs/images/`](docs/images/) | 文中使用的 11 张运行界面截图与 3 张示意图 |
 | [`docs/audit-input/`](docs/audit-input/) | 重写基线的旧表结构 DDL、列对照、端点数与表行数快照 |
-| [`backend/src/main/resources/db/init/`](backend/src/main/resources/db/init/) | 全新空库初始化脚本：V88 表结构基线（`01-schema.sql`）+ 角色权限种子（`02-seed.sql`） |
+| [`backend/src/main/resources/db/init/`](backend/src/main/resources/db/init/) | 全新空库初始化脚本：V89 表结构基线（`01-schema.sql`）+ 角色权限种子（`02-seed.sql`） |
+| [`docs/ha-production.md`](docs/ha-production.md) | 多节点与生产高可用运维手册：会话亲和与共享存储前置条件、租约协调机制、备份/PITR/主备切换 Runbook、切片 5 实测报告与边界清单 |
 
 ---
 

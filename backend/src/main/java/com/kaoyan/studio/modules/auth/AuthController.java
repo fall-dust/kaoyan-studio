@@ -80,10 +80,15 @@ public class AuthController {
         this.accountCancelService = accountCancelService;
     }
 
+    @Value("${kaoyan.node.id:}")
+    private String configuredNodeId;
+
     @GetMapping({"/api/health", "/api/ping"})
     public ApiResult<Map<String, Object>> health() {
         Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM studio_sys_user", Integer.class);
-        return ApiResult.ok(Map.of("status", "UP", "app", "kaoyan-studio", "users", count == null ? 0 : count));
+        return ApiResult.ok(Map.of("status", "UP", "app", "kaoyan-studio",
+                "nodeId", com.kaoyan.studio.common.NodeIdentity.resolve(configuredNodeId),
+                "users", count == null ? 0 : count));
     }
 
     @GetMapping("/api/auth/csrf")

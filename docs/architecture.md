@@ -76,9 +76,15 @@
 - 旧 48 张表不增删改、不重命名；旧系统 `8788` 继续运行至最终切换。迁移工具重跑前只清理 `studio_*` 业务表（绝不动 `studio_flyway_schema_history` 与旧表）。
 - 正式切换验收完成且用户确认后，旧表可统一归档；新表可选择保留 `studio_` 前缀或一次性去前缀。
 - **2026-12-29 终态**：旧系统已退役删除；V61 已清除 `kaoyan` 库内全部 33 张旧表（含旧 `flyway_schema_history`）与 4 张零引用 `z_archive_*` 表。当时保留的 `z_archive_studio_view_bank` / `z_archive_studio_view_question` 已于 **V69 一并删除**（复核确认无任何运行期读取方，历史撤回快照靠 `SnapshotStore.restore` 跳过未知表）。旧表数据清理前全量备份在 `数据备份/专项留档/遗留表清理-20261229/`，V69 删除的 5 张表备份在 `运行数据/kaoyan-studio/backups/表清理-20261230/`。
-- **全新空库初始化**：`backend/src/main/resources/db/init/01-schema.sql`（**V88 基线结构快照**，85 张业务表 + Flyway `BASELINE 88` 记录）与 `02-seed.sql`（内置角色、15 项权限、39 条角色-权限矩阵及 1 条系统参数默认值 `account.cancel.cooling-days=3`）；`V1..V88` 迁移基于旧系统数据演进，空库不要直接从 V1 执行，后续结构变更继续追加 `V89+`。每次新增迁移落地后必须重新导出该快照并同步 baseline 版本号（约定见 `db/init/README.md`）。
+- **全新空库初始化**：`backend/src/main/resources/db/init/01-schema.sql`（**V89 基线结构快照**，85 张业务表 + Flyway `BASELINE 89` 记录）与 `02-seed.sql`（内置角色、15 项权限、39 条角色-权限矩阵及 1 条系统参数默认值 `account.cancel.cooling-days=3`）；`V1..V89` 迁移基于旧系统数据演进，空库不要直接从 V1 执行，后续结构变更继续追加 `V90+`。每次新增迁移落地后必须重新导出该快照并同步 baseline 版本号（约定见 `db/init/README.md`）。
 
 ## 5. 端口与切换策略
 - 新后端开发/验收端口 **8789**（旧 8788 全程不动）；前端 Vite 开发端口 **5188** 代理 `/api` 到 8789。
 - 正式打包时前端 `dist` 拷入新后端 `static/` 由 Spring Boot 单端口伺服。
 - 全部迁移核对通过 + 真实考生视角端到端验收通过后，再执行一次性切换（8789 切 8788 或更新反向代理/进程指向），保留旧系统 jar 与旧库 `kaoyan` 随时可回滚。
+
+## 6. 多节点协调（切片 5，V89）
+
+- **V89 迁移**：不新增表（仍 85 张 `studio_*` 业务表），只给 `studio_ai_chat_session` 增加 4 个流租约/取消列（`stream_owner`、`stream_lease_until`、`stream_heartbeat_at`、`stream_cancel_requested`），给 `studio_tutor_run`、`studio_tutor_batch` 各增加 3 个执行租约列（`lease_owner`、`lease_until`、`heartbeat_at`），并新增 3 个租约索引，合计 10 个普通列。早期尝试的 STORED 生成列唯一键 `active_run_key` 因引用带 `ON DELETE CASCADE` 外键的 `question_id` 触发 MySQL 1215 限制而取消，改为 `TutorService.insertRunGuarded` 在事务内对 `studio_question` 父行加 `FOR UPDATE` 行锁后判 RUNNING 数再插入（跨实例有效且不破坏级联删除与账号注销清理）。
+- **协调方式**：Chat SSE、精讲、AI Run、KB 索引 Worker 与账号注销清理的跨实例互斥/恢复统一落共享 MySQL（DB 行租约 CAS + 心跳续租 + 持有者 token 校验 + 命名锁），不依赖单 JVM 集合做全局锁。默认向量网关 `local-mysql` 读写共享 MySQL `studio_kb_vector`，跨实例天然共享。
+- **边界**：认证仍为单机内存 `HttpSession`（CSRF 在 Cookie），多节点必须由 LB 做节点级会话亲和（LB 自签路由 Cookie，或开源 Nginx `ip_hash`；不能对应用签发的 `KS_SESSION` 值做一致性哈希，演练实测会导致 401）；`RbacService.kickUser` 只即时清理本 JVM 会话，跨实例即时踢下线需 Spring Session（Redis/DB）。完整配置、Runbook、实测报告与未演练清单见 [`ha-production.md`](ha-production.md)。

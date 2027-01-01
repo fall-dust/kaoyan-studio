@@ -4,7 +4,7 @@
 -- 用途：全新空库首次建表（一键导入），替代从 V1 起逐版执行历史迁移脚本。
 -- 说明：
 --   1. 本文件末尾写入 Flyway baseline 记录（version = 88），
---      后端启动时 Flyway 会跳过 V1..V88，后续新增的 V89+ 迁移仍会正常执行。
+--      后端启动时 Flyway 会跳过 V1..V89，后续新增的 V90+ 迁移仍会正常执行。
 --   2. 仅包含表结构，不包含任何业务数据、账号、密钥或上传文件；
 --      自增计数器（AUTO_INCREMENT=n）已剔除，避免空库带上生产库的行数痕迹；
 --      系统角色/权限种子见同目录 02-seed.sql；owner 账号由后端首次启动按
@@ -58,10 +58,15 @@ CREATE TABLE `studio_ai_chat_session` (
   `uid` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `title` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '新会话',
   `context_view_key` varchar(80) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `stream_owner` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT 'SSE 流租约令牌（每次获取唯一，含节点标识）',
+  `stream_lease_until` datetime(3) DEFAULT NULL COMMENT 'SSE 流租约到期时间，过期后其他实例可接管',
+  `stream_heartbeat_at` datetime(3) DEFAULT NULL COMMENT 'SSE 流最近心跳时间',
+  `stream_cancel_requested` tinyint(1) NOT NULL DEFAULT '0' COMMENT '跨实例停止标记：停止接口置 1，流持有方轮询消费',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
-  KEY `idx_acs_uid` (`uid`)
+  KEY `idx_acs_uid` (`uid`),
+  KEY `idx_acs_stream_lease` (`stream_lease_until`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
@@ -1503,6 +1508,9 @@ CREATE TABLE `studio_tutor_batch` (
   `failed_count` int NOT NULL DEFAULT '0',
   `skipped_count` int NOT NULL DEFAULT '0',
   `cancel_requested` tinyint(1) NOT NULL DEFAULT '0',
+  `lease_owner` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '批次执行租约令牌',
+  `lease_until` datetime(3) DEFAULT NULL COMMENT '批次执行租约到期时间',
+  `heartbeat_at` datetime(3) DEFAULT NULL COMMENT '批次执行最近心跳时间',
   `feedback` varchar(1200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `detail_json` json DEFAULT NULL,
   `started_at` datetime(3) DEFAULT NULL,
@@ -1510,7 +1518,8 @@ CREATE TABLE `studio_tutor_batch` (
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
   KEY `idx_tutor_batch_uid` (`uid`,`id`),
-  KEY `idx_tutor_batch_state` (`state`)
+  KEY `idx_tutor_batch_state` (`state`),
+  KEY `idx_tutor_batch_lease` (`state`,`lease_until`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
@@ -1569,12 +1578,16 @@ CREATE TABLE `studio_tutor_run` (
   `current_step` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `error_msg` varchar(1500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `cancel_requested` tinyint(1) NOT NULL DEFAULT '0',
+  `lease_owner` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '精讲执行租约令牌（每次启动/重试唯一）',
+  `lease_until` datetime(3) DEFAULT NULL COMMENT '精讲执行租约到期时间',
+  `heartbeat_at` datetime(3) DEFAULT NULL COMMENT '精讲执行最近心跳时间',
   `started_at` datetime(3) DEFAULT NULL,
   `finished_at` datetime(3) DEFAULT NULL,
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
   KEY `idx_tutor_run_q` (`question_id`,`uid`),
   KEY `idx_tutor_run_state` (`state`),
+  KEY `idx_tutor_run_lease` (`state`,`lease_until`),
   KEY `idx_tutor_run_batch` (`batch_id`),
   CONSTRAINT `fk_trun_question` FOREIGN KEY (`question_id`) REFERENCES `studio_question` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -2154,9 +2167,9 @@ CREATE TABLE `studio_ai_eval_run` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI 离线评测运行记录';
 
 -- ----------------------------
--- Flyway 基线记录（对应 V88 快照；后续 V89+ 迁移会在此之后继续执行）
+-- Flyway 基线记录（对应 V89 快照；后续 V90+ 迁移会在此之后继续执行）
 -- ----------------------------
 INSERT INTO `studio_flyway_schema_history`
   (`installed_rank`, `version`, `description`, `type`, `script`, `checksum`, `installed_by`, `installed_on`, `execution_time`, `success`)
 VALUES
-  (1, '88', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);
+  (1, '89', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);

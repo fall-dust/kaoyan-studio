@@ -3,7 +3,9 @@ package com.kaoyan.studio.modules.ai;
 import com.kaoyan.studio.common.ApiResult;
 import com.kaoyan.studio.common.BizException;
 import com.kaoyan.studio.common.CurrentUser;
+import com.kaoyan.studio.common.NodeIdentity;
 import com.kaoyan.studio.modules.paper.ViewService;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -29,15 +31,36 @@ class ChatService {
     private final com.kaoyan.studio.modules.ai.capability.CapabilityExecutor capabilityExecutor;
     private final com.fasterxml.jackson.databind.ObjectMapper objectMapper = new com.fasterxml.jackson.databind.ObjectMapper();
     private final Map<Long, AtomicBoolean> cancelFlags = new ConcurrentHashMap<>();
-    private final java.util.Set<Long> activeStreamSessions = ConcurrentHashMap.newKeySet();
+    /** 本 JVM 当前持有流对应的 DB 租约令牌；释放/心跳只认令牌，旧流绝不误伤新流租约 */
+    private final Map<Long, String> localStreamTokens = new ConcurrentHashMap<>();
+    @Value("${kaoyan.node.id:}")
+    private String configuredNodeId;
+    @Value("${kaoyan.ai.chat.stream-lease-seconds:15}")
+    private int streamLeaseSeconds = 15;
+    @Value("${kaoyan.ai.chat.stream-poll-ms:300}")
+    private long streamPollMs = 300L;
 
+    /** 数据库级流租约 CAS：跨实例同一 sessionId 同一时刻只有一个持有者。 */
     public boolean tryAcquireStream(long sessionId) {
         checkOwn(sessionId);
-        return activeStreamSessions.add(sessionId);
+        String token = NodeIdentity.newOwnerToken(NodeIdentity.resolve(configuredNodeId));
+        int updated = jdbc.update("UPDATE studio_ai_chat_session SET stream_owner=?, "
+                        + "stream_lease_until=DATE_ADD(NOW(3), INTERVAL ? SECOND), stream_heartbeat_at=NOW(3), stream_cancel_requested=0 "
+                        + "WHERE id=? AND (stream_lease_until IS NULL OR stream_lease_until < NOW(3))",
+                token, Math.max(5, streamLeaseSeconds), sessionId);
+        if (updated != 1) return false;
+        localStreamTokens.put(sessionId, token);
+        cancelFlags.remove(sessionId);
+        return true;
     }
 
     public void releaseStream(long sessionId) {
-        activeStreamSessions.remove(sessionId);
+        String token = localStreamTokens.remove(sessionId);
+        if (token == null) return;
+        try {
+            jdbc.update("UPDATE studio_ai_chat_session SET stream_owner=NULL, stream_lease_until=NULL WHERE id=? AND stream_owner=?",
+                    sessionId, token);
+        } catch (Exception ignored) { }
     }
 
     public ChatService(JdbcTemplate jdbc, AiEngine engine, AiService aiService, PromptService promptService, ViewService viewService,
@@ -80,8 +103,7 @@ class ChatService {
 
     public void deleteSession(long id) {
         checkOwn(id);
-        AtomicBoolean flag = cancelFlags.get(id);
-        if (flag != null) flag.set(true);
+        stopReplyInternal(id);
         jdbc.update("DELETE FROM studio_ai_chat_message WHERE session_id=?", id);
         jdbc.update("DELETE FROM studio_ai_chat_session WHERE id=?", id);
     }
@@ -114,6 +136,41 @@ class ChatService {
     public void stopReplyInternal(long sessionId) {
         AtomicBoolean flag = cancelFlags.get(sessionId);
         if (flag != null) flag.set(true);
+        // 写库使停止请求即使落在其他实例也能被当前流持有者在节流轮询中读到；不依赖请求线程上下文
+        try {
+            jdbc.update("UPDATE studio_ai_chat_session SET stream_cancel_requested=1 WHERE id=?", sessionId);
+        } catch (Exception ignored) { }
+    }
+
+    /**
+     * 流租约状态检查（同时按需续租）：0=正常，1=用户主动停止（保留部分回复），2=租约丢失/过期/会话已删（不落库）。
+     */
+    int checkStreamState(long sessionId, String token) {
+        if (token == null) return 0;
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT stream_owner, "
+                        + "CASE WHEN stream_cancel_requested=1 THEN 1 ELSE 0 END AS cxl, "
+                        + "CASE WHEN stream_lease_until IS NULL OR stream_lease_until < NOW(3) THEN 1 ELSE 0 END AS expired "
+                        + "FROM studio_ai_chat_session WHERE id=?", sessionId);
+        if (rows.isEmpty()) return 2;
+        Map<String, Object> r = rows.get(0);
+        Object owner = r.get("stream_owner");
+        if (owner == null || !token.equals(String.valueOf(owner))) return 2;
+        if (num(r.get("expired")) == 1) return 2;
+        if (num(r.get("cxl")) == 1) return 1;
+        return 0;
+    }
+
+    private boolean heartbeatStream(long sessionId, String token) {
+        return jdbc.update("UPDATE studio_ai_chat_session SET stream_heartbeat_at=NOW(3), "
+                        + "stream_lease_until=DATE_ADD(NOW(3), INTERVAL ? SECOND) WHERE id=? AND stream_owner=?",
+                Math.max(5, streamLeaseSeconds), sessionId, token) == 1;
+    }
+
+    private static int num(Object o) {
+        if (o instanceof Boolean b) return b ? 1 : 0;
+        if (o instanceof Number n) return n.intValue();
+        return Integer.parseInt(String.valueOf(o));
     }
 
     public void assertOwn(long sessionId) {
@@ -126,8 +183,34 @@ class ChatService {
 
     public void streamReply(long sessionId, SseEmitter emitter, boolean useKnowledge) {
         StringBuilder full = new StringBuilder();
-        AtomicBoolean flag = cancelFlags.computeIfAbsent(sessionId, k -> new AtomicBoolean(false));
-        flag.set(false);
+        String ownerToken = localStreamTokens.get(sessionId);
+        AtomicBoolean flag = new AtomicBoolean(false);
+        cancelFlags.put(sessionId, flag);
+        AtomicBoolean leaseLost = new AtomicBoolean(false);
+        long[] lastPollAt = {0L};
+        long[] lastBeatAt = {System.currentTimeMillis()};
+        long[] lastState = {0L};
+        long pollIntervalMs = Math.max(50L, streamPollMs);
+        long beatIntervalMs = Math.max(2000L, Math.max(5, streamLeaseSeconds) * 1000L / 3L);
+        java.util.function.BooleanSupplier stopSignal = () -> {
+            if (flag.get()) return true;
+            if (ownerToken == null) return false;
+            long now = System.currentTimeMillis();
+            if (now - lastPollAt[0] >= pollIntervalMs) {
+                lastPollAt[0] = now;
+                int st = checkStreamState(sessionId, ownerToken);
+                lastState[0] = st;
+                if (st == 2) { leaseLost.set(true); flag.set(true); return true; }
+                if (st == 1) { flag.set(true); return true; }
+                if (now - lastBeatAt[0] >= beatIntervalMs) {
+                    lastBeatAt[0] = now;
+                    if (!heartbeatStream(sessionId, ownerToken)) {
+                        leaseLost.set(true); flag.set(true); lastState[0] = 2L; return true;
+                    }
+                }
+            }
+            return lastState[0] != 0L;
+        };
         boolean saved = false;
         List<Map<String, Object>> citations = new ArrayList<>();
         List<Map<String, Object>> outcomes = new ArrayList<>();
@@ -201,7 +284,7 @@ class ChatService {
             String replyPrompt = sys.toString();
 
             engine.streamChat(cfg, replyPrompt, rp.user(), 8192, token -> {
-                if (flag.get()) throw new BizException("__CHAT_CANCELLED__");
+                if (stopSignal.getAsBoolean()) throw new BizException("__CHAT_CANCELLED__");
                 full.append(token);
                 try {
                     emitter.send(SseEmitter.event().name("delta").data(Map.of("text", token), MediaType.APPLICATION_JSON));
@@ -210,17 +293,27 @@ class ChatService {
                     flag.set(true);
                     throw new BizException("__CHAT_CANCELLED__");
                 }
-            }, flag::get);
+            }, stopSignal::getAsBoolean);
 
-            saveAssistantOnce(sessionId, full.toString(), metaJson(citations, outcomes));
+            if (ownerToken != null && checkStreamState(sessionId, ownerToken) == 2) leaseLost.set(true);
+            if (!leaseLost.get()) {
+                saveAssistantOnce(sessionId, full.toString(), metaJson(citations, outcomes));
+            }
             saved = true;
             try {
                 emitter.send(SseEmitter.event().name("done").data(donePayload(full.toString(), false, citations, outcomes)));
             } catch (Exception ignored) {}
             try { emitter.complete(); } catch (Exception ignored) {}
         } catch (Exception e) {
+            if (ownerToken != null && !flag.get()) {
+                int st = checkStreamState(sessionId, ownerToken);
+                if (st == 2) leaseLost.set(true);
+            }
             boolean stopped = flag.get() || (e.getMessage() != null && e.getMessage().contains("__CHAT_CANCELLED__"));
-            try {
+            if (leaseLost.get()) {
+                // 租约被其他节点接管或会话已删除：不保存迟到片段、不干扰当前所有者，安静收尾
+                try { emitter.complete(); } catch (Exception ignored) {}
+            } else try {
                 if (full.length() > 0) {
                     // 无论手动停止还是流中途异常，已生成部分都落库保留（修复原 catch 丢弃部分回复的问题）
                     saveAssistantOnce(sessionId, full.toString(), metaJson(citations, outcomes));
@@ -236,7 +329,7 @@ class ChatService {
             } catch (Exception ignored) {}
             try { emitter.complete(); } catch (Exception ignored) {}
         } finally {
-            if (!saved && !full.isEmpty()) {
+            if (!saved && !leaseLost.get() && !full.isEmpty()) {
                 try { saveAssistantOnce(sessionId, full.toString(), metaJson(citations, outcomes)); } catch (Exception ignored) {}
             }
             cancelFlags.remove(sessionId, flag);

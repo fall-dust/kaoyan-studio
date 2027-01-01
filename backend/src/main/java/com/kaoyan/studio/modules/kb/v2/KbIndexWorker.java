@@ -71,7 +71,7 @@ public class KbIndexWorker {
     }
 
     /** 定时触发默认关闭（kaoyan.kb.worker.enabled=true 开启），tick() 可直接调用做恢复演练。 */
-    @Scheduled(initialDelayString = "PT30S", fixedDelayString = "${kaoyan.kb.worker.interval-ms:15000}")
+    @Scheduled(initialDelayString = "${kaoyan.kb.worker.initial-delay-ms:30000}", fixedDelayString = "${kaoyan.kb.worker.interval-ms:15000}")
     public void scheduledTick() {
         if (!scheduledEnabled) return;
         try {
@@ -158,15 +158,13 @@ public class KbIndexWorker {
     private Step process(Job job) {
         // 激活后、ACK 前崩溃：查 activeRevision 与任务状态，只补 ACK，不重复激活
         if ("ACTIVE".equals(job.state())) {
-            acknowledge(job);
-            return Step.ACTIVATED;
+            return acknowledge(job) ? Step.ACTIVATED : Step.DEGRADED;
         }
         // 激活前崩溃：READY 版本直接重试激活
         if ("READY".equals(job.state()) && job.revisionId() != null) {
             KbRevisionService.Activation a = revisions.activate(job.revisionId());
             if (a.activated() || "已激活，无需重复提交".equals(a.reason())) {
-                acknowledge(job);
-                return Step.ACTIVATED;
+                return acknowledge(job) ? Step.ACTIVATED : Step.DEGRADED;
             }
             return Step.DEGRADED;
         }
@@ -177,8 +175,7 @@ public class KbIndexWorker {
         if (docs.isEmpty()) return Step.FAILED;
         Map<String, Object> doc = docs.get(0);
         if ("DELETED".equals(String.valueOf(doc.get("delete_state")))) {
-            finish(job.id(), "DONE", "文档已删除，跳过构建");
-            return Step.ACTIVATED;
+            return finish(job.id(), "DONE", "文档已删除，跳过构建") ? Step.ACTIVATED : Step.DEGRADED;
         }
         String content = doc.get("content_md") == null ? "" : String.valueOf(doc.get("content_md"));
         String hash = EmbeddingService.sha256(content);
@@ -187,19 +184,17 @@ public class KbIndexWorker {
         Long active = jdbc.queryForObject("SELECT active_revision_id FROM studio_kb_document WHERE id=?",
                 Long.class, job.docId());
         if ("ACTIVE".equals(rev.state()) && active != null && active == rev.id()) {
-            acknowledge(job);
-            return Step.ACTIVATED;
+            return acknowledge(job) ? Step.ACTIVATED : Step.DEGRADED;
         }
         if ("READY".equals(rev.state())) {
             KbRevisionService.Activation a = revisions.activate(rev.id());
             if (a.activated()) {
-                acknowledge(job);
-                return Step.ACTIVATED;
+                return acknowledge(job) ? Step.ACTIVATED : Step.DEGRADED;
             }
         }
-        jdbc.update("UPDATE studio_kb_index_job SET revision_id=?, state='RUNNING', progress=10 WHERE id=?",
-                rev.id(), job.id());
-        heartbeat(job.id(), 10);
+        if (jdbc.update("UPDATE studio_kb_index_job SET revision_id=?, state='RUNNING', progress=10 WHERE id=? AND worker_id=?",
+                rev.id(), job.id(), workerId) != 1) return Step.DEGRADED;
+        if (!heartbeat(job.id(), 10)) return Step.DEGRADED;
 
         // 幂等重建：先删该未激活版本的旧块，再写新块（旧激活版本的块完全不动）
         jdbc.update("DELETE FROM studio_kb_chunk WHERE revision_id=?", rev.id());
@@ -226,52 +221,53 @@ public class KbIndexWorker {
             }
             ord++;
         }
-        heartbeat(job.id(), 60);
+        if (!heartbeat(job.id(), 60)) return Step.DEGRADED;
 
         // 向量部分写入/Embedding 故障 → 不 READY、不激活，旧版本持续可用
         try {
             vector.upsert(points);
         } catch (Exception e) {
-            jdbc.update("UPDATE studio_kb_index_job SET state='RUNNING', progress=60, error_msg=? WHERE id=?",
-                    "向量写入未完成，等待租约接管", job.id());
+            jdbc.update("UPDATE studio_kb_index_job SET state='RUNNING', progress=60, error_msg=? WHERE id=? AND worker_id=?",
+                    "向量写入未完成，等待租约接管", job.id(), workerId);
             return Step.DEGRADED;
         }
         if (!revisions.markReady(rev.id(), chunks.size(), points.size())) {
-            jdbc.update("UPDATE studio_kb_index_job SET state='RUNNING', progress=60, error_msg=? WHERE id=?",
-                    "分块或向量校验未通过", job.id());
+            jdbc.update("UPDATE studio_kb_index_job SET state='RUNNING', progress=60, error_msg=? WHERE id=? AND worker_id=?",
+                    "分块或向量校验未通过", job.id(), workerId);
             return Step.DEGRADED;
         }
-        jdbc.update("UPDATE studio_kb_index_job SET state='READY', progress=90 WHERE id=?", job.id());
+        if (jdbc.update("UPDATE studio_kb_index_job SET state='READY', progress=90 WHERE id=? AND worker_id=?", job.id(), workerId) != 1)
+            return Step.DEGRADED;
         KbRevisionService.Activation a = revisions.activate(rev.id());
         if (!a.activated() && !"已激活，无需重复提交".equals(a.reason())) {
             return Step.DEGRADED;
         }
-        acknowledge(job);
-        return Step.ACTIVATED;
+        return acknowledge(job) ? Step.ACTIVATED : Step.DEGRADED;
     }
 
-    private void acknowledge(Job job) {
-        jdbc.update("UPDATE studio_kb_index_job SET state='ACTIVE', progress=100, worker_id=NULL, "
-                + "lease_until=NULL WHERE id=?", job.id());
-        jdbc.update("UPDATE studio_kb_index_job SET state='DONE', finished_at=NOW(3), error_msg=NULL WHERE id=?",
-                job.id());
+    private boolean acknowledge(Job job) {
+        int n = jdbc.update("UPDATE studio_kb_index_job SET state='ACTIVE', progress=100 WHERE id=? AND worker_id=?",
+                job.id(), workerId);
+        if (n != 1) return false;
+        return jdbc.update("UPDATE studio_kb_index_job SET state='DONE', finished_at=NOW(3), error_msg=NULL, "
+                + "worker_id=NULL, lease_until=NULL WHERE id=? AND worker_id=? AND state='ACTIVE'", job.id(), workerId) == 1;
     }
 
-    private void finish(long jobId, String state, String msg) {
-        jdbc.update("UPDATE studio_kb_index_job SET state=?, progress=100, finished_at=NOW(3), "
-                + "error_msg=?, worker_id=NULL, lease_until=NULL WHERE id=?", state, msg, jobId);
+    private boolean finish(long jobId, String state, String msg) {
+        return jdbc.update("UPDATE studio_kb_index_job SET state=?, progress=100, finished_at=NOW(3), "
+                + "error_msg=?, worker_id=NULL, lease_until=NULL WHERE id=? AND worker_id=?", state, msg, jobId, workerId) == 1;
     }
 
     private void abandon(long jobId, String msg) {
         String safe = msg == null ? "Worker 异常" : (msg.length() > 480 ? msg.substring(0, 480) : msg);
         jdbc.update("UPDATE studio_kb_index_job SET state=IF(attempts>=?, 'ABANDONED', 'RUNNING'), "
-                + "error_msg=?, worker_id=NULL, lease_until=NULL WHERE id=?", MAX_ATTEMPTS, safe, jobId);
+                + "error_msg=?, worker_id=NULL, lease_until=NULL WHERE id=? AND worker_id=?", MAX_ATTEMPTS, safe, jobId, workerId);
     }
 
-    private void heartbeat(long jobId, int progress) {
-        jdbc.update("UPDATE studio_kb_index_job SET heartbeat_at=NOW(3), "
-                + "lease_until=DATE_ADD(NOW(3), INTERVAL ? SECOND), progress=? WHERE id=?",
-                LEASE_SECONDS, progress, jobId);
+    private boolean heartbeat(long jobId, int progress) {
+        return jdbc.update("UPDATE studio_kb_index_job SET heartbeat_at=NOW(3), "
+                + "lease_until=DATE_ADD(NOW(3), INTERVAL ? SECOND), progress=? WHERE id=? AND worker_id=? AND lease_until > NOW(3)",
+                LEASE_SECONDS, progress, jobId, workerId) == 1;
     }
 
     private static String chunkKey(long revisionId, int ord, String heading, String text) {

@@ -1,0 +1,97 @@
+# 考研书斋 多节点 Nginx 反向代理示例（切片 5 / 方案 §13.2）
+# 部署前替换：
+#   1) 后端实例地址 127.0.0.1:18789 / 127.0.0.1:18790；
+#   2) 前端 dist 目录 /opt/kaoyan-studio/dist；
+#   3) 共享存储挂载路径 /opt/kaoyan-studio/uploads（/uploads 与各节点本地目录必须指向同一共享盘，
+#      否则 A 节点上传的文件在 B 节点不可见）。
+# 健康检查说明：开源版 Nginx 无 active health_check，使用 max_fails/fail_timeout 被动剔除；
+# 上层云 LB / keepalived 探活请用 /actuator/health/readiness（存活用 /actuator/health/liveness），
+# 两个探针已 permitAll 且不依赖 AI / 向量外部服务。
+
+upstream kaoyan_api {
+    # 重要：当前认证使用单机内存 HttpSession（SessionCreationPolicy.IF_REQUIRED，未接 Spring Session/Redis），
+    # 认证会话只能在持有该会话的 JVM 校验，因此 LB 必须做「节点级会话亲和」，且亲和归属必须由 LB 在首次分派时确定：
+    #   - 开源 Nginx 内置可用 ip_hash（按客户端 IP 固定节点，同 NAT 出口会落到同一台，容量倾斜需自行评估）；
+    #   - 云 LB / HAProxy / Nginx Plus 请开启 LB 自签发的 stickiness Cookie（类似演练里 lb_proxy.py 的 KS_LB_ROUTE），
+    #     由 LB 记住上次分配的节点，后续带该 Cookie 的请求回到同一节点；
+    #   - 不要用 hash $cookie_KS_SESSION consistent：KS_SESSION 是应用在某个节点上签发后再回传的随机值，
+    #     首请求（无 Cookie）被分到 A，携带新会话 Cookie 的后续请求哈希可能落到 B，B 内存没有该会话 → 401
+    #     （切片 5 本机双节点演练实测 24 条流中 18 条因此 401，改为 LB 自签路由 Cookie 后全部通过）。
+    # 会话亲和的代价：某节点被杀后其内存会话随之失效，该节点上的客户端需重新登录（业务幂等键与 DB 租约仍防重复写）。
+    ip_hash;
+    server 127.0.0.1:18789 max_fails=2 fail_timeout=10s weight=1;
+    server 127.0.0.1:18790 max_fails=2 fail_timeout=10s weight=1;
+    keepalive 64;
+}
+
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      '';
+}
+
+server {
+    listen 80;
+    server_name _;
+
+    client_max_body_size 100m;
+
+    # Actuator 探针只允许内网/LB 网段访问，避免暴露内部健康细节
+    location /actuator/ {
+        allow 10.0.0.0/8;
+        allow 172.16.0.0/12;
+        allow 192.168.0.0/16;
+        allow 127.0.0.1;
+        deny all;
+        proxy_pass http://kaoyan_api;
+    }
+
+    # SSE 流式接口：关闭响应缓冲、关闭压缩代理缓存、拉长读写超时；
+    # 沿用 upstream 的节点级会话亲和（认证会话在单机内存），跨实例并发重复建流由 DB 流租约兜底 409
+    location = /api/ai/chat/stream {
+        proxy_pass http://kaoyan_api;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_request_buffering on;
+        gzip off;
+        chunked_transfer_encoding on;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_connect_timeout 5s;
+
+        # 若某实例短暂不可用，下次请求由 least_conn + max_fails 自动切到健康实例
+        proxy_next_upstream error timeout http_502 http_503 http_504;
+        proxy_next_upstream_tries 2;
+    }
+
+    location /api/ {
+        proxy_pass http://kaoyan_api;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        proxy_connect_timeout 5s;
+        proxy_next_upstream error timeout http_502 http_503 http_504;
+        proxy_next_upstream_tries 2;
+    }
+
+    # 上传目录若存 NFS/SMB 共享盘，建议由共享存储或 Nginx 直出；多节点本地盘各自为政属于部署错误
+    location /uploads/ {
+        alias /opt/kaoyan-studio/uploads/;
+        expires 7d;
+    }
+
+    location / {
+        root /opt/kaoyan-studio/dist;
+        try_files $uri $uri/ /index.html;
+    }
+}

@@ -85,7 +85,7 @@ class V87FlywayMigrationTest {
                 while (rs.next()) {
                     rows++;
                     assertEquals(1, rs.getInt("success"));
-                    assertEquals("88", rs.getString("version"));
+                    assertEquals("89", rs.getString("version"));
                     assertEquals("BASELINE", rs.getString("type"));
                 }
                 assertEquals(1, rows, "当前基线之上不应再执行任何历史迁移");
@@ -133,14 +133,18 @@ class V87FlywayMigrationTest {
             try (Connection c = conn(db); Statement st = c.createStatement()) {
                 st.execute("DROP TABLE IF EXISTS studio_ai_study_plan_item, studio_ai_study_plan, studio_ai_mastery_state, studio_ai_grade_trace, studio_ai_eval_run");
                 st.execute("DROP TABLE IF EXISTS studio_ai_run_event, studio_ai_run_step, studio_ai_run");
-                st.execute("UPDATE studio_flyway_schema_history SET version='86' WHERE installed_rank=1");
+st.execute("ALTER TABLE studio_ai_chat_session DROP INDEX idx_acs_stream_lease, DROP COLUMN stream_owner, DROP COLUMN stream_lease_until, DROP COLUMN stream_heartbeat_at, DROP COLUMN stream_cancel_requested");
+                st.execute("ALTER TABLE studio_tutor_run DROP INDEX idx_tutor_run_lease, DROP COLUMN lease_owner, DROP COLUMN lease_until, DROP COLUMN heartbeat_at");
+                st.execute("ALTER TABLE studio_tutor_batch DROP INDEX idx_tutor_batch_lease, DROP COLUMN lease_owner, DROP COLUMN lease_until, DROP COLUMN heartbeat_at");
+                                st.execute("UPDATE studio_flyway_schema_history SET version='86' WHERE installed_rank=1");
             }
             flyway(db).migrate();
             flyway(db).migrate();
             try (Connection c = conn(db); Statement st = c.createStatement()) {
                 assertEquals("1", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history WHERE version='87' AND type='SQL' AND success=1"));
                 assertEquals("1", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history WHERE version='88' AND type='SQL' AND success=1"));
-                assertEquals("3", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history"), "重复 migrate 不得产生重复迁移记录（86基线+87+88）");
+                assertEquals("1", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history WHERE version='89' AND type='SQL' AND success=1"));
+                assertEquals("4", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history"), "重复 migrate 不得产生重复迁移记录（86基线+87+88+89）");
                 assertEquals(expected, structure(c, db), "升级后 V87 结构必须与 V87 空库快照逐列逐索引一致");
             }
         } finally {

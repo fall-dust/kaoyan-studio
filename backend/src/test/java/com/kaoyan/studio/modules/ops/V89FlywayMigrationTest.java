@@ -1,0 +1,162 @@
+package com.kaoyan.studio.modules.ops;
+
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.util.StreamUtils;
+
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.Statement;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * V89（切片 5）双路径实测：空库 BASELINE 89 不重跑历史迁移；V88 存量库只执行一次 V89
+ * 且租约列、索引与唯一约束结构与 V89 空库快照完全一致。仅允许 13307 沙箱实例。
+ */
+@EnabledIfSystemProperty(named = "kaoyan.bg.sandbox.port", matches = "13307")
+class V89FlywayMigrationTest {
+
+    private static final String LEASE_TABLES = "'studio_ai_chat_session','studio_tutor_run','studio_tutor_batch'";
+
+    private String baseUrl(String db) {
+        String url = "jdbc:mysql://127.0.0.1:13307/" + db
+                + "?useUnicode=true&characterEncoding=utf8&allowMultiQueries=true&serverTimezone=Asia/Shanghai";
+        if (url.contains("3306") || !url.startsWith("jdbc:mysql://127.0.0.1:13307/")) {
+            throw new IllegalStateException("拒绝在非 13307 沙箱实例上执行迁移测试：" + url);
+        }
+        return url;
+    }
+
+    private Connection conn(String db) throws Exception {
+        return DriverManager.getConnection(baseUrl(db), "root", "");
+    }
+
+    private Flyway flyway(String db) {
+        return Flyway.configure().dataSource(baseUrl(db), "root", "")
+                .table("studio_flyway_schema_history")
+                .baselineOnMigrate(true).baselineVersion("0")
+                .locations("classpath:db/migration").load();
+    }
+
+    private void importResource(String db, String path) throws Exception {
+        String sql;
+        try (var in = new ClassPathResource(path).getInputStream()) {
+            sql = StreamUtils.copyToString(in, StandardCharsets.UTF_8);
+        }
+        try (Connection c = conn(db); Statement st = c.createStatement()) {
+            st.execute(sql);
+        }
+    }
+
+    private void createDb(String db) throws Exception {
+        assertTrue(db.startsWith("bg_sandbox_"));
+        try (Connection c = DriverManager.getConnection(baseUrl("mysql"), "root", ""); Statement st = c.createStatement()) {
+            st.execute("DROP DATABASE IF EXISTS `" + db + "`");
+            st.execute("CREATE DATABASE `" + db + "` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+        }
+    }
+
+    private void dropDb(String db) throws Exception {
+        try (Connection c = DriverManager.getConnection(baseUrl("mysql"), "root", ""); Statement st = c.createStatement()) {
+            st.execute("DROP DATABASE IF EXISTS `" + db + "`");
+        }
+    }
+
+    @Test
+    void freshBaseline89DoesNotReplayHistoryAndHasLeaseColumnsAndCascadeFk() throws Exception {
+        String db = "bg_sandbox_v89_fresh";
+        createDb(db);
+        try {
+            importResource(db, "db/init/01-schema.sql");
+            importResource(db, "db/init/02-seed.sql");
+            flyway(db).migrate();
+            flyway(db).migrate();
+            try (Connection c = conn(db); Statement st = c.createStatement()) {
+                ResultSet rs = st.executeQuery("SELECT version, type, success FROM studio_flyway_schema_history ORDER BY installed_rank");
+                int rows = 0;
+                while (rs.next()) {
+                    rows++;
+                    assertEquals(1, rs.getInt("success"));
+                    assertEquals("89", rs.getString("version"));
+                    assertEquals("BASELINE", rs.getString("type"));
+                }
+                assertEquals(1, rows, "BASELINE 89 之上不应再执行任何历史迁移");
+                assertEquals("10", scalar(c, "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='" + db
+                        + "' AND TABLE_NAME IN (" + LEASE_TABLES + ") AND COLUMN_NAME IN "
+                        + "('stream_owner','stream_lease_until','stream_heartbeat_at','stream_cancel_requested','lease_owner','lease_until','heartbeat_at')"));
+                assertEquals("3", scalar(c, "SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='" + db
+                        + "' AND TABLE_NAME IN (" + LEASE_TABLES + ") AND INDEX_NAME IN ('idx_acs_stream_lease','idx_tutor_run_lease','idx_tutor_batch_lease')"));
+                // 不引入生成列唯一键，fk_trun_question 的 ON DELETE CASCADE 必须原样保留
+                assertEquals("1", scalar(c, "SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA='" + db
+                        + "' AND CONSTRAINT_NAME='fk_trun_question' AND DELETE_RULE='CASCADE'"));
+                assertEquals("0", scalar(c, "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='" + db
+                        + "' AND TABLE_NAME='studio_tutor_run' AND INDEX_NAME='uk_tutor_run_active_q'"));
+            }
+        } finally {
+            dropDb(db);
+        }
+    }
+
+    @Test
+    void v88HistoryUpgradesV89OnceAndStructureMatchesFresh() throws Exception {
+        String db = "bg_sandbox_v89_upgrade";
+        createDb(db);
+        try {
+            importResource(db, "db/init/01-schema.sql");
+            importResource(db, "db/init/02-seed.sql");
+            String expected;
+            try (Connection c = conn(db)) {
+                expected = structure(c, db);
+            }
+            // 模拟停在 V88 的存量库：移除 V89 新增列与索引并把 BASELINE 回拨到 88
+            try (Connection c = conn(db); Statement st = c.createStatement()) {
+                st.execute("ALTER TABLE studio_ai_chat_session DROP INDEX idx_acs_stream_lease, DROP COLUMN stream_owner, DROP COLUMN stream_lease_until, DROP COLUMN stream_heartbeat_at, DROP COLUMN stream_cancel_requested");
+                st.execute("ALTER TABLE studio_tutor_run DROP INDEX idx_tutor_run_lease, DROP COLUMN lease_owner, DROP COLUMN lease_until, DROP COLUMN heartbeat_at");
+                st.execute("ALTER TABLE studio_tutor_batch DROP INDEX idx_tutor_batch_lease, DROP COLUMN lease_owner, DROP COLUMN lease_until, DROP COLUMN heartbeat_at");
+                st.execute("UPDATE studio_flyway_schema_history SET version='88' WHERE installed_rank=1");
+            }
+            flyway(db).migrate();
+            flyway(db).migrate();
+            try (Connection c = conn(db); Statement st = c.createStatement()) {
+                assertEquals("1", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history WHERE version='89' AND type='SQL' AND success=1"));
+                assertEquals("2", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history"), "重复 migrate 不得产生第二条 V89 记录");
+                assertEquals(expected, structure(c, db), "V88→V89 升级后结构必须与 V89 空库快照逐列逐索引一致");
+            }
+        } finally {
+            dropDb(db);
+        }
+    }
+
+    private String structure(Connection c, String db) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        try (Statement st = c.createStatement()) {
+            ResultSet cols = st.executeQuery("SELECT TABLE_NAME,ORDINAL_POSITION,COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,"
+                    + "IFNULL(COLUMN_DEFAULT,'<NULL>'),EXTRA,COLUMN_COMMENT FROM information_schema.COLUMNS "
+                    + "WHERE TABLE_SCHEMA='" + db + "' AND TABLE_NAME IN (" + LEASE_TABLES + ") "
+                    + "ORDER BY TABLE_NAME,ORDINAL_POSITION");
+            while (cols.next()) {
+                for (int i = 1; i <= 8; i++) sb.append(cols.getString(i)).append('|');
+                sb.append('\n');
+            }
+            ResultSet idx = st.executeQuery("SELECT TABLE_NAME,INDEX_NAME,SEQ_IN_INDEX,IFNULL(COLUMN_NAME,'-'),NON_UNIQUE "
+                    + "FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='" + db
+                    + "' AND TABLE_NAME IN (" + LEASE_TABLES + ") ORDER BY TABLE_NAME,INDEX_NAME,SEQ_IN_INDEX");
+            while (idx.next()) {
+                for (int i = 1; i <= 5; i++) sb.append(idx.getString(i)).append('|');
+                sb.append('\n');
+            }
+        }
+        return sb.toString();
+    }
+
+    private String scalar(Connection c, String sql) throws Exception {
+        try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(sql)) {
+            return rs.next() ? rs.getString(1) : null;
+        }
+    }
+}

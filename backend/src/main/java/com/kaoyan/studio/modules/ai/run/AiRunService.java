@@ -136,6 +136,7 @@ public class AiRunService {
             while (true) {
                 Map<String, Object> run = one("SELECT * FROM studio_ai_run WHERE id=? AND uid=?", runId, uid);
                 if (run == null) return;
+                if (!isLeaseOwner(runId)) return; // 租约已过期或已被其他实例接管：立即停止，不写状态
                 String state = str(run.get("state"));
                 if (AiRunState.WAITING_CONFIRM.name().equals(state)) return;
                 if (bool(run.get("cancel_requested"))) {
@@ -162,6 +163,7 @@ public class AiRunService {
                         advanceRead(runId, uid, auth, scenario, step);
                     }
                 } catch (Exception e) {
+                    if (!isLeaseOwner(runId)) return; // 失去租约后的失败不得覆盖新持有者的运行
                     String msg = e instanceof BizException be ? be.getMessage() : "步骤执行失败";
                     markStep(longVal(step.get("id")), "FAILED", null, AuditRedactor.redactText(msg));
                     markStepOutput(longVal(step.get("id")), null);
@@ -184,6 +186,7 @@ public class AiRunService {
             String err = r == null ? "步骤未返回结果" : r.error();
             throw new BizException(500, err == null ? "步骤执行失败" : err);
         }
+        if (!isLeaseOwner(runId)) return; // 模型读步骤耗时过长导致租约被接管：丢弃迟到输出
         markStep(stepId, "SUCCESS", null, null);
         markStepOutput(stepId, r.output());
         if (r.output().get("retrievalId") != null) {
@@ -270,6 +273,7 @@ public class AiRunService {
     }
 
     private void onWriteExecuted(long runId, long stepId, AiRunScenario.StepDef def, Map<String, Object> result) {
+        if (!isLeaseOwner(runId)) return; // 业务写已由 ActionIntent 幂等保护；旧租约持有者不得覆盖步骤状态
         markStep(stepId, "SUCCESS", null, null);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("intentResult", result == null ? Map.of() : result);
@@ -306,37 +310,49 @@ public class AiRunService {
         if (!AiRunState.WAITING_CONFIRM.name().equals(str(run.get("state")))) {
             throw new BizException(400, "当前运行不在待确认状态");
         }
-        Map<String, Object> step = one("SELECT * FROM studio_ai_run_step WHERE run_id=? AND state='WAITING_CONFIRM' "
-                + "ORDER BY ord LIMIT 1", runId);
-        if (step == null || step.get("intent_id") == null) throw new BizException(400, "未找到待确认的写步骤");
-
-        long stepId = longVal(step.get("id"));
-        long intentId = longVal(step.get("intent_id"));
-        ActionIntentService.Outcome c = intents.confirm(uid, auth, intentId, argsHash);
-        if (c.confirmationToken() == null) {
-            throw new BizException(400, c.error() == null ? "确认失败：" + c.status() : c.error());
-        }
-        AiRunScenario scenario = scenarioOf(runId);
-        AiRunScenario.StepDef def = defOf(scenario, str(step.get("step_key")));
-        Map<String, Object> args = scenario.buildWriteArgs(ctx(runId, uid, auth, scenario), def);
+        // 确认路径在 advance 之前就执行写副作用，必须在本方法内先持有租约（多实例同时确认 CAS 仅一方成功）；
+        // WAITING_CONFIRM 期间平时租约是释放的，认领后覆盖 executeIntent/onWriteExecuted 直到后续 advance 接管。
+        int leased = jdbc.update("UPDATE studio_ai_run SET worker_id=?, "
+                        + "lease_until=DATE_ADD(NOW(3), INTERVAL ? SECOND), heartbeat_at=NOW(3) "
+                        + "WHERE id=? AND uid=? AND state='WAITING_CONFIRM' "
+                        + "AND (lease_until IS NULL OR lease_until < NOW(3) OR worker_id=?)",
+                workerId, LEASE_SECONDS, runId, uid, workerId);
+        if (leased != 1) throw new BizException(409, "该确认请求正在被其他实例处理，请稍后重试");
         try {
-            executeIntent(runId, uid, auth, stepId, def, intentId, c.confirmationToken(), args,
-                    "run-" + runId + "-step-" + stepId);
-        } catch (Exception e) {
-            // 确认后执行失败：落 FAILED 使运行可重试（重试会重新预演新意图并再次请用户确认），不卡在 WAITING_CONFIRM
-            String msg = AuditRedactor.redactText(e.getMessage() == null ? "写步骤执行失败" : e.getMessage());
-            jdbc.update("UPDATE studio_ai_run_step SET state='FAILED', error_msg=? WHERE id=?", msg, stepId);
-            fail(runId, str(step.get("step_key")) + "：" + msg);
-            return detail(uid, runId);
-        }
+            Map<String, Object> step = one("SELECT * FROM studio_ai_run_step WHERE run_id=? AND state='WAITING_CONFIRM' "
+                    + "ORDER BY ord LIMIT 1", runId);
+            if (step == null || step.get("intent_id") == null) throw new BizException(400, "未找到待确认的写步骤");
 
-        updateRun(runId, AiRunState.RUNNING, str(step.get("step_key")), null);
-        if (async) {
-            taskExecutor.execute(() -> advance(runId, uid, auth));
-        } else {
-            advance(runId, uid, auth);
+            long stepId = longVal(step.get("id"));
+            long intentId = longVal(step.get("intent_id"));
+            ActionIntentService.Outcome c = intents.confirm(uid, auth, intentId, argsHash);
+            if (c.confirmationToken() == null) {
+                throw new BizException(400, c.error() == null ? "确认失败：" + c.status() : c.error());
+            }
+            AiRunScenario scenario = scenarioOf(runId);
+            AiRunScenario.StepDef def = defOf(scenario, str(step.get("step_key")));
+            Map<String, Object> args = scenario.buildWriteArgs(ctx(runId, uid, auth, scenario), def);
+            try {
+                executeIntent(runId, uid, auth, stepId, def, intentId, c.confirmationToken(), args,
+                        "run-" + runId + "-step-" + stepId);
+            } catch (Exception e) {
+                // 确认后执行失败：落 FAILED 使运行可重试（重试会重新预演新意图并再次请用户确认），不卡在 WAITING_CONFIRM
+                String msg = AuditRedactor.redactText(e.getMessage() == null ? "写步骤执行失败" : e.getMessage());
+                jdbc.update("UPDATE studio_ai_run_step SET state='FAILED', error_msg=? WHERE id=?", msg, stepId);
+                fail(runId, str(step.get("step_key")) + "：" + msg);
+                return detail(uid, runId);
+            }
+
+            updateRun(runId, AiRunState.RUNNING, str(step.get("step_key")), null);
+            if (async) {
+                taskExecutor.execute(() -> advance(runId, uid, auth));
+            } else {
+                advance(runId, uid, auth);
+            }
+            return detail(uid, runId);
+        } finally {
+            release(runId);
         }
-        return detail(uid, runId);
     }
 
     // ==================== 取消与补偿 ====================
@@ -538,7 +554,17 @@ public class AiRunService {
 
     private void heartbeat(long runId) {
         jdbc.update("UPDATE studio_ai_run SET heartbeat_at=NOW(3), "
-                + "lease_until=DATE_ADD(NOW(3), INTERVAL ? SECOND) WHERE id=? AND worker_id=?", LEASE_SECONDS, runId, workerId);
+                + "lease_until=DATE_ADD(NOW(3), INTERVAL ? SECOND) WHERE id=? AND worker_id=? AND lease_until > NOW(3)", LEASE_SECONDS, runId, workerId);
+    }
+
+    private boolean isLeaseOwner(long runId) {
+        try {
+            Integer c = jdbc.queryForObject("SELECT COUNT(*) FROM studio_ai_run WHERE id=? AND worker_id=? AND lease_until > NOW(3)",
+                    Integer.class, runId, workerId);
+            return c != null && c > 0;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private void release(long runId) {

@@ -9,17 +9,21 @@ server:
         same-site: lax
   compression:
     enabled: true
+  # 多节点滚动重启默认优雅停机，避免直接掐断在途请求
+  shutdown: ${KAOYAN_SERVER_SHUTDOWN:graceful}
 
 spring:
   application:
     name: kaoyan-studio-backend
+  lifecycle:
+    timeout-per-shutdown-phase: ${KAOYAN_SHUTDOWN_TIMEOUT:20s}
   datasource:
     url: jdbc:mysql://${KAOYAN_DB_HOST:127.0.0.1}:${KAOYAN_DB_PORT:3306}/${KAOYAN_DB_NAME:kaoyan}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&rewriteBatchedStatements=true
     username: ${KAOYAN_DB_USER:kaoyan}
     password: ${KAOYAN_DB_PASSWORD:}
     hikari:
-      maximum-pool-size: 16
-      minimum-idle: 2
+      maximum-pool-size: ${KAOYAN_DB_POOL_MAX:16}
+      minimum-idle: ${KAOYAN_DB_POOL_MIN_IDLE:2}
       connection-timeout: 5000
   flyway:
     enabled: true
@@ -37,6 +41,16 @@ spring:
   threads:
     virtual:
       enabled: true
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
 mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true
@@ -70,6 +84,9 @@ logging:
     file: "%d{yyyy-MM-dd HH:mm:ss} %-5level %logger{20} - %msg%n"
 
 kaoyan:
+  # 实例标识：用于响应头 X-Studio-Node、/api/health 与租约令牌前缀；留空自动取主机名
+  node:
+    id: ${KAOYAN_NODE_ID:}
   bootstrap:
     # 全新安装首次启动时创建 owner 账号的密码（已存在 owner 时只做核对提示，不覆盖库内密码）
     owner-password: ${KAOYAN_OWNER_PASSWORD:}
