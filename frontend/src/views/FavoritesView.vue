@@ -13,6 +13,7 @@ import SubjectTag from '@/components/SubjectTag.vue'
 import { favApi, questionApi, bankApi } from '@/api'
 import { useAppStore } from '@/stores/app'
 import { SUBJECT_CODE_OPTIONS, subjectLabel } from '@/utils/subjectScope'
+import { renderSubjectOption } from '@/utils/subjectRender'
 
 /**
  * 收藏模块（从零设计）：
@@ -455,7 +456,7 @@ onMounted(async () => {
             <NInput v-model:value="filters.keyword" size="small" clearable placeholder="搜索题号 / 题干 / 章节，回车检索" style="width: 230px" @keyup.enter="reload(true)" @clear="reload(true)">
               <template #prefix><AppIcon name="Search" :size="13" /></template>
             </NInput>
-            <NSelect v-model:value="filters.subject" size="small" clearable placeholder="全部科目" :options="subjectOptions" style="width: 200px" @update:value="onSubjectFilterChange" />
+            <NSelect v-model:value="filters.subject" size="small" clearable placeholder="全部科目" :options="subjectOptions" :render-label="renderSubjectOption" style="width: 220px" @update:value="onSubjectFilterChange" />
             <NSelect v-model:value="filters.qType" size="small" clearable placeholder="题型" :options="qTypeOptions" style="width: 118px" @update:value="reload(true)" />
             <NSelect v-model:value="filters.chapter" size="small" clearable filterable placeholder="章节" :options="chapterOptions" style="width: 180px" @update:value="reload(true)" />
             <NSelect v-model:value="filters.tagId" size="small" clearable filterable placeholder="标签" :options="tagOptions" style="width: 150px" @update:value="reload(true)" @focus="ensureTags" />

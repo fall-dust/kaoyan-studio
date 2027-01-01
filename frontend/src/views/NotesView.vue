@@ -13,6 +13,7 @@ import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
 import SubjectTag from '@/components/SubjectTag.vue'
 import { noteApi, questionApi, bankApi } from '@/api'
 import { SUBJECT_CODE_OPTIONS, subjectLabel } from '@/utils/subjectScope'
+import { renderSubjectOption } from '@/utils/subjectRender'
 
 /**
  * 笔记模块（从零设计）：
@@ -351,7 +352,7 @@ watch(() => serializeQuery(route.query as Record<string, any>), (q) => {
             <template #prefix><AppIcon name="Search" :size="13" /></template>
           </NInput>
           <NSelect v-model:value="sort" size="small" :options="SORTS" style="width: 140px" @update:value="loadList(true)" />
-          <NSelect v-model:value="subject" size="small" clearable placeholder="全部科目" :options="subjectOptions" style="width: 200px" @update:value="loadList(true)" />
+          <NSelect v-model:value="subject" size="small" clearable placeholder="全部科目" :options="subjectOptions" :render-label="renderSubjectOption" style="width: 220px" @update:value="loadList(true)" />
           <NSelect :value="bankIds" size="small" multiple clearable filterable placeholder="按题库筛选（多选取交集）" :options="bankOptions" style="width: 250px" @update:value="(v: number[] | null) => { bankIds = v || []; loadList(true) }" @focus="ensureBanks" />
           <NTag v-if="bankIds.length" closable type="info" :bordered="false" @close="() => { bankIds = []; loadList(true) }">
             {{ bankIds.length === 1 ? `题库：${selectedBankNames[0]}` : `题库交集：${selectedBankNames.slice(0, 2).join(' ∩ ')}${selectedBankNames.length > 2 ? ` 等 ${selectedBankNames.length} 库` : ''}` }}

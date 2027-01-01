@@ -6,6 +6,7 @@ import {
   NSelect, NSpace, NSpin, NTag, useDialog, useMessage,
 } from 'naive-ui'
 import SegmentedSlider from '@/components/SegmentedSlider.vue'
+import SubjectLabel from '@/components/SubjectLabel.vue'
 import { drillRoundApi, questionApi, studyApi } from '@/api'
 import ArchiveQuestionCard from '@/components/ArchiveQuestionCard.vue'
 import AppEmpty from '@/components/AppEmpty.vue'
@@ -745,7 +746,7 @@ onBeforeUnmount(() => {
           class="drp-subject-card" :class="{ active: queueSubject === s.subjectCode }"
           @click="pickSubject(s.subjectCode)"
         >
-          <div class="drp-subject-name">{{ subjectLabel(s.subjectCode) }}</div>
+          <div class="drp-subject-name"><SubjectLabel :code="s.subjectCode" size="medium" /></div>
           <div class="drp-subject-count">{{ s.count }} 题在池</div>
         </button>
       </div>

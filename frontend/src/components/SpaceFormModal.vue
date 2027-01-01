@@ -7,6 +7,7 @@ import {
 import SegmentedSlider from '@/components/SegmentedSlider.vue'
 import { sysApi } from '@/api'
 import { SUBJECT_CODE_OPTIONS, normalizeSubjectCode } from '@/utils/subjectScope'
+import { renderSubjectOption } from '@/utils/subjectRender'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import IconPicker from '@/components/IconPicker.vue'
@@ -50,11 +51,11 @@ const customEnvRows = ref<{ key: string; value: string }[]>([])
 let baseSettings: Record<string, any> = {}
 
 // env.scope 是科目代码而非空间 code：选项来自科目管理（如 408 / 302 / db / 204）；历史非标准值保留可选以免静默丢失
-const spaceOptions = computed<{ label: string; value: string }[]>(() => {
-  const base: { label: string; value: string }[] = SUBJECT_CODE_OPTIONS.map(o => ({ label: String(o.label), value: String(o.value) }))
+const spaceOptions = computed<{ label: string; value: string; plain?: boolean; code?: string; name?: string }[]>(() => {
+  const base: { label: string; value: string; plain?: boolean; code?: string; name?: string }[] = SUBJECT_CODE_OPTIONS.map(o => ({ label: String(o.label), value: String(o.value) }))
   const cur = normalizeSubjectCode(scopeVal.value)
   if (cur && !base.some(o => o.value === cur)) {
-    base.push({ label: `历史范围值：${cur}`, value: cur })
+    base.push({ label: `历史范围值：${cur}`, value: cur, plain: true })
   }
   return base
 })
@@ -216,6 +217,7 @@ function onDelete() {
           <NSelect
             v-model:value="scopeVal"
             :options="spaceOptions"
+            :render-label="renderSubjectOption"
             clearable
             placeholder="不设置（默认不限定科目）"
             :style="{ width: '100%' }"

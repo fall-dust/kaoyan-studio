@@ -10,7 +10,9 @@ import PackLabelEditor from '@/components/PackLabelEditor.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
 import SubjectTag from '@/components/SubjectTag.vue'
 import { bankApi, sharePackApi } from '@/api'
-import { SUBJECT_CODE_OPTIONS, refreshDictCatalog, subjectLabel, subjectLabelByName } from '@/utils/subjectScope'
+import { SUBJECT_CODE_OPTIONS, refreshDictCatalog, subjectCodeByName, subjectDisplayLabel } from '@/utils/subjectScope'
+import { renderSubjectOption } from '@/utils/subjectRender'
+import SubjectLabel from '@/components/SubjectLabel.vue'
 import { groupBankOptions, bankOptionFilter } from '@/utils/bankOptions'
 import { qTypeLabel, normalizeOptions, optionLetter } from '@/utils/questionOptions'
 import { renderMarkdown } from '@/utils/markdown'
@@ -35,7 +37,17 @@ const sortOptions = [
 ]
 const facets = ref<{ subjects: { name: string; packCount: number }[]; labels: { name: string; color: string; packCount: number }[] }>({ subjects: [], labels: [] })
 /** 共享包快照只存科目名称；能对上本账号科目字典的补上代码，统一走「名称（代码）」 */
-const subjectFilterOptions = computed(() => facets.value.subjects.map(s => ({ label: subjectLabelByName(s.name), value: s.name })))
+const subjectFilterOptions = computed(() => facets.value.subjects.map(s => {
+  const code = subjectCodeByName(s.name)
+  return {
+    // label 保留「名称（代码）」纯文本供 filterable 过滤；视觉由 render-label 渲染成灰色小字代码
+    label: code ? subjectDisplayLabel(s.name, code) : s.name,
+    value: s.name,
+    // 能反查到本账号科目代码时交给 render-label 渲染「名称 + 灰色代码」；查不到则纯文本显示快照名
+    code: code || '',
+    name: s.name,
+  }
+}))
 const hasActiveFilter = computed(() => Boolean(
   keyword.value.trim() || subjectNameFilter.value || labelFilter.value || hideImported.value || sortBy.value !== 'latest'
 ))
@@ -294,9 +306,10 @@ const importPreview = computed(() => {
   const overrideOpt = importOverrideSubject.value
     ? (SUBJECT_CODE_OPTIONS as any[]).find(o => o.value === importOverrideSubject.value)
     : null
+  // 保留原始科目名/代码，展示统一交给 SubjectLabel（名称 + 灰色小字代码）
   const subjectNames = overrideOpt
-    ? [String(overrideOpt.label)]
-    : Array.from(subjectSet).map(n => subjectLabelByName(n))
+    ? [String(overrideOpt.value)]
+    : Array.from(subjectSet)
   const allTags = Array.from(tagMap.values())
   return { subjectNames, tags: allTags.slice(0, 12), extraTagCount: Math.max(0, allTags.length - 12), qCount: items.length }
 })
@@ -616,7 +629,7 @@ onMounted(() => {
           <div class="filter-bar">
             <div class="filter-left">
               <NInput v-model:value="keyword" clearable placeholder="搜索包名、简介、包标签或题干内容" style="flex: 1 1 230px; min-width: 180px; max-width: 360px" @keyup.enter="searchMarket" />
-              <NSelect v-model:value="subjectNameFilter" clearable filterable placeholder="按科目筛选" :options="subjectFilterOptions" style="flex: 0 1 250px; min-width: 170px" />
+              <NSelect v-model:value="subjectNameFilter" clearable filterable placeholder="按科目筛选" :options="subjectFilterOptions" :render-label="renderSubjectOption" style="flex: 0 1 260px; min-width: 180px" />
               <NSelect v-model:value="sortBy" :options="sortOptions" style="width: 136px" />
               <NCheckbox v-model:checked="hideImported" style="white-space: nowrap">只看未引入过的</NCheckbox>
             </div>
@@ -651,7 +664,7 @@ onMounted(() => {
             <div class="pack-body">
               <div class="desc-line" :class="{ 'desc-empty': !p.description }">{{ p.description || '作者暂未填写简介' }}</div>
               <div v-if="p.subjectNames?.length || p.labels?.length" class="tag-row">
-                <NTag v-for="s in (p.subjectNames || []).slice(0, 3)" :key="'s'+s" size="small" type="info" :bordered="false">{{ subjectLabelByName(s) }}</NTag>
+                <NTag v-for="s in (p.subjectNames || []).slice(0, 3)" :key="'s'+s" size="small" type="info" :bordered="false"><SubjectLabel :name="s" :code="subjectCodeByName(s) || undefined" size="tiny" /></NTag>
                 <NTag v-for="l in (p.labels || []).slice(0, 3)" :key="'l'+l.name" size="small" :bordered="false" :color="tagChipColor(l)" class="clickable-label" title="点击按此包标签筛选" @click="toggleLabelFilter(l.name)">{{ l.name }}</NTag>
               </div>
               <div v-if="p.fieldSummary?.tags?.length" class="tag-row tag-subrow">
@@ -732,7 +745,7 @@ onMounted(() => {
           <NSpace vertical :size="10" style="width:100%">
             <NSpace wrap align="center" :size="8">
               <NSelect v-model:value="pickBankId" size="small" clearable filterable :filter="bankOptionFilter" placeholder="输入题库名或分组名搜索（默认：我的本地题目）" :options="pickBankOptions" style="width: 220px" @update:value="loadCandidates" />
-              <NSelect v-model:value="pickSubject" size="small" clearable placeholder="全部科目" :options="SUBJECT_CODE_OPTIONS" style="width: 200px" @update:value="loadCandidates" />
+              <NSelect v-model:value="pickSubject" size="small" clearable placeholder="全部科目" :options="SUBJECT_CODE_OPTIONS" :render-label="renderSubjectOption" style="width: 220px" @update:value="loadCandidates" />
               <NInput v-model:value="pickKw" size="small" clearable placeholder="搜索题干 / 题号" style="width: 190px" @keyup.enter="loadCandidates" />
               <NButton size="small" secondary :loading="candidatesLoading" @click="loadCandidates">查询</NButton>
             </NSpace>
@@ -753,7 +766,7 @@ onMounted(() => {
                 <div style="flex:1; min-width:0">
                   <div class="pick-stem">{{ q.stemBrief || q.qid }}</div>
                   <div class="muted-text" style="margin-top:4px">
-                    <NTag size="tiny" :bordered="false" style="margin-right:6px">{{ q.subjectCode ? subjectLabel(q.subjectCode) : subjectLabelByName(q.subjectName) }}</NTag>
+                    <NTag size="tiny" :bordered="false" style="margin-right:6px"><SubjectLabel :code="q.subjectCode || undefined" :name="q.subjectCode ? undefined : q.subjectName" size="tiny" /></NTag>
                     {{ qTypeLabel(q.qType) }} · {{ q.qid }}<span v-if="q.bookName"> · {{ q.bookName }}</span>
                     <NTag v-for="t in (q.tags || []).slice(0, 4)" :key="t.id" size="tiny" :color="tagChipColor({ color: t.color })" :title="'标签类别：' + (t.categoryName || '')" style="margin-left:4px">{{ t.name }}</NTag>
                   </div>
@@ -789,7 +802,7 @@ onMounted(() => {
             <div class="pack-body">
               <div class="desc-line" :class="{ 'desc-empty': !p.description }">{{ p.description || '暂未填写简介' }}</div>
               <div v-if="p.subjectNames?.length || p.labels?.length" class="tag-row">
-                <NTag v-for="s in (p.subjectNames || []).slice(0, 3)" :key="'s'+s" size="small" type="info" :bordered="false">{{ subjectLabelByName(s) }}</NTag>
+                <NTag v-for="s in (p.subjectNames || []).slice(0, 3)" :key="'s'+s" size="small" type="info" :bordered="false"><SubjectLabel :name="s" :code="subjectCodeByName(s) || undefined" size="tiny" /></NTag>
                 <NTag v-for="l in (p.labels || []).slice(0, 3)" :key="'l'+l.name" size="small" :bordered="false" :color="tagChipColor(l)" class="clickable-label" title="点击按此包标签筛选" @click="toggleLabelFilter(l.name)">{{ l.name }}</NTag>
               </div>
               <div v-if="p.fieldSummary?.tags?.length" class="tag-row tag-subrow">
@@ -887,7 +900,7 @@ onMounted(() => {
                 <NCheckbox v-if="detailData.status === 'PUBLISHED'" :checked="detailCheckedIds.includes(Number(it.itemId))" @update:checked="(v: boolean) => { const id = Number(it.itemId); detailCheckedIds = v ? [...detailCheckedIds, id] : detailCheckedIds.filter(x => x !== id) }" />
                 <div style="flex:1; min-width:0">
                   <NSpace align="center" :size="6" style="margin-bottom:6px">
-                    <SubjectTag size="tiny" :tag-type="it.subject?.tagType || 'info'">{{ subjectLabelByName(it.subject?.name) }}</SubjectTag>
+                    <SubjectTag size="tiny" :tag-type="it.subject?.tagType || 'info'"><SubjectLabel :name="it.subject?.name" :code="subjectCodeByName(it.subject?.name) || undefined" size="tiny" /></SubjectTag>
                     <NTag v-for="t in (it.tags || [])" :key="t.categoryName + '-' + t.name" size="tiny" :color="tagChipColor({ color: t.categoryColor })" :title="'标签类别：' + t.categoryName">{{ t.name }}</NTag>
                     <span class="muted-text">#{{ idx + 1 }} · {{ qTypeLabel(it.qType) }} · 满分 {{ it.body?.maxScore }}</span>
                   </NSpace>
@@ -941,7 +954,7 @@ onMounted(() => {
           <NSelect v-else v-model:value="importBankId" size="small" filterable :filter="bankOptionFilter" :options="localBankOptions" placeholder="输入题库名或分组名搜索我自己的本地题库（不含错题总库）" />
           <div>
             <div class="field-label" style="margin-bottom:4px">统一指定科目（可选，默认按科目名自动匹配/新建）</div>
-            <NSelect v-model:value="importOverrideSubject" size="small" clearable :options="SUBJECT_CODE_OPTIONS" placeholder="自动按名称匹配我的科目，没有则新建" />
+            <NSelect v-model:value="importOverrideSubject" size="small" clearable :options="SUBJECT_CODE_OPTIONS" :render-label="renderSubjectOption" placeholder="自动按名称匹配我的科目，没有则新建" />
           </div>
           <div style="border:1px solid rgba(128,128,128,.18); border-radius:6px; padding:6px 10px">
             <NSpace vertical :size="2">
@@ -952,7 +965,7 @@ onMounted(() => {
               <div>
                 <span class="muted-text">涉及科目：</span>
                 <template v-if="importPreview.subjectNames.length">
-                  <span v-for="n in importPreview.subjectNames" :key="n" class="mini-sub-chip">{{ n }}</span>
+                  <span v-for="n in importPreview.subjectNames" :key="n" class="mini-sub-chip"><SubjectLabel :name="n" :code="subjectCodeByName(n) || undefined" size="tiny" /></span>
                 </template>
                 <span v-else class="muted-text">（随统一指定科目）</span>
               </div>
@@ -1049,7 +1062,7 @@ onMounted(() => {
         <div v-for="(q, i) in selectedList" :key="q.id" style="display:flex; justify-content:space-between; align-items:center; padding:8px 4px; border-bottom:1px solid rgba(128,128,128,.12)">
           <div style="min-width:0; flex:1">
             <div style="font-size:13px">{{ i + 1 }}. {{ q.stemBrief || q.qid }}</div>
-            <div class="muted-text">[{{ q.subjectCode ? subjectLabel(q.subjectCode) : subjectLabelByName(q.subjectName) }}] {{ q.qid }}</div>
+            <div class="muted-text">[<SubjectLabel :code="q.subjectCode || undefined" :name="q.subjectCode ? undefined : q.subjectName" size="tiny" />] {{ q.qid }}</div>
           </div>
           <NButton size="tiny" text type="error" @click="removeSelected(Number(q.id))">移除</NButton>
         </div>

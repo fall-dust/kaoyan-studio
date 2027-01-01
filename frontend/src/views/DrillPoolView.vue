@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NButton, NCard, NEmpty, NSpin, NTag } from 'naive-ui'
 import DrillRoundPanel from '@/components/DrillRoundPanel.vue'
+import SubjectLabel from '@/components/SubjectLabel.vue'
 import { poolApi } from '@/api'
 import { useSpaceEnv } from '@/utils/spaceEnv'
 import { SUBJECT_CODE_OPTIONS, isUserSubject, normalizeSubjectCode } from '@/utils/subjectScope'
@@ -99,7 +100,7 @@ onMounted(loadSummary)
               @click="pickSubject(opt.value)"
             >
               <div class="dpv-subj-top">
-                <span class="dpv-subj-name">{{ opt.label }}</span>
+                <span class="dpv-subj-name"><SubjectLabel :code="opt.value" size="medium" /></span>
               </div>
               <div class="dpv-subj-num">{{ subjectInPoolCount(opt.value) }}</div>
               <div class="dpv-subj-lbl">当前在池错题</div>
@@ -114,7 +115,8 @@ onMounted(loadSummary)
       <div class="dpv-lock-bar">
         <div class="dpv-lock-left">
           <NTag type="primary" size="small" :bordered="true" :color="{ color: 'var(--brand-soft)', textColor: 'var(--brand)', borderColor: 'var(--brand-border)' }">
-            复现科目：{{ legacyViewId ? '本研习卷错题' : SUBJECT_CODE_OPTIONS.find(o => o.value === effectiveSubject)?.label }}
+            <template v-if="legacyViewId">复现科目：本研习卷错题</template>
+            <template v-else>复现科目：<SubjectLabel :code="effectiveSubject" size="tiny" /></template>
           </NTag>
           <span class="dpv-sub">不跨科混刷 · 四态：未复现 / 对 / 错 / 跳过</span>
           <NTag v-if="spaceLockedSubject" size="tiny" :bordered="true" :color="{ color: 'var(--brand-soft)', textColor: 'var(--brand)', borderColor: 'var(--brand-border)' }">科目由当前空间锁定</NTag>

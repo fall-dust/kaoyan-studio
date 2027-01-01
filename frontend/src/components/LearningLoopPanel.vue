@@ -4,6 +4,7 @@ import { NButton, NEmpty, NModal, NProgress, NSpin, NTag, useMessage } from 'nai
 import { aiRunV2Api, learningV2Api } from '@/api'
 import type { AiRunDetail, MasteryItem, StudyPlanDetail, StudyPlanSummary } from '@/api'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
+import SubjectLabel from '@/components/SubjectLabel.vue'
 
 /**
  * 学习闭环面板（切片 4，方案 10.2）：
@@ -303,7 +304,7 @@ onUnmounted(stopPoll)
           <div class="lls-main">
             <div class="lls-left">
               <NTag size="small" :type="tagType(s.status)" :bordered="false" round>{{ s.statusLabel }}</NTag>
-              <strong>{{ s.subjectCode }} · {{ s.chapterName }}</strong>
+              <strong><SubjectLabel :code="s.subjectCode" size="small" /> · {{ s.chapterName }}</strong>
               <span class="lls-score">{{ masteryText(s) }}</span>
               <span v-if="deltaText(s)" class="lls-delta" :class="{ pos: (s.delta || 0) > 0 }">较上次 {{ deltaText(s) }}</span>
             </div>

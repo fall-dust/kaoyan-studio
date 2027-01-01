@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { NTag } from 'naive-ui'
+import SubjectLabel from '@/components/SubjectLabel.vue'
 import { isHexColor, normalizeHexColor, solidTagChipColors } from '@/utils/colorPalette'
-import { normalizeSubjectCode, subjectLabel, SUBJECT_COLORS, SUBJECT_TAG_TYPES } from '@/utils/subjectScope'
+import { normalizeSubjectCode, SUBJECT_COLORS, SUBJECT_TAG_TYPES } from '@/utils/subjectScope'
 
 /**
  * 全站统一科目标签渲染：兼容旧语义枚举（info/success/warning/error）与自定义 Hex 颜色。
- * 传 subjectCode 时从字典缓存读取科目颜色，并自动显示「科目名称（科目代码）」；也可直接传 tagType 显示任意科目标签。
+ * 传 subjectCode 时从字典缓存读取科目颜色，并通过 SubjectLabel 显示「名称 + 灰色小字代码」；
+ * 也可直接传 tagType 显示任意科目标签（此时用默认插槽传入文本）。
  */
 const props = withDefaults(defineProps<{
   tagType?: string | null
@@ -31,7 +33,7 @@ const chipColor = computed(() => solidTagChipColors(normalizeHexColor(raw.value)
 const semanticType = computed<'default' | 'info' | 'success' | 'warning' | 'error'>(() =>
   (['default', 'info', 'success', 'warning', 'error'].includes(raw.value) ? raw.value : 'info') as any,
 )
-const text = computed(() => props.subjectCode ? subjectLabel(props.subjectCode) : '')
+const code = computed(() => normalizeSubjectCode(props.subjectCode))
 </script>
 
 <template>
@@ -41,6 +43,8 @@ const text = computed(() => props.subjectCode ? subjectLabel(props.subjectCode) 
     :type="isHex ? undefined : semanticType"
     :color="isHex ? chipColor : undefined"
   >
-    <slot>{{ text }}</slot>
+    <slot>
+      <SubjectLabel v-if="code" :code="code" :size="size === 'medium' ? 'medium' : 'tiny'" />
+    </slot>
   </NTag>
 </template>

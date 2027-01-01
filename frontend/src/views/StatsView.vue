@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, h, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { NSpin, NTag, NSelect, NButton } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
 import SegmentedSlider from '@/components/SegmentedSlider.vue'
+import SubjectLabel from '@/components/SubjectLabel.vue'
 import * as echarts from 'echarts'
 import { opsApi, dictApi } from '@/api'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
 import LearningLoopPanel from '@/components/LearningLoopPanel.vue'
 import { useSpaceParam, useSpaceEnv, firstQueryStr } from '@/utils/spaceEnv'
 import { normalizeSubjectCode, subjectDisplayLabel, subjectLabel } from '@/utils/subjectScope'
+import { renderSubjectOption } from '@/utils/subjectRender'
 import { useThemeStore } from '@/stores/theme'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -29,7 +31,7 @@ watch(scopeParam, v => {
 })
 
 /** 科目下拉项来自用户「我的科目」字典（含自定义科目），不再写死 408/数二/数据库/英语 */
-const subjectOptions = ref<{ label: string; value: string }[]>([{ label: '全部科目', value: 'all' }])
+const subjectOptions = ref<{ label: string; value: string; code?: string; name?: string }[]>([{ label: '全部科目', value: 'all' }])
 const subjectNameMap = ref<Record<string, string>>({})
 const scopeLabel = computed(() => {
   if (scope.value === 'all') return '全部科目'
@@ -112,6 +114,12 @@ const examSubjectOptions = computed(() => {
   return [...map.entries()].map(([value, label]) => ({ label, value }))
 })
 
+/** 真题专区科目分段控件：标签渲染为「名称 + 灰色小字代码」VNode（字符串 label 仍保留给纯文本上下文） */
+const examSubjectSegItems = computed(() => examSubjectOptions.value.map(o => ({
+  value: o.value,
+  label: h(SubjectLabel, { code: o.value, size: 'small' }),
+})))
+
 const activeExamSubjectLabel = computed(() => {
   if (scope.value !== 'all') return scopeLabel.value
   return examSubjectOptions.value.find(o => o.value === effectiveExamSubject.value)?.label
@@ -150,11 +158,6 @@ function fmtDuration(secRaw: any): string {
   if (sec >= 60) return Math.round(sec / 60) + ' 分钟'
   return sec + ' 秒'
 }
-function subjectShortLabel(code: any): string {
-  const c = String(code || '')
-  return subjectNameMap.value[c] || subjectLabel(c)
-}
-
 const kpis = computed(() => {
   const k = d.value?.kpi || {}
   const f = d.value?.funnel || {}
@@ -529,7 +532,7 @@ async function loadSubjects() {
       // 科目下拉与页内科目名统一展示「名称（代码）」，避免同名科目分不清
       const label = subjectDisplayLabel(s.name, code)
       names[code] = label
-      return { label, value: code }
+      return { label, value: code, code, name: String(s.name || '') }
     }).filter(o => o.value)
     subjectNameMap.value = names
     subjectOptions.value = [{ label: '全部科目', value: 'all' }, ...opts]
@@ -559,7 +562,7 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
       </div>
       <div class="st-head-right">
         <span class="ui-label">科目范围</span>
-        <NSelect :value="scope" :options="subjectOptions" size="small" style="width:240px" @update:value="onScopeChange" />
+        <NSelect :value="scope" :options="subjectOptions" :render-label="renderSubjectOption" size="small" style="width:260px" @update:value="onScopeChange" />
         <NButton
           v-if="scopeFromEnv || (urlScopeExplicit && envScopeDefault && scope !== envScopeDefault)"
           size="tiny" quaternary type="primary"
@@ -587,11 +590,11 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
             <h3>真题与预测专区</h3>
             <span class="muted-sm">{{ scope === 'all' ? '当前范围：全部科目 · 只统计题目扩展字段 exam 标记（PAST 真题 / PREDICT 预测 / MOCK 模拟）' : `当前范围：${activeExamSubjectLabel} · 只统计本科目扩展字段 exam 标记数据，不混入其它科目` }}</span>
           </div>
-          <NTag v-if="scope !== 'all'" type="primary" :bordered="false" round>{{ activeExamSubjectLabel }}</NTag>
+          <NTag v-if="scope !== 'all'" type="primary" :bordered="false" round><SubjectLabel :code="effectiveExamSubject" size="tiny" /></NTag>
           <SegmentedSlider
-            v-else-if="examSubjectOptions.length"
+            v-else-if="examSubjectSegItems.length"
             :model-value="effectiveExamSubject"
-            :items="examSubjectOptions"
+            :items="examSubjectSegItems"
             @update:model-value="onExamSubjectChange"
           />
         </div>
@@ -710,7 +713,7 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
             <div v-for="(t, i) in d?.timeTop || []" :key="t.id" class="tt-row" @click="openQ(t.id)">
               <span class="tt-rank">{{ i + 1 }}</span>
               <div class="tt-body">
-                <NTag v-if="scope === 'all'" size="tiny" type="primary" :bordered="false" style="margin-right:6px">{{ subjectShortLabel(t.subjectCode) }}</NTag>
+                <NTag v-if="scope === 'all'" size="tiny" type="primary" :bordered="false" style="margin-right:6px"><SubjectLabel :code="t.subjectCode" size="tiny" /></NTag>
                 <b>{{ t.qid }}</b>
                 <span class="tt-prev">{{ String(t.preview || '').replace(/<[^>]+>|\$/g, '').slice(0, 50) }}…</span>
               </div>
@@ -725,7 +728,7 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
             <div v-for="(r, i) in d?.recentJudge || []" :key="i" class="tt-row" @click="openQ(r.questionId)">
               <NTag size="small" round :bordered="false" :type="r.isOk ? 'success' : 'error'">{{ r.isOk ? '对' : '错' }}</NTag>
               <div class="tt-body">
-                <NTag v-if="scope === 'all'" size="tiny" type="primary" :bordered="false" style="margin-right:6px">{{ subjectShortLabel(r.subjectCode) }}</NTag>
+                <NTag v-if="scope === 'all'" size="tiny" type="primary" :bordered="false" style="margin-right:6px"><SubjectLabel :code="r.subjectCode" size="tiny" /></NTag>
                 <b>{{ r.qid }}</b> <span class="tt-prev">{{ String(r.judgedAt || '').slice(5, 16).replace('T', ' ') }}</span>
               </div>
               <span class="tt-score">{{ r.score }} / {{ r.maxScore }}</span>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, h, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   NButton, NInput, NSelect, NTag, NSpin, NPagination,
@@ -7,11 +7,12 @@ import {
 } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
 import SegmentedSlider from '@/components/SegmentedSlider.vue'
+import SubjectLabel from '@/components/SubjectLabel.vue'
 import { studyApi } from '@/api'
 import MarkdownView from '@/components/MarkdownView.vue'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
 import { useSpaceParam } from '@/utils/spaceEnv'
-import { SUBJECT_CS408, SUBJECT_DB, SUBJECT_ENGLISH, SUBJECT_MATH, SUBJECT_SCOPE_VALUES, normalizeSubjectCode, subjectLabel } from '@/utils/subjectScope'
+import { SUBJECT_CS408, SUBJECT_DB, SUBJECT_ENGLISH, SUBJECT_MATH, SUBJECT_SCOPE_VALUES, normalizeSubjectCode } from '@/utils/subjectScope'
 
 const route = useRoute()
 const scopeParam = useSpaceParam('scope', '')
@@ -35,10 +36,13 @@ const showDetail = ref(false)
 const previewRow = ref<any | null>(null)
 const showPreview = ref(false)
 
-/** 判分记录按科目筛：四个内置科目与全站同源展示「名称（代码）」，科目代码始终可见 */
-const scopeItems = computed<{ value: JudgeScopeVal; label: string }[]>(() => [
+/** 判分记录按科目筛：四个内置科目与全站同源，名称为主文本、代码为灰色小字 */
+const scopeItems = computed<{ value: JudgeScopeVal; label: any }[]>(() => [
   { value: 'all', label: '全部科目' },
-  ...[SUBJECT_CS408, SUBJECT_MATH, SUBJECT_DB, SUBJECT_ENGLISH].map(c => ({ value: c, label: subjectLabel(c) })),
+  ...[SUBJECT_CS408, SUBJECT_MATH, SUBJECT_DB, SUBJECT_ENGLISH].map(c => ({
+    value: c,
+    label: h(SubjectLabel, { code: c, size: 'small' }),
+  })),
 ])
 const filterItems: { value: 'all' | 'right' | 'wrong' | 'part'; label: string }[] = [
   { value: 'all', label: '全部' },

@@ -8,6 +8,7 @@ import MdEditor from './MdEditor.vue'
 import MarkdownView from './MarkdownView.vue'
 import { optionLetter } from '@/utils/questionOptions'
 import { SUBJECT_CODE_OPTIONS, refreshDictCatalog } from '@/utils/subjectScope'
+import { renderSubjectOption } from '@/utils/subjectRender'
 import { QTYPE_OPTIONS } from '@/utils/questionOptions'
 
 
@@ -273,6 +274,7 @@ async function save() {
               <NSelect
                 v-model:value="form.subjectCode"
                 :options="SUBJECT_CODE_OPTIONS as any"
+                :render-label="renderSubjectOption"
                 clearable
                 placeholder="留空则按参考教材 / 题号自动识别"
               />

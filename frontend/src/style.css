@@ -289,8 +289,14 @@ html[data-theme='dark'] .n-tabs--segment-type .n-tabs-capsule { box-shadow: 0 1p
 }
 
 /* 选择器下拉菜单宽度按选项内容自适应。
-   Naive 的 consistent-menu-width 默认把菜单宽度锁成触发器宽度，长文案（如「应用运行日志（主文件，推荐）」）
+   Naive 的 consistent-menu-width 默认把菜单宽度锁成触发器宽度，长文案（如「软件项目管理 s_775143c888e9」）
    在菜单里只剩省略号、看不全。这里给菜单兜底 min-width: max-content，让选项完整展开；
-   触发器本身放不下时仍应缩文案或加宽，并在该 NSelect 上显式写 :consistent-menu-width="false"。
+   菜单根类名在当前 Naive UI 版本为 .n-base-select-menu（旧版 .n-internal-select-menu 保留兼容）。
+   max-width 兜底避免超长选项把菜单撑出视口；触发器本身放不下时仍应缩文案或加宽，
+   并在该 NSelect 上显式写 :consistent-menu-width="false"。
    单点踩坑记录见 .memory/rules.md「选择器长文案必须完整可见」。 */
-.n-internal-select-menu { min-width: max-content !important; }
+.n-base-select-menu,
+.n-internal-select-menu {
+  min-width: max-content !important;
+  max-width: 92vw;
+}

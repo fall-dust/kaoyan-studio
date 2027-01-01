@@ -7,6 +7,7 @@ import {
   NTooltip, useDialog, useMessage,
 } from 'naive-ui'
 import SegmentedSlider from '@/components/SegmentedSlider.vue'
+import SubjectLabel from '@/components/SubjectLabel.vue'
 import { poolApi, questionApi } from '@/api'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
 import { useSpaceParam } from '@/utils/spaceEnv'
@@ -237,7 +238,7 @@ onMounted(() => { void loadSummary(); void loadList() })
           v-for="opt in SUBJECT_CODE_OPTIONS" :key="opt.value" type="button"
           class="pm-subj-tab" :class="{ active: activeSubject === opt.value }" @click="activeSubject = opt.value"
         >
-          <span>{{ opt.label }}</span>
+          <SubjectLabel :code="opt.value" size="small" />
           <span class="pm-subj-badge">{{ subjCount(opt.value) }}</span>
         </button>
       </div>

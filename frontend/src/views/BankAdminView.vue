@@ -5,6 +5,7 @@ import { NButton, NInput, NSelect, NSpace, NTag, NCheckbox, NModal, NForm, NForm
 import AppEmpty from '@/components/AppEmpty.vue'
 import AppColorPicker from '@/components/AppColorPicker.vue'
 import SubjectTag from '@/components/SubjectTag.vue'
+import SubjectLabel from '@/components/SubjectLabel.vue'
 import { bankApi, questionApi, viewApi, undoApi } from '@/api'
 import { buildViewGroupOptions } from '@/utils/viewScope'
 import type { Bank, BankGroup, QuestionItem, TagCategory, TagItem } from '@/types'
@@ -21,6 +22,7 @@ import { sortByMode, pickSortOptions } from '@/utils/sortItems'
 import { useSortMode } from '@/composables/useSortMode'
 import { useSpaceParam } from '@/utils/spaceEnv'
 import { SUBJECT_CODE_OPTIONS, subjectLabel } from '@/utils/subjectScope'
+import { renderSubjectOption } from '@/utils/subjectRender'
 import { QTYPE_OPTIONS, qTypeLabel } from '@/utils/questionOptions'
 import { useDanger, refreshTick } from '@/composables/useDanger'
 import { useAppStore } from '@/stores/app'
@@ -678,7 +680,7 @@ const viewOptions = computed(() => buildViewGroupOptions(
             <NInput v-model:value="kw" size="small" placeholder="搜题干 / qid / 章节" clearable style="width:230px" @keyup.enter="loadQuestions" @clear="loadQuestions">
               <template #prefix><AppIcon name="Search" :size="13" /></template>
             </NInput>
-            <NSelect v-model:value="subject" size="small" clearable placeholder="全部科目" style="width:200px" :options="subjectOptions" @update:value="onSubjectChange" />
+            <NSelect v-model:value="subject" size="small" clearable placeholder="全部科目" style="width:220px" :options="subjectOptions" :render-label="renderSubjectOption" @update:value="onSubjectChange" />
 
             <NSelect v-model:value="qType" size="small" clearable placeholder="全部题型" style="width:130px" :options="QTYPE_OPTIONS" @update:value="loadQuestions" />
             <NSelect v-model:value="tagId" size="small" clearable filterable placeholder="按标签筛选" style="width:160px" :options="tagOptions" @update:value="loadQuestions" />
@@ -710,7 +712,7 @@ const viewOptions = computed(() => buildViewGroupOptions(
             </NTag>
 
             <SubjectTag v-if="subject" :subject-code="subject" size="small" closable @close="subject = null; onSubjectChange()">
-              科目：{{ subjectLabel(subject) }}（左侧仅显示含此科的题库）
+              科目：<SubjectLabel :code="subject" size="tiny" />（左侧仅显示含此科的题库）
             </SubjectTag>
           </div>
 
@@ -877,7 +879,7 @@ const viewOptions = computed(() => buildViewGroupOptions(
         把勾选的 <b>{{ checkedIds.length }}</b> 道题统一改为下列科目。只改科目标签，不影响题库归属、标签与错题状态；目标科目须已存在于「我的科目」中。
       </p>
       <NFormItem label="目标科目">
-        <NSelect v-model:value="batchSubjectCode" :options="batchSubjectOptions" filterable placeholder="选择目标科目（名称 + 代码）" />
+        <NSelect v-model:value="batchSubjectCode" :options="batchSubjectOptions" :render-label="renderSubjectOption" filterable placeholder="选择目标科目（名称 + 代码）" />
       </NFormItem>
       <div class="muted-sm" style="font-size:12px">需要新科目请先到「我的科目」创建；确认后列表会立即刷新。</div>
       <template #footer>

@@ -1,13 +1,16 @@
 <script setup lang="ts" generic="T extends string | number | boolean | null">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, type FunctionalComponent, type VNodeChild } from 'vue'
 
-/** 分段控件项：value 用于 v-model，label 为显示文案 */
+/** 分段控件项：value 用于 v-model，label 为显示文案（支持 VNode，如科目「名称 + 灰色代码」） */
 type SegItem = {
   value: T
-  label: string
+  label: string | VNodeChild
   title?: string
   disabled?: boolean
 }
+
+/** 字符串或 VNode 标签统一渲染：函数式组件，避免模板插值把 VNode 转成 [object Object] */
+const SegLabel: FunctionalComponent<{ label: string | VNodeChild }> = (props) => props.label
 
 const props = withDefaults(defineProps<{
   items: SegItem[]
@@ -26,7 +29,7 @@ const thumb = reactive({ x: 0, w: 0, ready: false })
 let ro: ResizeObserver | null = null
 
 const activeValue = computed(() => String(props.modelValue))
-const labelKey = computed(() => props.items.map(i => i.label).join('|'))
+const labelKey = computed(() => props.items.map(i => String(i.value)).join('|'))
 
 /** 按当前选中项的真实位置与宽度放置滑块（支持各段文案长度不同的场景） */
 function measure() {
@@ -57,7 +60,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', measure)
 })
 
-watch([() => props.modelValue, labelKey], () => nextTick(measure))
+watch([() => props.modelValue, labelKey, () => props.items], () => nextTick(measure))
 </script>
 
 <template>
@@ -80,7 +83,7 @@ watch([() => props.modelValue, labelKey], () => nextTick(measure))
       :class="['seg-item', { 'is-active': it.value === modelValue, 'is-disabled': disabled || it.disabled }]"
       @click="onPick(it)"
     >
-      {{ it.label }}
+      <SegLabel :label="it.label" />
     </button>
   </div>
 </template>

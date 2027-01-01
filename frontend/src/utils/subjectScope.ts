@@ -11,6 +11,22 @@ export const SUBJECT_MATH = '302'
 export const SUBJECT_DB = 'db'
 export const SUBJECT_ENGLISH = '204'
 
+/**
+ * 内置代码的规范名称：当用户字典里的名称为空、或直接把代码当成名称（如 408 科目的名称也存成 "408"）时兜底，
+ * 保证「名称 + 灰色小字代码」两段都能区分显示，不会出现只有一个裸代码的情况。
+ */
+export const SUBJECT_CANONICAL_NAMES: Record<string, string> = {
+  [SUBJECT_CS408]: '计算机学科专业基础',
+  [SUBJECT_MATH]: '数学（二）',
+  [SUBJECT_DB]: '数据库系统概论',
+  [SUBJECT_ENGLISH]: '英语（二）',
+}
+
+/** 规范名称之外的常见写法别名（如共享包快照里的「计算机学科专业基础综合」），仅用于名称反查代码 */
+const SUBJECT_NAME_ALIASES: Record<string, string> = {
+  计算机学科专业基础综合: SUBJECT_CS408,
+}
+
 /** 历史旧科目代码（math / english / eng）→ 标准代码；只用于兼容旧链接与旧数据，读写一律归一到标准代码 */
 const SUBJECT_CODE_ALIASES: Record<string, string> = {
   eng: SUBJECT_ENGLISH,
@@ -25,24 +41,47 @@ export function normalizeSubjectCode(raw?: string | null): string {
   return SUBJECT_CODE_ALIASES[s] || s
 }
 
+/** 名称归一化比较：去空白、转小写、统一全角括号，用于「名称即代码 / 规范名别名」判定 */
+function normSubjectName(raw?: string | null): string {
+  return String(raw ?? '').trim().toLowerCase().replace(/\s+/g, '').replace(/（/g, '(').replace(/）/g, ')')
+}
+
 /**
- * 全站科目展示唯一格式：名称（代码），如「软件项目管理（s_775143c888e9）」。
- * 名称与代码相同或等价时（如名称与代码都是 408）只显示一次，避免出现「408（408）」。
- * 任何查询/筛选/选择/展示科目的场景都必须经由这里（或 subjectLabel）输出，保证科目代码始终可见。
+ * 取科目展示名称（不含代码）。
+ * 字典名称为空、或名称本身就等于代码（如 408 的名称也存成 "408"）时，回落到内置规范名称；
+ * 自定义代码没有规范名时保留原代码，避免空白。
+ */
+export function subjectNameOf(code?: string | null): string {
+  const c = normalizeSubjectCode(code)
+  if (!c || c === 'all') return c === 'all' ? '全部科目' : ''
+  const raw = String(SUBJECT_NAME_MAP[c] ?? '').trim()
+  if (raw && normSubjectName(raw) !== normSubjectName(c)) return raw
+  return SUBJECT_CANONICAL_NAMES[c] ?? (raw || c)
+}
+
+/**
+ * 全站科目纯文本展示格式：名称（代码），如「软件项目管理（s_775143c888e9）」。
+ * 仅用于 toast、空态文案、按钮等无法嵌入样式的纯文本上下文；
+ * 下拉选项、标签、卡片等视觉元素请使用 SubjectLabel 组件（代码为灰色小字）。
+ * 名称缺失或名称与代码相同时，先回落规范名称，保证代码始终有独立位置。
  */
 export function subjectDisplayLabel(name?: string | null, code?: string | null): string {
   const c = String(code ?? '').trim()
-  const n = String(name ?? '').trim()
-  if (!c) return n
-  if (!n || n.toLowerCase() === c.toLowerCase()) return c
+  if (!c) return String(name ?? '').trim()
+  const rawN = String(name ?? '').trim()
+  const n = rawN && normSubjectName(rawN) !== normSubjectName(c)
+    ? rawN
+    : (SUBJECT_CANONICAL_NAMES[normalizeSubjectCode(c)] ?? rawN)
+  if (!n) return c
+  if (normSubjectName(n) === normSubjectName(c)) return c
   return `${n}（${c}）`
 }
 
 export const SUBJECT_CODE_OPTIONS = reactive<{ label: string; value: string }[]>([
-  { label: subjectDisplayLabel('408', SUBJECT_CS408), value: SUBJECT_CS408 },
-  { label: subjectDisplayLabel('数学（二）', SUBJECT_MATH), value: SUBJECT_MATH },
-  { label: subjectDisplayLabel('数据库', SUBJECT_DB), value: SUBJECT_DB },
-  { label: subjectDisplayLabel('英语（二）', SUBJECT_ENGLISH), value: SUBJECT_ENGLISH },
+  { label: subjectDisplayLabel(SUBJECT_CANONICAL_NAMES[SUBJECT_CS408], SUBJECT_CS408), value: SUBJECT_CS408 },
+  { label: subjectDisplayLabel(SUBJECT_CANONICAL_NAMES[SUBJECT_MATH], SUBJECT_MATH), value: SUBJECT_MATH },
+  { label: subjectDisplayLabel(SUBJECT_CANONICAL_NAMES[SUBJECT_DB], SUBJECT_DB), value: SUBJECT_DB },
+  { label: subjectDisplayLabel(SUBJECT_CANONICAL_NAMES[SUBJECT_ENGLISH], SUBJECT_ENGLISH), value: SUBJECT_ENGLISH },
 ])
 
 export const SUBJECT_SCOPE_VALUES = reactive<string[]>([SUBJECT_CS408, SUBJECT_MATH, SUBJECT_DB, SUBJECT_ENGLISH])
@@ -52,14 +91,16 @@ export const SUBJECT_SCOPE_VALUES = reactive<string[]>([SUBJECT_CS408, SUBJECT_M
  * 用户把「我的科目」删空时用它兜底，保证空间预设的 scope 不会悬空成「选不了科目」的空页。
  */
 const BUILTIN_SUBJECT_LIST: { name: string; code: string }[] = [
-  { name: '408', code: SUBJECT_CS408 },
-  { name: '数学（二）', code: SUBJECT_MATH },
-  { name: '数据库', code: SUBJECT_DB },
-  { name: '英语（二）', code: SUBJECT_ENGLISH },
+  { name: SUBJECT_CANONICAL_NAMES[SUBJECT_CS408], code: SUBJECT_CS408 },
+  { name: SUBJECT_CANONICAL_NAMES[SUBJECT_MATH], code: SUBJECT_MATH },
+  { name: SUBJECT_CANONICAL_NAMES[SUBJECT_DB], code: SUBJECT_DB },
+  { name: SUBJECT_CANONICAL_NAMES[SUBJECT_ENGLISH], code: SUBJECT_ENGLISH },
 ]
 
 /** 当前账号字典：科目代码 → 科目名称（按科目名反查代码用，如共享包快照只保存了科目名称）。 */
-const SUBJECT_NAME_MAP = reactive<Record<string, string>>({})
+const SUBJECT_NAME_MAP = reactive<Record<string, string>>(
+  Object.fromEntries(BUILTIN_SUBJECT_LIST.map(b => [b.code, b.name])),
+)
 
 /** 当前账号「我的科目」里真实存在的代码（不含内置兜底项），用于区分「空间预设科目」与「用户自建科目」。 */
 export const USER_SUBJECT_CODES = reactive<string[]>([])
@@ -86,10 +127,10 @@ export const SUBJECT_COLORS = reactive<Record<string, string>>({
 })
 
 const SUBJECT_LABEL_FALLBACK: Record<string, string> = {
-  [SUBJECT_CS408]: subjectDisplayLabel('408', SUBJECT_CS408),
-  [SUBJECT_MATH]: subjectDisplayLabel('数学（二）', SUBJECT_MATH),
-  [SUBJECT_DB]: subjectDisplayLabel('数据库', SUBJECT_DB),
-  [SUBJECT_ENGLISH]: subjectDisplayLabel('英语（二）', SUBJECT_ENGLISH),
+  [SUBJECT_CS408]: subjectDisplayLabel(SUBJECT_CANONICAL_NAMES[SUBJECT_CS408], SUBJECT_CS408),
+  [SUBJECT_MATH]: subjectDisplayLabel(SUBJECT_CANONICAL_NAMES[SUBJECT_MATH], SUBJECT_MATH),
+  [SUBJECT_DB]: subjectDisplayLabel(SUBJECT_CANONICAL_NAMES[SUBJECT_DB], SUBJECT_DB),
+  [SUBJECT_ENGLISH]: subjectDisplayLabel(SUBJECT_CANONICAL_NAMES[SUBJECT_ENGLISH], SUBJECT_ENGLISH),
 }
 
 /**
@@ -118,15 +159,22 @@ export function subjectLabel(scope?: string | null): string {
   return hit ? hit.label : (SUBJECT_LABEL_FALLBACK[s] || s)
 }
 
-/** 按科目名称反查当前账号字典里的科目代码；名称本身就是代码（如 408 / db）时直接命中。 */
+/** 按科目名称反查当前账号字典里的科目代码；名称本身就是代码（如 408 / db）、规范名或常见别名时均可命中。 */
 export function subjectCodeByName(name?: string | null): string {
   const raw = String(name ?? '').trim()
   if (!raw) return ''
   const lower = raw.toLowerCase()
+  const norm = normSubjectName(raw)
   const byCode = SUBJECT_CODE_OPTIONS.find(o => o.value.toLowerCase() === lower)
   if (byCode) return byCode.value
   for (const [code, nm] of Object.entries(SUBJECT_NAME_MAP)) {
-    if (String(nm || '').trim().toLowerCase() === lower) return code
+    if (normSubjectName(nm) === norm) return code
+  }
+  for (const [code, canonical] of Object.entries(SUBJECT_CANONICAL_NAMES)) {
+    if (normSubjectName(canonical) === norm) return code
+  }
+  for (const [alias, code] of Object.entries(SUBJECT_NAME_ALIASES)) {
+    if (normSubjectName(alias) === norm) return code
   }
   return ''
 }

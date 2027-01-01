@@ -10,6 +10,7 @@ import { useAppStore } from '@/stores/app'
 import { parseEnvFromSettings } from '@/utils/spaceEnv'
 import { passwordPolicyError } from '@/utils/passwordPolicy'
 import { SUBJECT_CODE_OPTIONS, normalizeSubjectCode, refreshDictCatalog, subjectLabel } from '@/utils/subjectScope'
+import { renderSubjectOption } from '@/utils/subjectRender'
 import { groupPermissions, permissionLabel, PERMISSION_SHORT_LABELS, type PermissionCatalogItem } from '@/utils/permissionCatalog'
 import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '@/components/AppIcon.vue'
@@ -81,11 +82,12 @@ const targetRegionOptions = [
 // 备考科目选项统一来自「科目管理」（studio_subject_dict，由 refreshDictCatalog 刷新 SUBJECT_CODE_OPTIONS）；
 // 已选值若在科目管理里已不存在，补一项保底显示，避免静默丢值
 const subjectOptions = computed(() => {
-  const list = SUBJECT_CODE_OPTIONS.map(o => ({ label: o.label, value: o.value }))
+  const list: { label: string; value: string; plain?: boolean; code?: string; name?: string }[] =
+    SUBJECT_CODE_OPTIONS.map(o => ({ label: o.label, value: o.value }))
   const known = new Set(list.map(o => o.value))
   for (const raw of (Array.isArray(form.subjects) ? form.subjects : [])) {
     const code = normalizeSubjectCode(raw)
-    if (code && !known.has(code)) list.push({ label: `${subjectLabel(code)}（科目管理中已不存在）`, value: code })
+    if (code && !known.has(code)) list.push({ label: `${subjectLabel(code)}（科目管理中已不存在）`, value: code, plain: true })
   }
   return list
 })
@@ -641,7 +643,7 @@ async function revokeCancel() {
                 <NInputNumber v-model:value="form.dailyGoalQs" :min="0" :max="100000" :step="5" :precision="0" clearable placeholder="如：60" class="pc-full-ctrl" />
               </NFormItem>
               <NFormItem label="备考科目（来自科目管理）" class="pc-span2">
-                <NSelect v-model:value="form.subjects" :options="subjectOptions" multiple filterable clearable placeholder="选择当前备考科目（可多选）" />
+                <NSelect v-model:value="form.subjects" :options="subjectOptions" :render-label="renderSubjectOption" multiple filterable clearable placeholder="选择当前备考科目（可多选）" />
               </NFormItem>
             </div>
           </NForm>
