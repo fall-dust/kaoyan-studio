@@ -126,7 +126,7 @@ Docker 不可用时可直接跑 jar + systemd + 系统 Nginx：
 
 run 记录：`https://github.com/fall-dust/kaoyan-studio/actions/workflows/deploy-build.yml`。
 
-最近一次全绿：run `53120697113`（commit `d681247`，job 152s），12 个步骤里 10 个执行成功、2 个 `if: failure()` 的诊断步骤按预期跳过。
+最近一次全绿：run `53121411450`（commit `ecb24df`），`build-and-smoke` 169s、`bootstrap-smoke` 129s，两个 job 里除 `if: failure()` 的诊断步骤外全部执行成功。
 
 | 项 | 状态 | 依据 |
 | --- | --- | --- |
