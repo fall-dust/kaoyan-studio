@@ -327,6 +327,7 @@ public class StudyService {
                 note = "图片选择按字母判分：识别选项 " + letters + "，标准答案 " + std + (ok ? "，正确。" : "，错误。")
                         + "（AI 仅识别字母，程序判分）";
                 review.putAll(ai);
+                review.put("modelRawScore", ai.get("score")); // 模型原始分仅存档审计，绝不作为客观题得分
                 review.put("recognizedAnswer", letters);
             } else {
                 ok = gradeChoice(textOnly, ansMd, anaMd);
@@ -367,6 +368,7 @@ public class StudyService {
                 ok = got >= maxScore - 0.0001;
                 note = "图片填空按空判分：识别为 " + shown + "，正确比例 " + Math.round(ratio * 100) + "%（AI 仅识别作答内容，程序判分）\n\n参考答案：" + ansMd;
                 review.putAll(ai);
+                review.put("modelRawScore", ai.get("score")); // 模型原始分仅存档审计，绝不作为客观题得分
                 review.put("fillRatio", ratio);
                 review.put("recognizedFill", blanksList != null ? blanksList : shown);
             } else {

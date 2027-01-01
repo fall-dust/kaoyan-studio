@@ -54,7 +54,9 @@ public class AiService {
             }
             if (query.isBlank()) return systemPrompt;
             KbContextService.Context ctx = kbContextService.build("GRADE", query, 700);
-            return ctx.empty() ? systemPrompt : systemPrompt + "\n\n" + ctx.promptText();
+            if (ctx.empty()) return systemPrompt;
+            return systemPrompt + "\n\n" + ctx.promptText()
+                    + "\n\n【判卷硬约束】上述知识材料仅作背景补充与讲解参考；判分必须严格以本题官方参考答案、标准选项与评分规则为准，知识材料不得覆盖或改变官方答案与判分程序。";
         } catch (Exception e) {
             return systemPrompt;
         }
@@ -369,6 +371,7 @@ public class AiService {
         vars.put("subjectCode", q.getSubjectCode());
         PromptService.RenderedPrompt rp = promptService.render(slot, vars);
         String sys = withKbForGrade(rp.system(), q);
+        boolean kbUsed = !sys.equals(rp.system());
         String prompt = rp.user();
         AiEngine.RichCallOptions opts = new AiEngine.RichCallOptions(8192, "medium", null, 180, GRADING_TEMPERATURE, 0);
         AiEngine.RichChatResult rr;
@@ -409,6 +412,7 @@ public class AiService {
         m.put("promptSlot", slot);
         m.put("promptVersionId", rp.versionId());
         m.put("promptVersionNo", rp.versionNo());
+        m.put("knowledgeUsed", kbUsed);
         m.put("rawText", out);
         return m;
     }
@@ -466,9 +470,12 @@ public class AiService {
         PromptService.RenderedPrompt rp = promptService.render("drill_vision", vars);
         double max = q.getMaxScore() == null ? 10 : q.getMaxScore().doubleValue();
         AiEngine.RichCallOptions opts = new AiEngine.RichCallOptions(4096, "low", null, 90, GRADING_TEMPERATURE, 0);
+        String gradeSys = withKbForGrade(rp.system(), q);
+        boolean kbUsed = !gradeSys.equals(rp.system());
         String out;
+        AiEngine.RichChatResult rr;
         try {
-            AiEngine.RichChatResult rr = engine.callGradingJson(withKbForGrade(rp.system(), q), rp.user(), images, opts);
+            rr = engine.callGradingJson(gradeSys, rp.user(), images, opts);
             out = requireGradingContent(rr, "AI 看图识别作答");
         } catch (BizException e) {
             throw e;
@@ -502,6 +509,11 @@ public class AiService {
         } else {
             m.remove("blanks");
         }
+        m.put("model", rr.model());
+        m.put("temperature", GRADING_TEMPERATURE);
+        m.put("promptSlot", "drill_vision");
+        m.put("promptVersionId", rp.versionId());
+        m.put("knowledgeUsed", kbUsed);
         m.put("rawText", out);
         return m;
     }

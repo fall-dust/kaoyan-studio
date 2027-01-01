@@ -4,13 +4,13 @@
 
 | 文件 | 内容 | 是否可重复执行 |
 | --- | --- | --- |
-| `01-schema.sql` | **V87 基线结构快照**：80 张 `studio_*` 业务表 + `studio_flyway_schema_history`（含 `BASELINE 87` 记录）。不含任何业务数据、账号、密钥；`AUTO_INCREMENT` 计数器已剔除 | 否（仅用于空库） |
+| `01-schema.sql` | **V88 基线结构快照**：85 张 `studio_*` 业务表 + `studio_flyway_schema_history`（含 `BASELINE 88` 记录）。不含任何业务数据、账号、密钥；`AUTO_INCREMENT` 计数器已剔除 | 否（仅用于空库） |
 | `02-seed.sql` | 4 个角色（ADMIN / LEARNER / OWNER 三个业务内置角色 + 受保护的系统角色 GATE）、15 项权限（`code/grp/label/descr/detail` 五列，含 Markdown 能力说明）、39 条角色-权限关系、1 条系统参数默认值（`account.cancel.cooling-days=3`，与 V76 历史升级路径一致） | 是（`INSERT IGNORE`） |
 
 ## 与迁移链的关系
 
-- `01-schema.sql` 末尾写入 `studio_flyway_schema_history` 的 `BASELINE 87` 记录，后端启动时 Flyway 只继续执行 **V88 及以后**的迁移，不会重跑 V1..V87。
-- 迁移文件共 76 个（V1..V87），其中 V10–V20 是历史上合并后删除的空号，不影响基线跳过逻辑。
+- `01-schema.sql` 末尾写入 `studio_flyway_schema_history` 的 `BASELINE 88` 记录，后端启动时 Flyway 只继续执行 **V89 及以后**的迁移，不会重跑 V1..V88。
+- 迁移文件共 77 个（V1..V88），其中 V10–V20 是历史上合并后删除的空号，不影响基线跳过逻辑。
 - 基线版本号必须与「已应用的最新迁移版本」一致；两者不一致时，空库会重复执行已有迁移或漏掉结构。
 
 ## 初始化步骤
@@ -29,7 +29,7 @@ SOURCE backend/src/main/resources/db/init/02-seed.sql;
 
 3. 设置环境变量 `KAOYAN_OWNER_PASSWORD`（8–64 位且同时包含字母与数字）后启动后端。首次启动会自动：
 
-- 识别基线 87，跳过 V1..V87，仅执行未来新增的 V88+；
+- 识别基线 88，跳过 V1..V88，仅执行未来新增的 V89+；
 - 用 `KAOYAN_OWNER_PASSWORD` 创建 `owner` 账号并绑定 `OWNER` 角色（已存在 `owner` 时不覆盖既有密码）；
 - 播种默认子系统/菜单、AI 提示词模板、每日一句真实语录库等运行期基础数据。
 
@@ -37,12 +37,19 @@ SOURCE backend/src/main/resources/db/init/02-seed.sql;
 
 ## 维护约定（强制）
 
-1. **任何表结构迁移落地后同步快照**：新增 `V87__xxx.sql` 之类的迁移并应用后，必须重新从生产库导出 `01-schema.sql`，并把末尾 `INSERT INTO studio_flyway_schema_history` 里的 `version` 改成该迁移版本号；`README`、`docs/architecture.md`、根 `README.md` 中涉及表数/迁移数/baseline 的描述一并更新。纯数据迁移虽不改结构，也必须把 baseline 号推进到该版本（本文件「最近一次同步」记录即按此执行）。
+1. **任何表结构迁移落地后同步快照**：新增 `V89__xxx.sql` 之类的迁移并应用后，必须重新从生产库导出 `01-schema.sql`，并把末尾 `INSERT INTO studio_flyway_schema_history` 里的 `version` 改成该迁移版本号；`README`、`docs/architecture.md`、根 `README.md` 中涉及表数/迁移数/baseline 的描述一并更新。纯数据迁移虽不改结构，也必须把 baseline 号推进到该版本（本文件「最近一次同步」记录即按此执行）。
 2. **快照只含结构**：导出用 `mysqldump --no-data`，并剔除 `AUTO_INCREMENT=n`；不要带数据、账号、密钥或上传文件。
 3. **种子保持幂等**：`02-seed.sql` 全部用 `INSERT IGNORE`，重复执行不报错；权限字典文案的唯一权威是迁移（V66 起）+ 本种子双写，由 `PermissionSemanticCatalogTest` 锁定一致。
 4. **改了初始化文件要实测**：空库导入 → 结构与生产库逐表逐列逐索引对比 → 启动后端 → `/api/health` 与 owner 登录通过。
 
-## 最近一次同步（2027-01-01，V86 → V87）
+## 最近一次同步（2027-01-01，V87 → V88）
+
+- 切片 4 新增 `V88__learning_loop_trace_eval.sql` 五张表：`studio_ai_mastery_state`（证据化知识点学习状态，`mastery_score` 可空，`uk_mastery_uid_kp(uid,kp_key)` 保证同知识点 UPSERT 非快照堆积）、`studio_ai_study_plan` / `studio_ai_study_plan_item`（用户确认后才生效的学习计划与推荐题，`uk_plan_uid_run` 运行级幂等，子表外键 `ON DELETE CASCADE`）、`studio_ai_grade_trace`（判卷追踪：64 位题目快照哈希、模型/提示词版本/知识开关、模型原始分 `ai_raw_score` 与最终分 `final_score` 分离、主观自检一致性）、`studio_ai_eval_run`（离线评测真实指标与用例明细）。`01-schema.sql` 加入同构五张表（去掉 `IF NOT EXISTS`）并把 baseline 推进到 `BASELINE 88`，业务表 80→85，全库外键 41→42。
+- 双路径对账：13307 独立沙箱对比 **V88 空库导入快照**与 **V86 模拟存量库依次执行 V87+V88 迁移后**的库，全库列/索引/外键零差异，均为 **85 张业务表 / 966 列 / 402 个索引字段项 / 42 个外键 / 8 个 CHECK**。`V88FlywayMigrationTest` 覆盖空库 BASELINE 88 不重跑历史迁移与 V87→V88 升级只执行一次 V88；`V64FlywayMigrationTest` / `V70MigrationSandboxTest` / `V86FlywayMigrationTest` / `V87FlywayMigrationTest` 基线断言同步到 88；`AccountCancelService` 与 `AccountCancelUnitTest` 注销清理合同纳入 5 张新表（先删 `studio_ai_study_plan_item` 再删 `studio_ai_study_plan`）。
+- 契约测试与全量回归实测（2027-01-01，沙箱 MySQL `127.0.0.1:13307`）：新增 `LearningLoopMySqlTest`（5 例）与 `Slice4ContractsMySqlTest`（7 例）共 12 例，连同 `V88FlywayMigrationTest`（2 例）与注销合同测试同步更新；全量 `mvn package -Dspring-boot.repackage.skip=true -Dkaoyan.bg.sandbox.port=13307` 结果 **Tests run: 387, Failures: 0, Errors: 0, Skipped: 47**（BUILD SUCCESS），前端 `npm run typecheck` 与 `npm run build` 均通过。
+- 独立实例冒烟实测（2027-01-01）：空库 `ks_smoke_v88` 导入 `01-schema.sql` + `02-seed.sql` 后启动 Spring Boot（端口 `18788`，9.27s 启动完成，Flyway 跳过 V1..V88），完成 29 项 HTTP 断言全部通过：未登录 401 → CSRF + owner 登录 → 掌握度重算/复评/程序诊断（薄弱项回链 4 条作答证据 `itemId/sessionId/questionId`）→ 离线评测（`OBJECTIVE_GRADING` 7/7、`modelScorePollutionCount=0`，`CAPABILITY_SAFETY` `confirmBypassCount=0` 且 `securityTargetZeroMet=true`）→ `question_import` 预演 `WAITING_CONFIRM` 零写入、错误 `argsHash` 400、确认后仅 2 道合法题入库（跳过 2 道非法题）、持久库重复候选跨运行去重 → `study_plan` 预演零计划写入、确认后 ACTIVE 生效且 `resultRef=plan:<id>`、计划项带 `reason`/`evidence` → 统一门面 `run-handles` 投影与终态 `cancel` 幂等正常 → `/traces?runId=` 返回 `steps/modelCalls/actionIntents` 统一追踪视图。冒烟后实例已停止、`ks_smoke_v88` 已删除。
+
+## 历史同步：V86 → V87
 
 - 切片 3 新增 `V87__ai_run_runtime.sql`：`studio_ai_run`（运行状态机、`schema_version` 门禁、`uk_air_uid_idem` 创建幂等、`worker_id`/`lease_until`/`heartbeat_at` 数据库租约、`result_ref` 结果定位）、`studio_ai_run_step`（受控步骤、`uk_airs_run_ord`、`intent_id` 关联 ActionIntent、`args_hash` 参数哈希）、`studio_ai_run_event`（全局自增 `id` 作 `GET /events?since` 断线恢复游标，`idx_aire_run(run_id, id)`）。`01-schema.sql` 加入同构三张表并把 baseline 推进到 `BASELINE 87`，业务表 77→80。
 - 双路径对账：13307 独立沙箱重建 **V87 空库**（`01-schema.sql`+`02-seed.sql`）与 **V86 存量升级库**（移除 V87 三表、BASELINE 回拨 86 后执行 V87），全库逐表、列、索引、外键零差异，均为 **80 张业务表 / 891 列 / 379 个索引字段项 / 41 个外键**。`V87FlywayMigrationTest` 覆盖空库不重跑历史迁移、V86→V87 只执行一次且结构逐列逐索引一致；`V64FlywayMigrationTest` / `V70MigrationSandboxTest` / `V86FlywayMigrationTest` 基线断言同步到 87；`AccountCancelService` 与 `AccountCancelUnitTest` 注销清理合同同步纳入三张新表（先删子表后删主表）。

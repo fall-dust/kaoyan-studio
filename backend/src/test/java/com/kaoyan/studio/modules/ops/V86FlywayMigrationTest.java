@@ -83,7 +83,7 @@ class V86FlywayMigrationTest {
                 while (rs.next()) {
                     rows++;
                     assertEquals(1, rs.getInt("success"));
-                    assertEquals("87", rs.getString("version"));
+                    assertEquals("88", rs.getString("version"));
                     assertEquals("BASELINE", rs.getString("type"));
                 }
                 assertEquals(1, rows, "当前基线之上不应再执行任何历史迁移");
@@ -117,8 +117,9 @@ class V86FlywayMigrationTest {
             try (Connection c = conn(db)) {
                 expected = structure(c, db);
             }
-            // 模拟停在 V85 的存量库：移除 V86 与后续 V87 的结构变更并把 BASELINE 回拨；migrate 应依次补齐 V86、V87
+            // 模拟停在 V85 的存量库：移除 V86 与后续 V87/V88 的结构变更并把 BASELINE 回拨；migrate 应依次补齐 V86、V87、V88
             try (Connection c = conn(db); Statement st = c.createStatement()) {
+                st.execute("DROP TABLE IF EXISTS studio_ai_study_plan_item, studio_ai_study_plan, studio_ai_mastery_state, studio_ai_grade_trace, studio_ai_eval_run");
                 st.execute("DROP TABLE IF EXISTS studio_ai_run_event, studio_ai_run_step, studio_ai_run");
                 st.execute("DROP TABLE IF EXISTS studio_kb_retrieval_item, studio_kb_retrieval, studio_kb_index_job, "
                         + "studio_kb_outbox, studio_kb_vector, studio_kb_document_revision");
@@ -133,7 +134,7 @@ class V86FlywayMigrationTest {
             try (Connection c = conn(db); Statement st = c.createStatement()) {
                 assertEquals("1", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history WHERE version='86' AND type='SQL' AND success=1"));
                 assertEquals("1", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history WHERE version='87' AND type='SQL' AND success=1"));
-                assertEquals("3", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history"), "重复 migrate 不得产生重复迁移记录（85基线+86+87）");
+                assertEquals("4", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history"), "重复 migrate 不得产生重复迁移记录（85基线+86+87+88）");
                 assertEquals(expected, structure(c, db), "升级后 V86 结构必须与 V86 空库快照逐列逐索引一致");
             }
         } finally {

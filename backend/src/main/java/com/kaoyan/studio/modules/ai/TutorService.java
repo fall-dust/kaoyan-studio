@@ -1261,15 +1261,49 @@ public class TutorService {
                                                  String sys, String p, List<String> imageUrls, boolean jsonMode) {
         long sid = stepCurrentId(runId, stepKey);
         jdbc.update("UPDATE studio_tutor_step SET reasoning_text=NULL, raw_output_text=NULL, finish_reason=NULL, error_msg=NULL WHERE id=?", sid);
-        AiEngine.RichChatResult res = engine.callRichStream(cfg, sys, p, imageUrls, jsonMode,
-                (reasonSoFar, contentSoFar) -> {
-                    try {
-                        jdbc.update("UPDATE studio_tutor_step SET reasoning_text=?, raw_output_text=?, model=? WHERE id=?",
-                                reasonSoFar, contentSoFar, cfg.model(), sid);
-                    } catch (Exception ignored) { /* 单帧快照写入失败不中断模型流，下一步完成时仍会完整落库 */ }
-                },
-                () -> isRunCancelRequested(runId));
-        return res;
+        long callStart = System.currentTimeMillis();
+        String traceId = java.util.UUID.randomUUID().toString();
+        try {
+            AiEngine.RichChatResult res = engine.callRichStream(cfg, sys, p, imageUrls, jsonMode,
+                    (reasonSoFar, contentSoFar) -> {
+                        try {
+                            jdbc.update("UPDATE studio_tutor_step SET reasoning_text=?, raw_output_text=?, model=? WHERE id=?",
+                                    reasonSoFar, contentSoFar, cfg.model(), sid);
+                        } catch (Exception ignored) { /* 单帧快照写入失败不中断模型流，下一步完成时仍会完整落库 */ }
+                    },
+                    () -> isRunCancelRequested(runId));
+            recordTutorLedger(traceId, runId, stepKey, cfg, res, imageUrls != null && !imageUrls.isEmpty(),
+                    "OK", null, System.currentTimeMillis() - callStart);
+            return res;
+        } catch (Exception e) {
+            String msg = e.getMessage() == null ? "" : e.getMessage();
+            String lower = msg.toLowerCase(java.util.Locale.ROOT);
+            String cat = (lower.contains("timeout") || lower.contains("timed out") || msg.contains("超时")
+                    || lower.contains("connection reset")) ? "OUTCOME_UNKNOWN" : "FAILED";
+            recordTutorLedger(traceId, runId, stepKey, cfg, null, imageUrls != null && !imageUrls.isEmpty(),
+                    cat, cat, System.currentTimeMillis() - callStart);
+            throw e;
+        }
+    }
+
+    /** 切片 4（方案 10.4）：精讲保留原 DAG 与流式机制，仅把模型调用纳入统一模型调用台账以便端到端追踪。 */
+    private void recordTutorLedger(String traceId, long runId, String stepKey, AiEngine.ProviderConfig cfg,
+                                   AiEngine.RichChatResult res, boolean vision, String outcome, String errCat, long latencyMs) {
+        try {
+            String uid = null;
+            try {
+                List<String> u = jdbc.queryForList("SELECT uid FROM studio_tutor_run WHERE id=?", String.class, runId);
+                if (!u.isEmpty()) uid = u.get(0);
+            } catch (Exception ignored) { }
+            jdbc.update("INSERT INTO studio_ai_model_call_ledger(trace_id, run_id, step_id, uid, purpose, provider_ref, model, "
+                            + "required_capabilities, privacy_class, finish_reason, error_category, outcome, latency_ms, vision_used) "
+                            + "VALUES(?,?,?,?, 'TUTOR', ?, ?, ?, 'PRIVATE', ?, ?, ?, ?, ?)",
+                    traceId, String.valueOf(runId), stepKey, uid, cfg.id(), res != null && res.model() != null ? res.model() : cfg.model(),
+                    vision ? "TEXT,VISION" : "TEXT", res != null ? res.finishReason() : null, errCat, outcome,
+                    (int) Math.max(0, latencyMs), vision ? 1 : 0);
+        } catch (Exception ignored) {
+            // 台账写入失败不得影响精讲主链路
+        }
     }
 
     /**

@@ -3,8 +3,8 @@
 -- 对应 Flyway 版本：V87（69 张基线业务表 + V85 新增 2 张 + V86 新增 6 张 + V87 新增 3 张 = 80 张业务表，外加 studio_flyway_schema_history）
 -- 用途：全新空库首次建表（一键导入），替代从 V1 起逐版执行历史迁移脚本。
 -- 说明：
---   1. 本文件末尾写入 Flyway baseline 记录（version = 87），
---      后端启动时 Flyway 会跳过 V1..V87，后续新增的 V88+ 迁移仍会正常执行。
+--   1. 本文件末尾写入 Flyway baseline 记录（version = 88），
+--      后端启动时 Flyway 会跳过 V1..V88，后续新增的 V89+ 迁移仍会正常执行。
 --   2. 仅包含表结构，不包含任何业务数据、账号、密钥或上传文件；
 --      自增计数器（AUTO_INCREMENT=n）已剔除，避免空库带上生产库的行数痕迹；
 --      系统角色/权限种子见同目录 02-seed.sql；owner 账号由后端首次启动按
@@ -2048,10 +2048,115 @@ CREATE TABLE `studio_ai_run_event` (
   KEY `idx_aire_run` (`run_id`,`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI 运行事件流（GET /events?since=事件id 断线恢复）';
 
+CREATE TABLE `studio_ai_mastery_state` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `uid` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `kp_key` varchar(160) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '知识点键：subject_code:chapter_name（空章节归入综合）',
+  `subject_code` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `chapter_name` varchar(120) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `attempts` int NOT NULL DEFAULT '0' COMMENT '已判分作答次数',
+  `question_count` int NOT NULL DEFAULT '0' COMMENT '涉及去重题目数',
+  `correct_cnt` int NOT NULL DEFAULT '0',
+  `avg_score_ratio` decimal(6,4) DEFAULT NULL COMMENT '观测平均得分率（仅描述，不作掌握度）',
+  `mastery_score` decimal(6,2) DEFAULT NULL COMMENT '程序掌握度 0-100；证据不足为 NULL',
+  `prev_mastery_score` decimal(6,2) DEFAULT NULL COMMENT '上一次重算/复评的掌握度',
+  `status` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'INSUFFICIENT' COMMENT 'INSUFFICIENT/WEAK/STEADY/MASTERED',
+  `confidence` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'LOW' COMMENT 'LOW/MEDIUM/HIGH',
+  `evidence_json` json DEFAULT NULL COMMENT '证据链：[{questionId,sessionId,itemId,got,max,isOk,judgedAt,qType,stemBrief}]',
+  `ai_summary` text COLLATE utf8mb4_unicode_ci COMMENT 'AI 诊断解释（引用经程序核验，不覆盖程序掌握度）',
+  `ai_summary_at` datetime(3) DEFAULT NULL,
+  `version` bigint NOT NULL DEFAULT '1',
+  `last_review_at` datetime(3) DEFAULT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_mastery_uid_kp` (`uid`,`kp_key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='证据化知识点学习状态（程序计算、随新证据更新）';
+
+CREATE TABLE `studio_ai_study_plan` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `uid` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `run_id` bigint DEFAULT NULL COMMENT '来源 AI 运行 id（确认重放按 run_id 幂等复用）',
+  `title` varchar(200) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `goal` varchar(500) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `state` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'ACTIVE' COMMENT 'ACTIVE/SUPERSEDED/COMPLETED/CANCELLED',
+  `item_count` int NOT NULL DEFAULT '0',
+  `diagnosis_json` json DEFAULT NULL COMMENT '确认时的诊断与证据摘要快照',
+  `confirmed_at` datetime(3) DEFAULT NULL,
+  `version` bigint NOT NULL DEFAULT '1',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_plan_uid_run` (`uid`,`run_id`),
+  KEY `idx_plan_uid_state` (`uid`,`state`,`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户确认生效的学习计划';
+
+CREATE TABLE `studio_ai_study_plan_item` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `plan_id` bigint NOT NULL,
+  `question_id` bigint NOT NULL,
+  `kp_key` varchar(160) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `reason` varchar(500) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '' COMMENT '为什么推荐（引用真实观测指标）',
+  `evidence_json` json DEFAULT NULL COMMENT '使用了哪些证据（questionIds/itemIds/指标）',
+  `priority` int NOT NULL DEFAULT '0',
+  `status` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING/DONE/SKIPPED',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_plan_item_q` (`plan_id`,`question_id`),
+  KEY `idx_plan_item_kp` (`kp_key`),
+  CONSTRAINT `fk_plan_item_plan` FOREIGN KEY (`plan_id`) REFERENCES `studio_ai_study_plan` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='学习计划练习推荐项（含理由与证据链）';
+
+CREATE TABLE `studio_ai_grade_trace` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `trace_id` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `uid` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `question_id` bigint NOT NULL,
+  `session_id` bigint DEFAULT NULL,
+  `question_qrev` bigint NOT NULL DEFAULT '1',
+  `question_snapshot_hash` char(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '题目版本/题干/官方答案/满分快照 SHA-256',
+  `grading_kind` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'CHOICE_TEXT/CHOICE_IMAGE/FILL_TEXT/FILL_IMAGE/SUBJECTIVE/MANUAL',
+  `model` varchar(120) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `provider` varchar(120) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `prompt_slot` varchar(80) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `prompt_version_id` bigint DEFAULT NULL,
+  `temperature` decimal(4,2) NOT NULL DEFAULT '0.00',
+  `knowledge_used` tinyint(1) NOT NULL DEFAULT '0',
+  `max_score` decimal(6,2) DEFAULT NULL,
+  `ai_recognized` varchar(500) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `ai_raw_score` decimal(6,2) DEFAULT NULL COMMENT '模型返回原始分（仅存档比对，不作客观题分数）',
+  `final_score` decimal(6,2) DEFAULT NULL COMMENT '最终分（程序判分或核验后主观分）；未记分为 NULL',
+  `score_source` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `consistency` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'SINGLE' COMMENT 'SINGLE/CONSISTENT/DIVERGENT/NOT_APPLICABLE',
+  `check_scores_json` json DEFAULT NULL,
+  `outcome` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'SCORED/ERROR',
+  `error_msg` varchar(500) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  KEY `idx_gtrace_uid_q` (`uid`,`question_id`,`id`),
+  KEY `idx_gtrace_session` (`session_id`),
+  KEY `idx_gtrace_trace` (`trace_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='判卷追踪：模型/提示词/题目快照/程序判分一致性';
+
+CREATE TABLE `studio_ai_eval_run` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `uid` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `kind` varchar(48) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'OBJECTIVE_GRADING/CAPABILITY_SAFETY 等',
+  `state` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'COMPLETED',
+  `total_cases` int NOT NULL DEFAULT '0',
+  `passed_cases` int NOT NULL DEFAULT '0',
+  `metrics_json` json DEFAULT NULL COMMENT '指标结果（实测值或 NOT_MEASURED，安全指标须为 0）',
+  `cases_json` json DEFAULT NULL COMMENT '用例输入摘要与实测输出',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  KEY `idx_eval_uid_kind` (`uid`,`kind`,`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI 离线评测运行记录';
+
 -- ----------------------------
--- Flyway 基线记录（对应 V87 快照；后续 V88+ 迁移会在此之后继续执行）
+-- Flyway 基线记录（对应 V88 快照；后续 V89+ 迁移会在此之后继续执行）
 -- ----------------------------
 INSERT INTO `studio_flyway_schema_history`
   (`installed_rank`, `version`, `description`, `type`, `script`, `checksum`, `installed_by`, `installed_on`, `execution_time`, `success`)
 VALUES
-  (1, '87', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);
+  (1, '88', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);

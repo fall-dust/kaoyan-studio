@@ -208,6 +208,12 @@ public class AccountCancelService {
         del(counts, "studio_ai_run_event", "run_id IN (SELECT id FROM studio_ai_run WHERE uid=?)", uid);
         del(counts, "studio_ai_run_step", "run_id IN (SELECT id FROM studio_ai_run WHERE uid=?)", uid);
         del(counts, "studio_ai_run", "uid=?", uid);
+        // V88（切片 4）：学习状态/计划/判卷追踪/评测记录同属本人私有数据；计划项先子后父
+        del(counts, "studio_ai_study_plan_item", "plan_id IN (SELECT id FROM studio_ai_study_plan WHERE uid=?)", uid);
+        del(counts, "studio_ai_study_plan", "uid=?", uid);
+        del(counts, "studio_ai_mastery_state", "uid=?", uid);
+        del(counts, "studio_ai_grade_trace", "uid=?", uid);
+        del(counts, "studio_ai_eval_run", "uid=?", uid);
         del(counts, "studio_question", "uid=?", uid);
         del(counts, "studio_bank", "uid=?", uid);
         del(counts, "studio_bank_group", "uid=?", uid);

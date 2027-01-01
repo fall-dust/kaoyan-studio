@@ -6,6 +6,7 @@ import SegmentedSlider from '@/components/SegmentedSlider.vue'
 import * as echarts from 'echarts'
 import { opsApi, dictApi } from '@/api'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
+import LearningLoopPanel from '@/components/LearningLoopPanel.vue'
 import { useSpaceParam, useSpaceEnv, firstQueryStr } from '@/utils/spaceEnv'
 import { normalizeSubjectCode } from '@/utils/subjectScope'
 import { useThemeStore } from '@/stores/theme'
@@ -733,6 +734,8 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
       </div>
       </div>
     </NSpin>
+
+    <LearningLoopPanel />
 
     <QuestionDetailDrawer v-model:show="showDetail" :question-id="detailId" />
   </div>

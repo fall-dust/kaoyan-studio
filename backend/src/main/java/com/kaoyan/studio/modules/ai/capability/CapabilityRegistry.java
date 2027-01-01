@@ -30,6 +30,21 @@ import java.util.*;
 public class CapabilityRegistry {
 
     private final Map<String, Capability> all = new LinkedHashMap<>();
+    private final JdbcTemplate jdbc;
+
+    // 切片 4 新增领域依赖：setter 注入保持原构造器签名不变；能力执行前 Spring 已完成注入
+    private com.kaoyan.studio.modules.study.v2.StudyPlanService studyPlanService;
+    private com.kaoyan.studio.modules.governance.ShareQualityAdvisor shareQualityAdvisor;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setStudyPlanService(com.kaoyan.studio.modules.study.v2.StudyPlanService studyPlanService) {
+        this.studyPlanService = studyPlanService;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setShareQualityAdvisor(com.kaoyan.studio.modules.governance.ShareQualityAdvisor shareQualityAdvisor) {
+        this.shareQualityAdvisor = shareQualityAdvisor;
+    }
 
     public CapabilityRegistry(JdbcTemplate jdbc,
                               QuestionService questionService,
@@ -43,6 +58,7 @@ public class CapabilityRegistry {
                               com.kaoyan.studio.modules.governance.SharePackService sharePackService,
                               com.kaoyan.studio.security.OwnershipGuard ownershipGuard,
                               UndoService undoService) {
+        this.jdbc = jdbc;
 
         // ==================== L0 只读 ====================
         reg(new Capability("kb.search", "检索知识库",
@@ -392,9 +408,18 @@ public class CapabilityRegistry {
                     body.put("confirmPublic", Boolean.parseBoolean(String.valueOf(args.get("confirmPublic"))));
                     return sharePackService.publish(body);
                 },
-                args -> Map.of("summary", "将把 " + longList(args.get("questionIds")).size()
-                        + " 道题以《" + str(args, "title") + "》发布到公共共享市场（对外可见，需再次确认）", "count",
-                        longList(args.get("questionIds")).size())));
+                args -> {
+                    Map<String, Object> rev = new LinkedHashMap<>();
+                    rev.put("summary", "将把 " + longList(args.get("questionIds")).size()
+                            + " 道题以《" + str(args, "title") + "》发布到公共共享市场（对外可见，需再次确认）");
+                    rev.put("count", longList(args.get("questionIds")).size());
+                    if (shareQualityAdvisor != null) {
+                        // 只读质检建议（方案 10.5）：只给建议不自动发布，发布本身仍由 L3 确认后走原 Service
+                        rev.put("qualityAdvice", shareQualityAdvisor.precheck(CurrentUser.uid(),
+                                longList(args.get("questionIds")), str(args, "title"), str(args, "description")));
+                    }
+                    return rev;
+                }));
 
         reg(new Capability("share.withdraw", "撤回共享题包",
                 "下架本人已发布的共享包，市场将不再可见（已下载副本不受影响，可再用 share.republish 恢复上架）",
@@ -429,6 +454,112 @@ public class CapabilityRegistry {
                     return sharePackService.updateBasicInfo(requireStr(args, "packUid"), body);
                 },
                 args -> Map.of("summary", "将修改共享包 " + str(args, "packUid") + " 的名称/简介", "count", 1)));
+
+        // ==================== 切片 4：学习闭环、候选导入与共享质检 ====================
+        reg(new Capability("share.quality.check", "共享题包质量预检建议",
+                "只读检查题目归属、参考答案缺失与敏感信息（密钥/证件号/手机号等），只给建议绝不自动发布",
+                List.of(), 0,
+                params("questionIds", "array!", "title", "string", "description", "string"),
+                args -> shareQualityAdvisor == null ? Map.of("summary", "预检服务未就绪") : shareQualityAdvisor.precheck(
+                        CurrentUser.uid(), longList(args.get("questionIds")), str(args, "title"), str(args, "description")),
+                null));
+
+        reg(new Capability("study.plan.activate", "确认并生效学习计划",
+                "把预演的练习推荐计划保存为用户当前生效计划（写本人学习空间，可周期复评）",
+                List.of(PermissionCatalog.STUDY_SELF), 2,
+                params("runId", "number", "title", "string!", "goal", "string", "items", "array!", "diagnosisSummary", "string"),
+                args -> {
+                    if (studyPlanService == null) throw new BizException(500, "学习计划服务未就绪");
+                    String uid = CurrentUser.uid();
+                    List<Map<String, Object>> items = new ArrayList<>();
+                    if (args.get("items") instanceof List<?> list) {
+                        for (Object o : list) if (o instanceof Map<?, ?> m) {
+                            Map<String, Object> im = new LinkedHashMap<>();
+                            m.forEach((k, v) -> im.put(String.valueOf(k), v));
+                            items.add(im);
+                        }
+                    }
+                    return studyPlanService.activate(uid,
+                            num(args, "runId"), str(args, "title"), str(args, "goal") == null ? "" : str(args, "goal"),
+                            items, str(args, "diagnosisSummary") == null ? "" : str(args, "diagnosisSummary"));
+                },
+                args -> {
+                    int cnt = args.get("items") instanceof List<?> l ? l.size() : 0;
+                    return Map.of("summary", "将把《 " + str(args, "title") + " 》中的 " + cnt
+                            + " 道推荐练习确认为生效学习计划（保留推荐理由与证据）", "count", cnt);
+                }));
+
+        reg(new Capability("question.import.confirmed", "确认导入候选题目",
+                "把经 Schema 校验与查重的候选题目写入本人私有题库（底层复用 QuestionService.saveQuestion，按题干防重复写）",
+                List.of(PermissionCatalog.LIBRARY_OWN, PermissionCatalog.CONTENT_WRITE), 2,
+                params("runId", "number", "items", "array!", "includeDuplicates", "bool"),
+                args -> {
+                    String uid = CurrentUser.uid();
+                    // 已有题干规范化哈希集合：确认重放/批次重试/批次内重复均不会二次写入同一题
+                    Set<String> ownedHashes = new HashSet<>();
+                    for (Map<String, Object> row : jdbc.queryForList(
+                            "SELECT stem_md FROM studio_question WHERE uid=? AND scope_type='USER'", uid)) {
+                        ownedHashes.add(com.kaoyan.studio.modules.kb.v2.EmbeddingService.sha256(
+                                com.kaoyan.studio.modules.ai.run.QuestionImportScenario.normStemPublic(s(row.get("stem_md")))));
+                    }
+                    List<Long> createdIds = new ArrayList<>();
+                    List<Map<String, Object>> failed = new ArrayList<>();
+                    int skippedExisting = 0;
+                    Object rawItems = args.get("items");
+                    List<?> list = rawItems instanceof List<?> l ? l : List.of();
+                    int idx = 0;
+                    for (Object o : list) {
+                        idx++;
+                        if (!(o instanceof Map<?, ?> m0)) continue;
+                        Map<String, Object> m = new LinkedHashMap<>();
+                        m0.forEach((k, v) -> m.put(String.valueOf(k), v));
+                        String stem = s(m.get("stemMd"));
+                        String hash = com.kaoyan.studio.modules.kb.v2.EmbeddingService.sha256(
+                                com.kaoyan.studio.modules.ai.run.QuestionImportScenario.normStemPublic(stem));
+                        if (ownedHashes.contains(hash)) {
+                            // 题干幂等护栏：同一用户已存在的规范化题干直接跳过，重试/重放绝不重复写
+                            skippedExisting++;
+                            continue;
+                        }
+                        Question q = new Question();
+                        q.setQid(s(m.get("qid")) == null ? "" : s(m.get("qid")));
+                        q.setStemMd(stem);
+                        q.setQType(s(m.get("qType")) == null || s(m.get("qType")).isBlank() ? "choice" : s(m.get("qType")));
+                        q.setChapterName(s(m.get("chapterName")));
+                        if (s(m.get("subjectCode")) != null && !s(m.get("subjectCode")).isBlank()) {
+                            q.setSubjectCode(s(m.get("subjectCode")));
+                        }
+                        q.setAnswerMd(s(m.get("answerMd")) == null ? "" : s(m.get("answerMd")));
+                        q.setAnalysisMd(s(m.get("analysisMd")) == null ? "" : s(m.get("analysisMd")));
+                        if (num(m, "maxScore") != null) q.setMaxScore(new BigDecimal(String.valueOf(num(m, "maxScore"))));
+                        try {
+                            Question saved = questionService.saveQuestion(q, null, longList(m.get("bankIds")));
+                            ownedHashes.add(hash);
+                            if (saved != null && saved.getId() != null) createdIds.add(saved.getId());
+                        } catch (Exception e) {
+                            Map<String, Object> f = new LinkedHashMap<>();
+                            f.put("index", idx);
+                            f.put("stemBrief", stem.length() > 40 ? stem.substring(0, 40) : stem);
+                            f.put("error", e.getMessage() == null ? "入库失败" : e.getMessage());
+                            failed.add(f);
+                        }
+                    }
+                    if (createdIds.isEmpty() && skippedExisting == 0 && !failed.isEmpty()) {
+                        throw new BizException(400, "候选题目全部入库失败（首题原因：" + failed.get(0).get("error") + "）");
+                    }
+                    Map<String, Object> out = new LinkedHashMap<>();
+                    out.put("createdIds", createdIds);
+                    out.put("createdCount", createdIds.size());
+                    out.put("skippedExistingCount", skippedExisting);
+                    out.put("failedCount", failed.size());
+                    out.put("failed", failed);
+                    out.put("partial", !failed.isEmpty() && (!createdIds.isEmpty() || skippedExisting > 0));
+                    return out;
+                },
+                args -> {
+                    int cnt = args.get("items") instanceof List<?> l ? l.size() : 0;
+                    return Map.of("summary", "将导入 " + cnt + " 道通过校验的候选题目到你的私有题库（重复题干会自动跳过）", "count", cnt);
+                }));
     }
 
     private void reg(Capability c) {
@@ -460,6 +591,8 @@ public class CapabilityRegistry {
         for (int i = 0; i + 1 < kv.length; i += 2) m.put(kv[i], kv[i + 1]);
         return m;
     }
+
+    private static String s(Object o) { return o == null ? "" : String.valueOf(o); }
 
     public static String str(Map<String, Object> args, String key) {
         Object v = args.get(key);

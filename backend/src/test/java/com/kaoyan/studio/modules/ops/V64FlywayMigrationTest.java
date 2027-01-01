@@ -96,7 +96,7 @@ class V64FlywayMigrationTest {
                     }
                 }
                 assertEquals(1, rows, "V86 基线之上不应再追加任何迁移记录（否则说明基线版本号与最新迁移不一致）");
-                assertEquals("87", baselineVersion, "基线记录版本必须等于最新迁移版本 87");
+                assertEquals("88", baselineVersion, "基线记录版本必须等于最新迁移版本 88");
                 assertEquals("3", queryScalar(c, "SELECT setting_value FROM studio_sys_setting "
                                 + "WHERE setting_key='account.cancel.cooling-days'"),
                         "空库种子必须与 V76 历史升级库一样写入注销冷静期默认值");

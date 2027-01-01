@@ -610,6 +610,105 @@ export const kbV2Api = {
   purge: (max?: number) => apiPost<Record<string, any>>('/api/kb/v2/purge', { max }),
 }
 
+// 学习闭环 V2（切片 4）：证据化薄弱诊断、确认制学习计划；新计划确认统一走 aiRunV2Api（kind=study_plan）
+export interface MasteryEvidence {
+  questionId: number
+  sessionId: number
+  itemId: number
+  got: number
+  max: number
+  isOk: number
+  judgedAt?: string
+  qType?: string
+  stemBrief?: string
+}
+
+export interface MasteryItem {
+  kpKey: string
+  subjectCode: string
+  chapterName: string
+  attempts: number
+  questionCount: number
+  correctCnt?: number
+  avgScoreRatio: number | null
+  masteryScore: number | null
+  prevMasteryScore?: number | null
+  delta?: number | null
+  status: 'INSUFFICIENT' | 'WEAK' | 'STEADY' | 'MASTERED' | string
+  statusLabel: string
+  confidence: string
+  evidence: MasteryEvidence[]
+  aiSummary?: string | null
+  version?: number
+  lastReviewAt?: string
+  assessmentNote?: string
+}
+
+export interface StudyPlanSummary {
+  id: number
+  runId?: number | null
+  title: string
+  goal: string
+  state: string
+  itemCount: number
+  confirmedAt?: string
+}
+
+export interface StudyPlanDetail extends StudyPlanSummary {
+  createdAt?: string
+  items: Array<{
+    id: number
+    questionId: number
+    qid?: string
+    qType?: string
+    stemBrief?: string
+    kpKey?: string
+    reason: string
+    evidence: Record<string, any>
+    status: string
+    priority: number
+  }>
+}
+
+export const learningV2Api = {
+  mastery: () => apiGet<{ items: MasteryItem[]; uncertaintyNote: string }>('/api/ai/v2/mastery'),
+  recomputeMastery: () => apiPost<{ items: MasteryItem[] }>('/api/ai/v2/mastery/recompute', {}),
+  diagnose: (data?: { kpKeys?: string[]; useAi?: boolean }) =>
+    apiPost<{ items: MasteryItem[]; aiDiagnosed: boolean; aiError?: string | null; droppedCitations: number; uncertaintyNote: string }>(
+      '/api/ai/v2/mastery/diagnose', data || {}),
+  review: () => apiPost<{ items: MasteryItem[]; reviewedAt: string; weakCount: number; insufficientCount: number }>(
+    '/api/ai/v2/mastery/review', {}),
+  plans: () => apiGet<{ items: StudyPlanSummary[] }>('/api/ai/v2/plans'),
+  planDetail: (id: number) => apiGet<StudyPlanDetail>(`/api/ai/v2/plans/${id}`),
+  markItem: (planId: number, itemId: number, status: 'PENDING' | 'DONE' | 'SKIPPED') =>
+    apiPost<StudyPlanDetail>(`/api/ai/v2/plans/${planId}/items/${itemId}/status`, { status }),
+}
+
+// 统一 RunHandle 门面（切片 4，方案 7.1）：存量精讲/每日一句与通用 AI run 同一视图，不另建任务中心
+export const unifiedRunApi = {
+  get: (kind: string, id: string | number) =>
+    apiGet<Record<string, any>>(`/api/ai/v2/run-handles/${encodeURIComponent(kind)}/${encodeURIComponent(String(id))}`),
+  cancel: (kind: string, id: string | number) =>
+    apiPost<Record<string, any>>(`/api/ai/v2/run-handles/${encodeURIComponent(kind)}/${encodeURIComponent(String(id))}/cancel`, {}),
+  retry: (kind: string, id: string | number, allowUnknownRetry = false) =>
+    apiPost<Record<string, any>>(`/api/ai/v2/run-handles/${encodeURIComponent(kind)}/${encodeURIComponent(String(id))}/retry`,
+      allowUnknownRetry ? { allowUnknownRetry: true } : {}),
+}
+
+// 统一追踪查询与离线评测（切片 4）
+export const aiTraceApi = {
+  byTraceId: (traceId: string) => apiGet<Record<string, any>>('/api/ai/v2/traces', { traceId }),
+  bySession: (sessionId: number) => apiGet<Record<string, any>>('/api/ai/v2/traces', { sessionId }),
+  byTutorRun: (tutorRunId: number) => apiGet<Record<string, any>>('/api/ai/v2/traces', { tutorRunId }),
+  byRun: (runId: number) => apiGet<Record<string, any>>('/api/ai/v2/traces', { runId }),
+}
+
+export const aiEvalApi = {
+  run: (kind: 'OBJECTIVE_GRADING' | 'CAPABILITY_SAFETY') => apiPost<Record<string, any>>('/api/ai/v2/evaluations', { kind }),
+  list: () => apiGet<{ items: any[] }>('/api/ai/v2/evaluations'),
+  detail: (id: number) => apiGet<Record<string, any>>(`/api/ai/v2/evaluations/${id}`),
+}
+
 // 我的科目与固定题型字典
 export const dictApi = {
   subjectsManage: () => apiGet<any[]>('/api/dict/my-subjects/manage'),

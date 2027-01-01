@@ -273,7 +273,7 @@ public class AiRunService {
         markStep(stepId, "SUCCESS", null, null);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("intentResult", result == null ? Map.of() : result);
-        String ref = extractResultRef(result);
+        String ref = extractResultRef(result, runId);
         if (ref != null) out.put("resultRef", ref);
         markStepOutput(stepId, out);
         if (ref != null) {
@@ -283,12 +283,17 @@ public class AiRunService {
     }
 
     /** 结果定位只存引用，不复制正文。 */
-    private String extractResultRef(Map<String, Object> result) {
+    private String extractResultRef(Map<String, Object> result, long runId) {
         Object data = result == null ? null : result.get("data");
         if (data instanceof Map<?, ?> m) {
             Object id = m.get("id");
             if (id == null && m.get("note") instanceof Map<?, ?> n) id = n.get("id");
             if (id != null) return "note:" + id;
+        }
+        Map<?, ?> payload = data instanceof Map<?, ?> m ? m : result;
+        if (payload != null && payload.get("planId") != null) return "plan:" + payload.get("planId");
+        if (payload != null && payload.get("createdIds") instanceof List<?> ids) {
+            return "question-import:" + runId + "?created=" + ids.size();
         }
         return null;
     }

@@ -46,6 +46,14 @@ public class StudySessionService {
     private final String reportDir;
     private final com.kaoyan.studio.modules.bank.PoolService poolService;
 
+    /** 判卷追踪（切片 4）：setter 注入保持构造器兼容；未注入或非 Spring 测试时静默跳过，不影响判分。 */
+    private com.kaoyan.studio.modules.ai.v2.GradingTraceService gradingTraceService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setGradingTraceService(com.kaoyan.studio.modules.ai.v2.GradingTraceService gradingTraceService) {
+        this.gradingTraceService = gradingTraceService;
+    }
+
     public StudySessionService(JdbcTemplate jdbc, QuestionMapper questionMapper, AiService aiService,
                                ViewService viewService, OwnershipGuard guard, ObjectMapper objectMapper,
                                PlatformTransactionManager transactionManager,
@@ -348,6 +356,7 @@ public class StudySessionService {
         BigDecimal manualScore = body.get("score") != null && !String.valueOf(body.get("score")).isBlank()
                 ? new BigDecimal(String.valueOf(body.get("score"))) : null;
         boolean overwriteManual = body.get("overwriteManual") != null && Boolean.parseBoolean(String.valueOf(body.get("overwriteManual")));
+        int consistencyChecks = body.get("consistencyChecks") instanceof Number cn ? Math.max(1, Math.min(3, cn.intValue())) : 1;
 
         // 防御历史直写/并发窗口留下的已删题条目：未封存批次只清理快照明细，绝不写回不存在题目的判分投影或错题池。
         jdbc.update("DELETE si FROM studio_study_session_item si LEFT JOIN studio_question q ON q.id=si.question_id " +
@@ -386,6 +395,12 @@ public class StudySessionService {
             double got;
             String note = "";
             Map<String, Object> reviewMap = new LinkedHashMap<>();
+            String traceId = java.util.UUID.randomUUID().toString();
+            long traceStart = System.currentTimeMillis();
+            String gradingKind = "SUBJECTIVE";
+            String consistency = "SINGLE";
+            String scoreSource = "";
+            List<Double> checkScores = null;
             try {
                 if (manualScore != null) {
                     got = Math.min(maxScore, Math.max(0, manualScore.doubleValue()));
@@ -395,6 +410,9 @@ public class StudySessionService {
                     reviewMap.put("comment", note);
                     reviewMap.put("score", got);
                     reviewMap.put("maxScore", maxScore);
+                    gradingKind = "MANUAL";
+                    consistency = "NOT_APPLICABLE";
+                    scoreSource = "manual";
                 } else if (ChoiceAnswer.isChoiceType(qt) || StudyService.isFillType(qt)) {
                     // 客观题统一分流：纯文字程序判；纯图片 AI 只识别字母/blanks 程序判分；有图有文字优先按文字判
                     List<String> ansImages = StudyService.extractImageUrls(ua);
@@ -413,12 +431,37 @@ public class StudySessionService {
                     @SuppressWarnings("unchecked")
                     Map<String, Object> objReview = (Map<String, Object>) obj.get("review");
                     reviewMap.putAll(objReview);
+                    boolean pureImg = !ansImages.isEmpty() && StudyService.stripImageMarkdown(ua).isEmpty();
+                    gradingKind = (ChoiceAnswer.isChoiceType(qt) ? "CHOICE" : "FILL") + (pureImg ? "_IMAGE" : "_TEXT");
+                    consistency = "NOT_APPLICABLE";
+                    scoreSource = pureImg ? "PROGRAM_FROM_AI_RECOGNITION" : "PROGRAM";
+                    if (pureImg && gradingTraceService != null) {
+                        Object pv = reviewMap.get("promptVersionId");
+                        gradingTraceService.recordLedger(traceId, CurrentUser.uid(), "obj-image", strObj(reviewMap.get("model")),
+                                strObj(reviewMap.get("promptSlot")), pv, true, Boolean.TRUE.equals(reviewMap.get("knowledgeUsed")),
+                                "OK", null, System.currentTimeMillis() - traceStart);
+                    }
                 } else if (useAi) {
                     Question q = questionMapper.selectById(qid);
                     if (q == null) throw new BizException("题目本体已不存在，请使用手动改分");
                     List<String> ansImages = extractAnswerImages(ua);
                     String textOnly = ansImages.isEmpty() ? ua : stripAnswerImages(ua);
-                    Map<String, Object> ai = aiService.gradeSubjective(q, textOnly, studyService.isEnglish(q), ansImages);
+                    gradingKind = "SUBJECTIVE";
+                    scoreSource = "AI_ANCHORED";
+                    Map<String, Object> ai = consistencyChecks > 1 && gradingTraceService != null
+                            ? gradingTraceService.gradeSubjectiveChecked(aiService, q, textOnly, studyService.isEnglish(q), ansImages, consistencyChecks, maxScore)
+                            : aiService.gradeSubjective(q, textOnly, studyService.isEnglish(q), ansImages);
+                    consistency = strObj(ai.get("consistency")).isEmpty() ? "SINGLE" : strObj(ai.get("consistency"));
+                    if (ai.get("checkScores") instanceof List<?> cl) {
+                        checkScores = new ArrayList<>();
+                        for (Object o : cl) if (o instanceof Number n) checkScores.add(n.doubleValue());
+                    }
+                    if (gradingTraceService != null) {
+                        gradingTraceService.recordLedger(traceId, CurrentUser.uid(), "subjective",
+                                strObj(ai.get("model")), strObj(ai.get("promptSlot")), ai.get("promptVersionId"),
+                                !ansImages.isEmpty(), Boolean.TRUE.equals(ai.get("knowledgeUsed")),
+                                "OK", null, System.currentTimeMillis() - traceStart);
+                    }
                     if (!ansImages.isEmpty()) reviewMap.put("answerImages", ansImages);
                     // 重判留痕：记录本次判分前的分数，供前端判断分数漂移与恢复上次分，也便于事后审计
                     if (it.get("got_score") != null) reviewMap.put("prevScore", dec(it.get("got_score")).doubleValue());
@@ -426,6 +469,7 @@ public class StudySessionService {
                     got = Math.min(maxScore, Math.max(0, got));
                     note = composeSubjectiveNote(ai);
                     reviewMap.putAll(ai);
+                    reviewMap.put("maxScore", maxScore); // 追踪满分以本批次条目满分快照为准
                 } else {
                     // 未开启 AI 的主观题跳过自动判分（不计失败，允许稍后单独判或手动改分）
                     continue;
@@ -434,16 +478,38 @@ public class StudySessionService {
                 Map<String, Object> err = new LinkedHashMap<>();
                 err.put("questionId", qid);
                 err.put("seqNo", it.get("seq_no"));
+                err.put("traceId", traceId);
                 err.put("message", ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName());
                 errors.add(err);
+                if (gradingTraceService != null) {
+                    long qrev = 1;
+                    Question qSnap = questionMapper.selectById(qid);
+                    if (qSnap != null && qSnap.getQrev() != null) qrev = qSnap.getQrev();
+                    String hash = qSnap != null
+                            ? com.kaoyan.studio.modules.ai.v2.GradingTraceService.snapshotHash(qSnap)
+                            : com.kaoyan.studio.modules.ai.v2.GradingTraceService.snapshotHashFromItem(it, qid);
+                    gradingTraceService.record(traceId, CurrentUser.uid(), qid, sessionId, qrev, hash, gradingKind,
+                            reviewMap, null, scoreSource, consistency, checkScores, "ERROR", ex.getMessage());
+                }
                 continue;
             }
+            reviewMap.put("traceId", traceId);
             Map<String, Object> c = new LinkedHashMap<>();
             c.put("questionId", qid);
             c.put("got", Math.round(got * 100.0) / 100.0);
             c.put("max", maxScore);
             c.put("ok", got >= maxScore - 0.0001 ? 1 : 0);
             c.put("note", note);
+            if (gradingTraceService != null) {
+                long qrev = 1;
+                Question qSnap = questionMapper.selectById(qid);
+                if (qSnap != null && qSnap.getQrev() != null) qrev = qSnap.getQrev();
+                String hash = qSnap != null
+                        ? com.kaoyan.studio.modules.ai.v2.GradingTraceService.snapshotHash(qSnap)
+                        : com.kaoyan.studio.modules.ai.v2.GradingTraceService.snapshotHashFromItem(it, qid);
+                gradingTraceService.record(traceId, CurrentUser.uid(), qid, sessionId, qrev, hash, gradingKind,
+                        reviewMap, Math.round(got * 100.0) / 100.0, scoreSource, consistency, checkScores, "SCORED", null);
+            }
             c.put("review", reviewMap.isEmpty() ? null : writeJson(reviewMap));
             c.put("ua", ua);
             // 只有「新作答」才追加作答留档：同一份作答重算/重判/一键判卷重复调用不制造重复历史
@@ -984,6 +1050,7 @@ public class StudySessionService {
     }
 
     private static String str(Object o) { return o == null ? "" : String.valueOf(o); }
+    private static String strObj(Object o) { return str(o); }
 
     private Object parseJson(Object v) {
         if (v == null) return null;

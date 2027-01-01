@@ -158,7 +158,12 @@ class AccountCancelUnitTest {
                 "studio_ai_model_call_ledger",
                 "studio_ai_run_event",
                 "studio_ai_run_step",
-                "studio_ai_run");
+                "studio_ai_run",
+                "studio_ai_study_plan_item",
+                "studio_ai_study_plan",
+                "studio_ai_mastery_state",
+                "studio_ai_grade_trace",
+                "studio_ai_eval_run");
         for (String table : tables) {
             verify(jdbc, atLeastOnce()).update(
                     argThat(sql -> sql != null && sql.startsWith("DELETE FROM " + table + " ") && sql.contains("uid=?")),
