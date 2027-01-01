@@ -300,6 +300,8 @@ export const opsApi = {
   auditActions: () => apiGet<any[]>('/api/audit/actions'),
   opsLogs: (type: 'app' | 'out' | 'err' = 'app', lines = 300, file?: string) =>
     apiGet<any>('/api/ops/logs', file ? { type, lines, file } : { type, lines }),
+  /** 后台 Worker 最近心跳与运行状态（仅 ops:system / system:admin） */
+  opsWorkers: () => apiGet<any>('/api/ops/workers'),
   profileCenter: () => apiGet<any>('/api/profile/center'),
   saveProfile: (data: any) => apiPut('/api/profile', data),
   uploadAvatar: (file: File) => {

@@ -119,6 +119,10 @@ kaoyan:
       enabled: ${KAOYAN_KB_WORKER_ENABLED:true}
       interval-ms: ${KAOYAN_KB_WORKER_INTERVAL_MS:15000}
       initial-delay-ms: ${KAOYAN_KB_WORKER_INITIAL_DELAY_MS:30000}
+  # 后台 Worker 运行状态：心跳超过阈值视为 STALE，历史实例心跳保留天数（0=不清理）
+  worker-status:
+    stale-after-ms: ${KAOYAN_WORKER_STATUS_STALE_AFTER_MS:60000}
+    retention-days: ${KAOYAN_WORKER_STATUS_RETENTION_DAYS:7}
   auth:
     max-failed: 8
     lock-minutes: 15

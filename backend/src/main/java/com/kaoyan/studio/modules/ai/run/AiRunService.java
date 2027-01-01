@@ -63,6 +63,11 @@ public class AiRunService {
         this.userDetailsService = userDetailsService;
     }
 
+    /** 当前实例的 Worker 令牌（租约 owner 与状态心跳共用，重启即变化，便于识别历史实例）。 */
+    public String workerId() {
+        return workerId;
+    }
+
     // ==================== 创建 ====================
 
     /** 创建运行：校验受控计划 → 落 run/steps → 异步（或同步）推进。 */

@@ -1,8 +1,10 @@
 package com.kaoyan.studio.modules.kb.v2;
 
 import com.kaoyan.studio.modules.kb.KbChunkService;
+import com.kaoyan.studio.modules.ops.WorkerStatusService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -60,6 +62,8 @@ public class KbIndexWorker {
     @Value("${kaoyan.kb.worker.enabled:true}")
     private boolean scheduledEnabled;
 
+    private WorkerStatusService workerStatus;
+
     public KbIndexWorker(JdbcTemplate jdbc, KbOutboxService outbox, KbRevisionService revisions,
                          VectorIndexGateway vector, EmbeddingService embedding, KbChunkService chunkService) {
         this.jdbc = jdbc;
@@ -70,14 +74,44 @@ public class KbIndexWorker {
         this.chunkService = chunkService;
     }
 
+    @Autowired(required = false)
+    public void setWorkerStatusService(WorkerStatusService workerStatus) {
+        this.workerStatus = workerStatus;
+    }
+
+    /** 当前实例的 Worker 令牌（租约 owner 与状态心跳共用，重启即变化）。 */
+    public String workerId() {
+        return workerId;
+    }
+
     /** 定时触发默认开启（kaoyan.kb.worker.enabled=false 可关闭），tick() 也可直接调用做恢复演练。 */
     @Scheduled(initialDelayString = "${kaoyan.kb.worker.initial-delay-ms:30000}", fixedDelayString = "${kaoyan.kb.worker.interval-ms:15000}")
     public void scheduledTick() {
-        if (!scheduledEnabled) return;
+        long startedAt = System.nanoTime();
+        if (!scheduledEnabled) {
+            reportHeartbeat("DISABLED", startedAt, Map.of(), null);
+            return;
+        }
         try {
-            tick();
+            Report report = tick();
+            String outcome = report.failed() == 0 && report.degraded() == 0 ? "SUCCESS" : "PARTIAL";
+            reportHeartbeat(outcome, startedAt, report.toMap(), null);
         } catch (Exception e) {
             log.warn("知识索引 Worker 执行失败: {}", e.toString());
+            String err = e.getMessage() == null || e.getMessage().isBlank()
+                    ? e.getClass().getSimpleName() : e.getMessage();
+            reportHeartbeat("ERROR", startedAt, Map.of(), err);
+        }
+    }
+
+    private void reportHeartbeat(String outcome, long startedAt, Map<String, Object> metrics, String error) {
+        if (workerStatus == null) return;
+        try {
+            long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
+            workerStatus.heartbeat(WorkerStatusService.TYPE_KB_INDEX, workerId, scheduledEnabled,
+                    outcome, elapsedMs, metrics, error);
+        } catch (Exception ignored) {
+            // 观测失败绝不能影响知识索引 Worker 调度
         }
     }
 

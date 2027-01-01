@@ -13,7 +13,7 @@ const auth = useAuthStore()
 const canOpsLogs = computed(() => auth.hasPerm('ops:system') || auth.hasPerm('system:admin'))
 const canAudit = computed(() => auth.hasPerm('audit:read') || auth.hasPerm('system:admin'))
 
-const activeTab = ref<'logs' | 'audit'>(
+const activeTab = ref<'logs' | 'audit' | 'workers'>(
   props.initialTab === 'logs' && canOpsLogs.value ? 'logs'
     : props.initialTab === 'audit' && canAudit.value ? 'audit'
       : canOpsLogs.value ? 'logs' : 'audit'
@@ -112,6 +112,85 @@ async function fetchLogs(manual: boolean) {
   }
 }
 
+// ==================== 后台 Worker 状态（仅 ops:system / system:admin） ====================
+const workersLoading = ref(false)
+const workersData = ref<any>(null)
+const workersError = ref('')
+const workersAutoRefresh = ref(false)
+let workersTimer: ReturnType<typeof setInterval> | null = null
+const workerList = computed<any[]>(() => Array.isArray(workersData.value?.workers) ? workersData.value.workers : [])
+const workersSummary = computed(() => {
+  const s = workersData.value?.summary || {}
+  return {
+    total: Number(s.total || 0),
+    online: Number(s.online || 0),
+    stale: Number(s.stale || 0),
+    disabled: Number(s.disabled || 0),
+  }
+})
+const workersStaleAfterMs = computed(() => Number(workersData.value?.staleAfterMs || 60000))
+
+async function fetchWorkers(manual: boolean) {
+  if (!canOpsLogs.value) return
+  if (manual) workersLoading.value = true
+  try {
+    workersData.value = await opsApi.opsWorkers()
+    workersError.value = ''
+  } catch (e: any) {
+    workersError.value = String(e?.message || e || '未知错误')
+    if (manual) message.error('读取 Worker 状态失败：' + workersError.value)
+  } finally {
+    if (manual) workersLoading.value = false
+  }
+}
+function workerStatusType(s: string): 'success' | 'warning' | 'default' {
+  if (s === 'ONLINE') return 'success'
+  if (s === 'STALE') return 'warning'
+  return 'default'
+}
+function workerStatusLabel(s: string) {
+  if (s === 'ONLINE') return '在线'
+  if (s === 'STALE') return '心跳过期'
+  if (s === 'DISABLED') return '已停用'
+  return s || '未知'
+}
+function workerOutcomeType(s: string): 'success' | 'warning' | 'error' | 'default' {
+  if (s === 'SUCCESS') return 'success'
+  if (s === 'PARTIAL') return 'warning'
+  if (s === 'ERROR') return 'error'
+  return 'default'
+}
+function workerOutcomeLabel(s: string) {
+  const map: Record<string, string> = {
+    SUCCESS: '本轮成功', PARTIAL: '本轮部分失败', ERROR: '本轮失败', DISABLED: '已停用', UNKNOWN: '暂无结果',
+  }
+  return map[s] || s || '暂无结果'
+}
+function fmtHeartbeatAge(ms: any) {
+  const n = Number(ms)
+  if (!Number.isFinite(n) || n < 0) return '—'
+  if (n < 1000) return `${Math.round(n)} 毫秒`
+  if (n < 60000) return `${(n / 1000).toFixed(1)} 秒`
+  const m = Math.floor(n / 60000)
+  const s = Math.round((n % 60000) / 1000)
+  return `${m} 分 ${s} 秒`
+}
+const WORKER_METRIC_LABELS: Record<string, string> = {
+  reclaimed: '回收运行',
+  batchSize: '批量上限',
+  drained: '排空事件',
+  claimed: '认领任务',
+  activated: '激活版本',
+  degraded: '降级',
+  failed: '失败',
+}
+function workerMetricEntries(w: any) {
+  const m = w?.metrics && typeof w.metrics === 'object' ? w.metrics : {}
+  return Object.entries(m)
+    .filter(([, v]) => v !== null && v !== undefined && v !== '')
+    .map(([key, value]) => ({ key, label: WORKER_METRIC_LABELS[key] || key, value: String(value) }))
+}
+
 // ==================== 审计日志（仅 audit:read / system:admin） ====================
 const auditLoading = ref(false)
 const auditRows = ref<any[]>([])
@@ -195,12 +274,16 @@ function toggleAuditDetail(id: number) {
 
 onMounted(() => {
   if (activeTab.value === 'logs') fetchLogs(true)
+  else if (activeTab.value === 'workers') fetchWorkers(true)
   else { loadAudit(); loadAuditOptions() }
 })
 watch(activeTab, (v) => {
   if (v === 'logs' && canOpsLogs.value) {
     if (!logsInfo.value && !logsLoading.value) fetchLogs(true)
     else if (stickToBottom.value) scrollLogsToBottom()
+  } else if (v === 'workers' && canOpsLogs.value) {
+    if (!workersData.value && !workersLoading.value) fetchWorkers(true)
+    else fetchWorkers(false)
   } else if (v === 'audit' && canAudit.value) {
     if (!auditRows.value.length && !auditLoading.value) loadAudit()
   }
@@ -219,7 +302,16 @@ watch(autoRefresh, (v) => {
     if (activeTab.value === 'logs' && canOpsLogs.value) fetchLogs(false)
   }, 5000)
 })
-onBeforeUnmount(() => { if (refreshTimer) clearInterval(refreshTimer) })
+watch(workersAutoRefresh, (v) => {
+  if (workersTimer) { clearInterval(workersTimer); workersTimer = null }
+  if (v) workersTimer = setInterval(() => {
+    if (activeTab.value === 'workers' && canOpsLogs.value) fetchWorkers(false)
+  }, 5000)
+})
+onBeforeUnmount(() => {
+  if (refreshTimer) clearInterval(refreshTimer)
+  if (workersTimer) clearInterval(workersTimer)
+})
 </script>
 
 <template>
@@ -262,6 +354,55 @@ onBeforeUnmount(() => { if (refreshTimer) clearInterval(refreshTimer) })
           @scroll.passive="onLogScroll"
         ><div v-for="(line, i) in renderedLogList" :key="i" class="log-line" :class="logLineClass(line)">{{ line || ' ' }}</div></pre>
         <AppEmpty v-else size="small" style="padding: 36px 0" :description="logFilter.trim() ? '没有匹配该关键词的日志行，换个关键词试试' : '当前日志文件为空（新启动后会由 Logback 直接写入，可稍后刷新）'" />
+      </NSpin>
+    </NTabPane>
+
+    <NTabPane v-if="canOpsLogs" key="workers" name="workers" tab="后台 Worker 状态">
+      <div class="ops-toolbar">
+        <NSpace size="small" align="center" :wrap="true">
+          <NButton size="small" type="primary" secondary :loading="workersLoading" @click="fetchWorkers(true)">刷新状态</NButton>
+          <label class="ops-switch-label"><NSwitch v-model:value="workersAutoRefresh" size="small" /> 5 秒自动刷新</label>
+          <span class="muted-sm">心跳超过 {{ Math.round(workersStaleAfterMs / 1000) }} 秒未更新视为心跳过期；过期与异常实例会置顶显示</span>
+        </NSpace>
+        <div class="ops-worker-summary">
+          <NTag size="small" :bordered="false">实例总数 {{ workersSummary.total }}</NTag>
+          <NTag size="small" :bordered="false" type="success">在线 {{ workersSummary.online }}</NTag>
+          <NTag size="small" :bordered="false" :type="workersSummary.stale > 0 ? 'warning' : 'default'">心跳过期 {{ workersSummary.stale }}</NTag>
+          <NTag size="small" :bordered="false">已停用 {{ workersSummary.disabled }}</NTag>
+        </div>
+      </div>
+      <NAlert v-if="workersError" type="error" :bordered="false" style="margin-bottom:10px">
+        读取 Worker 状态失败：{{ workersError }}。请检查后端日志或点击“刷新状态”重试，当前结果不作为“无 Worker”结论。
+      </NAlert>
+      <NSpin :show="workersLoading">
+        <div v-if="workerList.length" class="ops-worker-list">
+          <div v-for="w in workerList" :key="w.workerKey" class="ops-worker-card">
+            <div class="ops-worker-head">
+              <span class="ops-worker-title">
+                <strong>{{ w.label || w.type || 'Worker' }}</strong>
+                <NTag size="tiny" :bordered="false" :type="workerStatusType(w.status)">{{ workerStatusLabel(w.status) }}</NTag>
+                <NTag size="tiny" :bordered="false" :type="workerOutcomeType(w.lastOutcome)">{{ workerOutcomeLabel(w.lastOutcome) }}</NTag>
+              </span>
+              <span class="muted-sm">节点 {{ w.nodeId || '—' }} · 实例 {{ w.instanceId || w.workerKey || '—' }}</span>
+            </div>
+            <div class="ops-worker-meta">
+              <span>最近心跳：{{ fmtTime(w.lastTickAt) }}（{{ fmtHeartbeatAge(w.heartbeatAgeMs) }}前）</span>
+              <span>最近成功：{{ fmtTime(w.lastSuccessAt) }}</span>
+              <span>本轮耗时：{{ Number(w.durationMs || 0) }} ms</span>
+              <span v-if="Number(w.consecutiveFailures || 0) > 0" class="ops-worker-fail-count">连续失败 {{ Number(w.consecutiveFailures) }} 轮</span>
+            </div>
+            <div v-if="workerMetricEntries(w).length" class="ops-worker-metrics">
+              <NTag v-for="m in workerMetricEntries(w)" :key="m.key" size="small" :bordered="false">{{ m.label }}：{{ m.value }}</NTag>
+            </div>
+            <div v-if="w.lastError" class="ops-worker-error">最近错误：{{ w.lastError }}</div>
+          </div>
+        </div>
+        <AppEmpty
+          v-else-if="!workersError"
+          size="small"
+          style="padding: 36px 0"
+          description="暂无 Worker 心跳记录。后台 Worker 会在首个调度周期（5–30 秒）内上报，稍后点击“刷新状态”查看"
+        />
       </NSpin>
     </NTabPane>
 
@@ -335,4 +476,21 @@ onBeforeUnmount(() => { if (refreshTimer) clearInterval(refreshTimer) })
   border: 1px solid var(--border-soft); font-size: 12px; max-height: 240px; overflow: auto;
   white-space: pre-wrap; word-break: break-word; font-family: Consolas, monospace;
 }
+.ops-worker-summary { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ops-worker-list { display: flex; flex-direction: column; gap: 10px; }
+.ops-worker-card {
+  border: 1px solid var(--border-soft); background: var(--paper-bg-soft);
+  border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;
+}
+.ops-worker-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.ops-worker-title { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13.5px; }
+.ops-worker-meta { display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--ink-secondary); font-size: 12px; line-height: 1.5; }
+.ops-worker-fail-count { color: #d48806; font-weight: 600; }
+.ops-worker-metrics { display: flex; flex-wrap: wrap; gap: 6px; }
+.ops-worker-error {
+  color: #dc2626; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere;
+  padding: 6px 10px; border-radius: 6px; border: 1px solid rgba(220, 38, 38, 0.25);
+}
+:global(html[data-theme='dark']) .ops-worker-fail-count { color: #f0b44d; }
+:global(html[data-theme='dark']) .ops-worker-error { color: #ff6b6b; border-color: rgba(255, 107, 107, 0.35); }
 </style>
