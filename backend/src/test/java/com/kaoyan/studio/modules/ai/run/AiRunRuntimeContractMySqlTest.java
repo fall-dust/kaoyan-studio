@@ -154,7 +154,8 @@ class AiRunRuntimeContractMySqlTest {
         schemaValidator = new CapabilitySchemaValidator(om);
         intents = new ActionIntentService(jdbc, registry, executor, schemaValidator, om);
         planValidator = new PlanValidator(registry, schemaValidator);
-        router = new IntentRouter(List.of(new CopilotNoteDraftScenario(retriever, gateway, jdbc, om)));
+        router = new IntentRouter(List.of(new CopilotNoteDraftScenario(retriever, gateway, jdbc, om),
+                new CopilotExplainScenario(gateway, jdbc), new CopilotEvidenceScenario(retriever)));
         userDetailsService = new StudioUserDetailsService(jdbc);
     }
 
@@ -550,6 +551,47 @@ class AiRunRuntimeContractMySqlTest {
         assertEquals(3, count("SELECT COUNT(*) FROM studio_note WHERE uid='alice'"), "V1 与 V2 均复用同一 NoteService，互不干扰");
         assertTrue(count("SELECT COUNT(*) FROM studio_ai_tool_log WHERE uid='alice' AND capability_key='note.create.confirmed'") >= 1,
                 "V2 写入同样落入统一工具审计");
+    }
+
+    // ==================== 9. 全站 Copilot 只读模式：只解释 / 检索依据 ====================
+
+    @Test
+    void copilotExplainAndEvidenceReadOnlyRunsFinishWithoutAnyBusinessWrite() throws Exception {
+        when(engine.callRich(any(), anyString(), anyString(), anyList(), anyBoolean())).thenReturn(
+                new AiEngine.RichChatResult("# FCFS 讲解\n\n先来先服务按到达顺序调度。", null, "stop", false, "mock-model"));
+        AiRunService runs = service(Runnable::run);
+
+        // 只解释：单一只读步骤，完成后直接 SUCCESS，不写任何业务表
+        RunHandle explain = runs.create("alice", ALICE_AUTH, "copilot_explain", null, "解释 FCFS",
+                Map.of("question", "FCFS 特点"), "explain-e2e", false);
+        assertEquals(AiRunState.SUCCESS, explain.state(), "只解释无写步骤，完成即 SUCCESS");
+        Map<String, Object> explainDetail = runs.detail("alice", explain.runId());
+        assertEquals("SUCCESS", stateOfStep(explainDetail, "explain"));
+        assertTrue(String.valueOf(stepOutput(explainDetail, "explain").get("answerMd")).contains("FCFS"));
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_ai_model_call_ledger WHERE uid='alice' AND run_id=? "
+                + "AND step_id='explain' AND purpose='COPILOT' AND outcome='OK'", explain.runId()),
+                "只解释必须经统一模型网关并落调用台账");
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_ai_run_step WHERE run_id=? AND capability_key IS NOT NULL",
+                explain.runId()), "只读运行不得声明任何写能力");
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_note WHERE uid='alice'"), "只解释不得产生笔记写入");
+
+        // 检索依据：不调用模型，走统一混合检索并回写 retrievalId，权限过滤仍生效
+        RunHandle evidence = runs.create("alice", ALICE_AUTH, null, "检索依据", "查依据",
+                Map.of("question", "FCFS 进程调度"), "evidence-alias", false);
+        assertEquals("copilot_evidence", evidence.kind(), "中文意图别名必须路由到注册场景");
+        assertEquals(AiRunState.SUCCESS, evidence.state());
+        Map<String, Object> evidenceDetail = runs.detail("alice", evidence.runId());
+        String retrievalId = String.valueOf(evidenceDetail.get("retrievalId"));
+        assertNotNull(retrievalId);
+        assertFalse("null".equals(retrievalId));
+        Map<String, Object> ev = stepOutput(evidenceDetail, "evidence");
+        assertEquals(retrievalId, ev.get("retrievalId"), "运行详情与步骤输出的 retrievalId 必须一致");
+        String cites = om.writeValueAsString(ev.get("citations"));
+        assertTrue(cites.contains("Alice进程调度笔记"));
+        assertFalse(cites.contains("Bob私有笔记"), "检索依据不得混入他人私有文档");
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_note WHERE uid='alice'"));
+        // 只解释 + 检索依据都不应新增模型调用（检索依据无模型调用），模型台账仍只有 explain 一条
+        assertEquals(1, count("SELECT COUNT(*) FROM studio_ai_model_call_ledger WHERE uid='alice' AND purpose='COPILOT'"));
     }
 
     // ==================== 辅助 ====================

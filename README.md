@@ -437,7 +437,7 @@ curl -fsS http://127.0.0.1:8080/api/health          # 200 即后端 + 数据库�
 
 ## 10. 质量保障与工程约定
 
-- **后端测试**：78 个测试类覆盖认证注册策略与限流、菜单层与树顺序、共享发布就绪边界、共享闭环、引用完整性、视图删除与菜单匹配、回退回滚、提示词模板与默认值契约、遗留表清理终态、真题来源元数据治理与统计大盘契约、模型网关唯一入口与上下文信封（`AiGatewaySingleEntryArchTest` / `AiModelGatewayTest`）、Provider 级熔断与并发舱（`ProviderCallGuardTest`）、后台 Worker 默认开启契约（`WorkerDefaultsTest`）等；其中多个为真实 MySQL 集成测试（默认 `mvn -o test` 423 项、99 项 MySQL 门控跳过；带 `-Dkaoyan.bg.sandbox.port=13307` 在独立沙箱实跑门控用例）。
+- **后端测试**：79 个测试类覆盖认证注册策略与限流、菜单层与树顺序、共享发布就绪边界、共享闭环、引用完整性、视图删除与菜单匹配、回退回滚、提示词模板与默认值契约、遗留表清理终态、真题来源元数据治理与统计大盘契约、模型网关唯一入口与上下文信封（`AiGatewaySingleEntryArchTest` / `AiModelGatewayTest`）、Provider 级熔断与并发舱（`ProviderCallGuardTest`）、后台 Worker 默认开启契约（`WorkerDefaultsTest`）、Copilot 只解释/检索依据只读模式（`CopilotReadModesTest`）等；其中多个为真实 MySQL 集成测试（默认 `mvn -o test` 433 项、100 项 MySQL 门控跳过；带 `-Dkaoyan.bg.sandbox.port=13307` 在独立沙箱实跑门控用例）。
 - **前端校验**：`vue-tsc --noEmit` 类型检查 + `vite build` 生产构建；主题切换、对比度与关键页面均在 5180 实际运行环境复测。
 - **迁移可追溯**：78 个 Flyway 迁移文件记录从初始化到当前第 89 版 schema 的演进；另提供全新空库初始化基线 `db/init/01-schema.sql`（V89 快照，含 85 张业务表）与 `db/init/02-seed.sql`（角色权限种子）。空库与历史库结构一致性按 `V64FlywayMigrationTest`、`V86FlywayMigrationTest`、`V87FlywayMigrationTest`、`V88FlywayMigrationTest`、`V89FlywayMigrationTest` 及真实沙箱实测验收。
 - **题图闸门**：`tools/fig-gate.cjs` 登录后有权限地扫描并验证题目中引用的 `/uploads` 图片全部 HTTP 200 且非空。

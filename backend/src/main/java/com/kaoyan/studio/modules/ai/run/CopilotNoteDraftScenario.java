@@ -3,7 +3,6 @@ package com.kaoyan.studio.modules.ai.run;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kaoyan.studio.modules.ai.v2.AiModelGateway;
 import com.kaoyan.studio.modules.kb.v2.HybridRetriever;
-import com.kaoyan.studio.modules.kb.v2.KnowledgeStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -81,22 +80,11 @@ public class CopilotNoteDraftScenario implements AiRunScenario {
     // ==================== 查依据 ====================
 
     private StepResult evidence(RunContext ctx) {
-        String query = queryOf(ctx);
+        String query = CopilotRunSupport.queryOf(ctx);
         if (query.isBlank()) return StepResult.fail("缺少题目或检索内容，无法查依据");
         if (questionIds(ctx).isEmpty()) return StepResult.fail("生成笔记草稿需要至少关联一道题目（questionIds）");
-        String scope = ctx.context().get("scope") == null ? "all" : str(ctx.context().get("scope"));
-        boolean canReadKb = ctx.auth() != null
-                && (ctx.auth().contains("kb:read") || ctx.auth().contains("system:admin"));
-        HybridRetriever.Result r = retriever.retrieve(new HybridRetriever.Request(
-                ctx.uid(), query, scope, null, 5, knowledgeEnabled(ctx), canReadKb));
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("retrievalId", r.retrievalId());
-        out.put("knowledgeStatus", r.status().name());
-        out.put("degraded", r.status() != KnowledgeStatus.READY);
-        out.put("citations", r.hits().stream().map(HybridRetriever.Hit::toMap).toList());
-        // 无依据不阻断草稿，但必须显式标记，禁止伪称有依据
-        out.put("hasEvidence", r.status() == KnowledgeStatus.READY || r.status() == KnowledgeStatus.DEGRADED_LEXICAL);
-        return StepResult.ok(out);
+        // 与「检索依据」模式复用同一份检索口径；无依据不阻断草稿，但由 hasEvidence/knowledgeStatus 显式标记
+        return StepResult.ok(CopilotRunSupport.retrieveEvidence(retriever, ctx, 5));
     }
 
     // ==================== 生成草稿 ====================
@@ -104,7 +92,7 @@ public class CopilotNoteDraftScenario implements AiRunScenario {
     private StepResult draft(RunContext ctx) {
         Map<String, Object> evidence = ctx.outputs().get("evidence");
         String status = evidence == null ? "UNAVAILABLE" : String.valueOf(evidence.get("knowledgeStatus"));
-        String query = queryOf(ctx);
+        String query = CopilotRunSupport.queryOf(ctx);
 
         StringBuilder user = new StringBuilder();
         user.append("【题目/上下文】\n").append(query).append("\n\n");
@@ -122,17 +110,11 @@ public class CopilotNoteDraftScenario implements AiRunScenario {
             }
         }
         // 重试三态区分（方案 7.4）：从未执行 / 失败可重试 / 结果未知（OUTCOME_UNKNOWN）不盲目重放。
-        // 网关按 idempotencyKey 去重，因此每次合法重试用递增调用序号作为新幂等键。
-        List<Map<String, Object>> priorCalls = jdbc.queryForList(
-                "SELECT outcome FROM studio_ai_model_call_ledger WHERE uid=? AND run_id=? AND step_id='draft' ORDER BY id",
-                ctx.uid(), String.valueOf(ctx.runId()));
-        if (!priorCalls.isEmpty()
-                && "OUTCOME_UNKNOWN".equals(String.valueOf(priorCalls.get(priorCalls.size() - 1).get("outcome")))
-                && !Boolean.TRUE.equals(allowUnknownRetry(ctx))) {
-            return StepResult.fail("上次模型调用结果未知（OUTCOME_UNKNOWN），为避免重复调用已暂停；"
-                    + "确认未重复扣费后，可在上下文中设置 allowUnknownRetry=true 显式重试");
+        // 网关按 idempotencyKey 去重，因此每次合法重试用递增调用序号作为新幂等键（与只解释等场景共用口径）。
+        if (CopilotRunSupport.outcomeUnknown(jdbc, ctx, "draft") && !CopilotRunSupport.allowUnknownRetry(ctx)) {
+            return StepResult.fail(CopilotRunSupport.OUTCOME_UNKNOWN_MESSAGE);
         }
-        String idemKey = "run-" + ctx.runId() + "-draft-" + (priorCalls.size() + 1);
+        String idemKey = CopilotRunSupport.nextIdempotencyKey(jdbc, ctx, "draft");
 
         user.append("请输出 JSON：{\"title\":\"...\",\"contentMd\":\"...\"}。contentMd 为考研笔记正文（Markdown，1500 字以内），")
                 .append("只基于上面给出的题目与依据，不要编造引用编号，不要输出 JSON 以外的内容。");
@@ -190,25 +172,8 @@ public class CopilotNoteDraftScenario implements AiRunScenario {
 
     // ==================== 上下文工具 ====================
 
-    private String queryOf(RunContext ctx) {
-        Object q = ctx.context().get("question");
-        if (q == null) q = ctx.context().get("query");
-        if (q == null) q = ctx.context().get("title");
-        return q == null ? "" : String.valueOf(q);
-    }
-
-    private Object allowUnknownRetry(RunContext ctx) {
-        Object v = ctx.context().get("allowUnknownRetry");
-        return v != null && ("true".equalsIgnoreCase(String.valueOf(v)) || Boolean.TRUE.equals(v)) ? Boolean.TRUE : null;
-    }
-
-    private boolean knowledgeEnabled(RunContext ctx) {
-        Object v = ctx.context().get("knowledgeEnabled");
-        return v == null || !"false".equalsIgnoreCase(String.valueOf(v));
-    }
-
     private List<Object> questionIds(RunContext ctx) {
-        Object ids = ctx.context().get("questionIds");
+        Object ids = ctx.context() == null ? null : ctx.context().get("questionIds");
         List<Object> out = new ArrayList<>();
         if (ids instanceof List<?> list) {
             for (Object o : list) {
@@ -220,9 +185,5 @@ public class CopilotNoteDraftScenario implements AiRunScenario {
             }
         }
         return out;
-    }
-
-    private static String str(Object o) {
-        return o == null ? null : String.valueOf(o);
     }
 }

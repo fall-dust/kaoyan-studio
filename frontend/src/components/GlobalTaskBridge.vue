@@ -113,7 +113,7 @@ function onTaskFinished(e: Event) {
       daily_auto_check: '专属句库核对完成，可查看各句核对状态',
       tutor_run: '精讲讲义已生成，点击查看讲义详情',
       tutor_batch: '批量精讲全部完成，点击查看批次详情',
-      ai_run: '笔记草稿已保存，点击查看结果',
+      ai_run: 'AI 运行已完成，点击查看结果',
     }
     const bar = notification.success({
       title: `${kindLabel}${kind === 'daily_gen_preview' ? '已生成' : '已完成'}`,

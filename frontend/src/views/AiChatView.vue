@@ -317,11 +317,58 @@ function scrollBottom() {
   })
 }
 
-// ==================== 笔记草稿 Copilot（切片 3：持久化 AI 运行 V2） ====================
+// ==================== 全站学习 Copilot（切片 3/9：持久化 AI 运行 V2 的只读与草稿模式） ====================
 // 同一 AI 工作台承接页面上下文与统一计划 / 引用 / 确认 / 结果卡；写操作只在后端 ActionIntent 确认后发生。
 const route = useRoute()
 const appStore = useAppStore()
-const workMode = ref<'chat' | 'draft'>(route.query.mode === 'draft' || route.query.runId ? 'draft' : 'chat')
+type CopilotMode = 'draft' | 'explain' | 'evidence'
+const COPILOT_MODES: CopilotMode[] = ['draft', 'explain', 'evidence']
+const requestedMode = String(route.query.mode || '')
+const workMode = ref<'chat' | CopilotMode>(
+  COPILOT_MODES.includes(requestedMode as CopilotMode)
+    ? (requestedMode as CopilotMode)
+    : route.query.runId ? 'draft' : 'chat')
+
+interface CopilotModeMeta {
+  kind: string
+  title: string
+  hint: string
+  questionPlaceholder: string
+  submit: string
+  footerHint: string
+  busyText: string
+}
+const COPILOT_MODE_META: Record<CopilotMode, CopilotModeMeta> = {
+  explain: {
+    kind: 'copilot_explain',
+    title: '只解释',
+    hint: '只读链路：生成解释 → 查看结果（不检索、不写库）',
+    questionPlaceholder: '需要解释的题目 / 知识点（如：为什么 FCFS 对长作业不利）',
+    submit: '生成解释',
+    footerHint: '纯模型讲解，不检索知识库、不写入任何数据',
+    busyText: '创建解释运行失败',
+  },
+  evidence: {
+    kind: 'copilot_evidence',
+    title: '检索依据',
+    hint: '只读链路：查依据 → 查看引用（点击引用可重新鉴权）',
+    questionPlaceholder: '检索主题 / 题目内容（如：FCFS 与 RR 的区别）',
+    submit: '检索依据',
+    footerHint: '走统一混合检索并记录检索台账，权限过滤下推，不调用模型、不写库',
+    busyText: '创建检索依据运行失败',
+  },
+  draft: {
+    kind: 'copilot_note_draft',
+    title: '生成笔记草稿',
+    hint: '受控链路：查依据 → 生成草稿 → 确认保存 → 查看结果（写操作必经确认卡）',
+    questionPlaceholder: '题目内容 / 检索主题（如：FCFS 与 RR 进程调度的区别）',
+    submit: '查依据并生成草稿',
+    footerHint: '保存使用 L2 能力 note.create.confirmed，确认前不落库',
+    busyText: '创建笔记草稿运行失败',
+  },
+}
+const modeMeta = computed<CopilotModeMeta>(() =>
+  COPILOT_MODE_META[workMode.value === 'chat' ? 'draft' : workMode.value])
 
 const draftTitle = ref('')
 const draftQuestion = ref('')
@@ -348,6 +395,7 @@ function stepByKey(key: string) {
   return activeRun.value?.steps?.find(s => s.key === key) || null
 }
 const evidenceOut = computed<Record<string, any>>(() => stepByKey('evidence')?.output || {})
+const explainOut = computed<Record<string, any>>(() => stepByKey('explain')?.output || {})
 const draftOut = computed<Record<string, any>>(() => stepByKey('draft')?.output || {})
 const saveStep = computed(() => stepByKey('save'))
 const waitConfirmStep = computed(() => activeRun.value?.steps?.find(s => s.state === 'WAITING_CONFIRM') || null)
@@ -357,8 +405,23 @@ function removeQuestionChip(id: number) {
   draftQuestionIdsText.value = rest.join(', ')
 }
 
-function openDraftMode() {
-  workMode.value = 'draft'
+function stepLabel(key: string) {
+  const kind = activeRun.value?.kind
+  if (key === 'explain') return '1. 生成解释'
+  if (key === 'evidence') return kind === 'copilot_evidence' ? '1. 检索依据' : '1. 查依据'
+  if (key === 'draft') return '2. 生成笔记草稿'
+  if (key === 'save') return '3. 确认保存'
+  return key
+}
+
+function openCopilotMode(mode: CopilotMode) {
+  workMode.value = mode
+  // 切换到不同场景时清空上一个场景的展示状态（历史运行仍在运行事实源与任务中心里）
+  if (activeRun.value && activeRun.value.kind !== COPILOT_MODE_META[mode].kind) {
+    stopRunPoll()
+    activeRun.value = null
+    runSince.value = 0
+  }
   if (activeRun.value && !isRunTerminal(activeRun.value.state) && activeRun.value.state !== 'WAITING_CONFIRM') {
     scheduleRunPoll()
   }
@@ -423,34 +486,39 @@ async function loadRun(id: number, quiet = false) {
   }
 }
 
-async function startDraftRun() {
+async function startCopilotRun() {
+  const mode: CopilotMode = workMode.value === 'chat' ? 'draft' : workMode.value
+  const meta = COPILOT_MODE_META[mode]
   if (!draftQuestion.value.trim()) { message.warning('请填写题目或主题内容'); return }
-  if (!draftQuestionIds.value.length) { message.warning('生成笔记草稿需至少关联一道本人题目 ID'); return }
+  if (mode === 'draft' && !draftQuestionIds.value.length) { message.warning('生成笔记草稿需至少关联一道本人题目 ID'); return }
   runBusy.value = true
   try {
     stopRunPoll()
     runSince.value = 0
     allowUnknownRetry.value = false
-    const idem = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : `draft-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    const idem = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : `${mode}-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    const context: Record<string, any> = {
+      question: draftQuestion.value.trim(),
+      scope: 'all',
+      // 检索依据模式的目的就是查知识库，不受对话页知识库开关影响；其余模式遵循开关
+      knowledgeEnabled: mode === 'evidence' ? true : useKnowledge.value,
+    }
+    if (mode === 'draft') context.questionIds = draftQuestionIds.value
     const h = await aiRunV2Api.create({
-      kind: 'copilot_note_draft',
+      kind: meta.kind,
       title: draftTitle.value.trim() || undefined,
       idempotencyKey: idem,
-      context: {
-        question: draftQuestion.value.trim(),
-        questionIds: draftQuestionIds.value,
-        scope: 'all',
-        knowledgeEnabled: useKnowledge.value,
-      },
+      context,
     })
     activeRun.value = await aiRunV2Api.detail(h.runId)
-    router.replace({ query: { ...route.query, mode: 'draft', runId: String(h.runId) } })
+    router.replace({ query: { ...route.query, mode, runId: String(h.runId) } })
     appStore.refreshBackgroundTasks().catch(() => {})
     if (activeRun.value.state === 'FAILED') message.error(activeRun.value.error || '运行失败，可重试')
     else if (activeRun.value.state === 'WAITING_CONFIRM') message.info('草稿已生成，请确认后保存')
+    else if (isRunTerminal(activeRun.value.state)) appStore.refreshBackgroundTasks().catch(() => {})
     else scheduleRunPoll()
   } catch (e: any) {
-    message.error(e?.message || '创建笔记草稿运行失败')
+    message.error(e?.message || meta.busyText)
   } finally {
     runBusy.value = false
   }
@@ -506,7 +574,7 @@ function resetDraftForNew() {
   activeRun.value = null
   runSince.value = 0
   allowUnknownRetry.value = false
-  router.replace({ query: { mode: 'draft' } })
+  router.replace({ query: { mode: workMode.value === 'chat' ? 'draft' : workMode.value } })
 }
 
 async function openRunCitation(c: any) {
@@ -580,7 +648,9 @@ onUnmounted(stopRunPoll)
         <div class="chat-context-bar">
           <NSpace size="small" style="margin-right:6px;flex-shrink:0">
             <NButton size="tiny" :type="workMode === 'chat' ? 'primary' : 'default'" secondary @click="workMode = 'chat'">对话</NButton>
-            <NButton size="tiny" :type="workMode === 'draft' ? 'primary' : 'default'" secondary @click="openDraftMode">笔记草稿 Copilot</NButton>
+            <NButton size="tiny" :type="workMode === 'explain' ? 'primary' : 'default'" secondary @click="openCopilotMode('explain')">只解释</NButton>
+            <NButton size="tiny" :type="workMode === 'evidence' ? 'primary' : 'default'" secondary @click="openCopilotMode('evidence')">检索依据</NButton>
+            <NButton size="tiny" :type="workMode === 'draft' ? 'primary' : 'default'" secondary @click="openCopilotMode('draft')">笔记草稿 Copilot</NButton>
           </NSpace>
           <template v-if="workMode === 'chat'">
             <span class="muted-sm" style="white-space:nowrap">对话上下文：</span>
@@ -596,27 +666,27 @@ onUnmounted(stopRunPoll)
             />
             <NTag v-if="currentContextVal !== NONE_CTX" size="tiny" type="success" :bordered="false">已注入题目/视图上下文</NTag>
           </template>
-          <span v-else class="muted-sm" style="flex:1">受控链路：查依据 → 生成草稿 → 确认保存 → 查看结果（写操作必经确认卡）</span>
+          <span v-else class="muted-sm" style="flex:1">{{ modeMeta.hint }}</span>
           <label class="kb-toggle" title="关闭后回答不再检索知识库，也不带引用来源">
             <NSwitch size="small" :value="useKnowledge" @update:value="persistUseKnowledge" />
             <span>知识库</span>
           </label>
         </div>
 
-        <!-- 笔记草稿 Copilot：统一计划 / 引用 / 确认 / 结果卡 -->
-        <div v-if="workMode === 'draft'" class="draft-copilot">
+        <!-- 全站学习 Copilot（只解释 / 检索依据 / 笔记草稿）：统一计划 / 引用 / 确认 / 结果卡 -->
+        <div v-if="workMode !== 'chat'" class="draft-copilot">
           <div class="dc-form paper-card">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
-              <strong>生成笔记草稿</strong>
+              <strong>{{ modeMeta.title }}</strong>
               <NSpace size="small">
-                <NButton v-if="activeRun" size="tiny" quaternary @click="resetDraftForNew">新建草稿任务</NButton>
-                <NButton size="tiny" secondary @click="importContextIntoDraft">带入当前上下文题目</NButton>
+                <NButton v-if="activeRun" size="tiny" quaternary @click="resetDraftForNew">新建任务</NButton>
+                <NButton v-if="workMode === 'draft'" size="tiny" secondary @click="importContextIntoDraft">带入当前上下文题目</NButton>
               </NSpace>
             </div>
             <NSpace vertical size="small">
-              <NInput v-model:value="draftTitle" size="small" placeholder="笔记标题（可选，留空由 AI 生成）" />
-              <NInput v-model:value="draftQuestion" size="small" placeholder="题目内容 / 检索主题（如：FCFS 与 RR 进程调度的区别）" />
-              <div>
+              <NInput v-model:value="draftTitle" size="small" :placeholder="workMode === 'draft' ? '笔记标题（可选，留空由 AI 生成）' : '任务标题（可选）'" />
+              <NInput v-model:value="draftQuestion" size="small" :placeholder="modeMeta.questionPlaceholder" />
+              <div v-if="workMode === 'draft'">
                 <NInput v-model:value="draftQuestionIdsText" size="small" placeholder="关联本人题目 ID（必填，逗号分隔，如 283, 291）" />
                 <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">
                   <NTag v-for="id in draftQuestionIds" :key="id" size="tiny" closable type="success" :bordered="false" @close="removeQuestionChip(id)">
@@ -626,8 +696,8 @@ onUnmounted(stopRunPoll)
                 </div>
               </div>
               <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-                <span class="muted-sm">保存使用 L2 能力 note.create.confirmed，确认前不落库</span>
-                <NButton type="primary" size="small" :loading="runBusy" :disabled="runRunning" @click="startDraftRun">查依据并生成草稿</NButton>
+                <span class="muted-sm">{{ modeMeta.footerHint }}</span>
+                <NButton type="primary" size="small" :loading="runBusy" :disabled="runRunning" @click="startCopilotRun">{{ modeMeta.submit }}</NButton>
               </div>
             </NSpace>
           </div>
@@ -642,7 +712,7 @@ onUnmounted(stopRunPoll)
               <NProgress type="line" :percentage="activeRun.progress || 0" :height="6" style="margin-bottom:10px" />
               <div class="dc-steps">
                 <div v-for="s in activeRun.steps" :key="s.key" class="dc-step">
-                  <span class="dc-step-name">{{ s.key === 'evidence' ? '1. 查依据' : s.key === 'draft' ? '2. 生成笔记草稿' : '3. 确认保存' }}</span>
+                  <span class="dc-step-name">{{ stepLabel(s.key) }}</span>
                   <NTag size="tiny" :type="stateTagType(s.state)" :bordered="false">{{ s.state }}</NTag>
                   <span v-if="s.error" class="dc-err">{{ s.error }}</span>
                 </div>
@@ -671,13 +741,23 @@ onUnmounted(stopRunPoll)
                 </NTag>
               </div>
               <p v-if="!evidenceOut.hasEvidence" class="muted-sm" style="margin:4px 0 8px">
-                未检索到完整依据（{{ evidenceOut.knowledgeStatus }}），草稿不会声称引用了知识库内容。
+                未检索到完整依据（{{ evidenceOut.knowledgeStatus }}）；{{ activeRun.kind === 'copilot_evidence' ? '未找到可用命中片段。' : '草稿不会声称引用了知识库内容。' }}
               </p>
               <div class="ai-cites">
                 <button v-for="c in evidenceOut.citations || []" :key="c.no" class="ai-cite" :title="c.snippet" @click="openRunCitation(c)">
                   <span class="ai-cite-no">{{ c.no }}</span>{{ citeLabel(c) }}
                 </button>
               </div>
+            </div>
+
+            <!-- 只解释结果卡 -->
+            <div v-if="explainOut.answerMd" class="dc-card paper-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                <strong>解释结果</strong>
+                <NTag v-if="explainOut.model" size="tiny" :bordered="false">模型 {{ explainOut.model }}</NTag>
+              </div>
+              <MarkdownView :text="explainOut.answerMd" />
+              <p class="muted-sm" style="margin:8px 0 0">只解释模式不检索知识库、不写入任何数据；需要引用可切换到「检索依据」。</p>
             </div>
 
             <!-- 草稿预览 -->

@@ -19,11 +19,19 @@ import java.util.stream.Collectors;
 public class IntentRouter {
 
     /** 用户可读意图别名 → 注册场景键。 */
-    private static final Map<String, String> ALIASES = Map.of(
-            "note_draft", "copilot_note_draft",
-            "note", "copilot_note_draft",
-            "草稿", "copilot_note_draft",
-            "笔记草稿", "copilot_note_draft");
+    private static final Map<String, String> ALIASES = Map.ofEntries(
+            Map.entry("note_draft", "copilot_note_draft"),
+            Map.entry("note", "copilot_note_draft"),
+            Map.entry("草稿", "copilot_note_draft"),
+            Map.entry("笔记草稿", "copilot_note_draft"),
+            Map.entry("explain", "copilot_explain"),
+            Map.entry("解释", "copilot_explain"),
+            Map.entry("只解释", "copilot_explain"),
+            Map.entry("讲解", "copilot_explain"),
+            Map.entry("evidence", "copilot_evidence"),
+            Map.entry("依据", "copilot_evidence"),
+            Map.entry("检索依据", "copilot_evidence"),
+            Map.entry("查依据", "copilot_evidence"));
 
     private final Map<String, AiRunScenario> scenarios;
 
