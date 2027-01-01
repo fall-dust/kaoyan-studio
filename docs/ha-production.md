@@ -75,6 +75,8 @@ V89 只新增可空租约列和索引，不改旧列语义，Flyway 升级本身
 3. 启动 1 个新版实例让其完成 Flyway V89，再启动其余新版实例，恢复流量。
 4. 不要让「V89 之前代码」与「V89 代码」长期混跑并同时重启旧节点。
 
+**生产库升级预演实测（2027-01-01，独立沙箱 13307，未触碰生产 3306）**：把当前生产库（`studio_flyway_schema_history` 最高成功版本 **86**，76 条历史记录；77 张业务表 / 846 列 / 361 个索引字段项 / 41 外键 / 8 CHECK；1838 题、1791 条题库归属、73 条精讲 run、10 个 AI 会话、9 个账号）以 `mysqldump --single-transaction`（39.2 MB，1.056 s）只读快照导入沙箱，再按 Flyway 顺序逐段执行 `V87__ai_run_runtime.sql`（0.503 s）、`V88__learning_loop_trace_eval.sql`（0.569 s）、`V89__multinode_coordination.sql`（1.233 s，总迁移 2.305 s）：升级后为 **85 张业务表 / 976 列 / 407 个索引字段项 / 42 外键 / 8 CHECK**，与 `db/init/01-schema.sql`（V89 快照）空库导入结果**逐表、逐列（含列序 ordinal_position）、逐索引、逐外键、逐 CHECK 零差异**（`structure_diff_tables=0`，无仅存于任一侧的表）。即生产存量数据不会让 V87–V89 的建表/加列/建索引失败，重启后 Flyway 升级路径可用；V89 前后结构差异仅 10 个租约列 + 3 个索引。预演库与沙箱实例在验证后已删除。
+
 ### 2.4 MySQL 连接入口与连接池核算
 
 - 生产 JDBC 不要写死某一台 MySQL 物理 IP。使用云数据库高可用连接地址、ProxySQL 或 Keepalived VIP，使主库提升对应用透明；演练环境用 `tools/ha/tcp_proxy.py` 的 HTTP `POST /__switch` 主动断开旧连接并热切目标来验证 Hikari 重连。

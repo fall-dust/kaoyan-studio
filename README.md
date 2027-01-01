@@ -390,6 +390,10 @@ cd ../frontend; npm run build
 
 # 强制重启并切换到新系统（后端 8788 + 前端 5180）
 ./switch-to-studio.ps1
+
+# 生产升级预演：只读导出生产库 -> 临时沙箱跑待执行迁移 -> 与 db/init 快照逐表逐列对账
+# （需要环境变量 KAOYAN_DB_PASSWORD；结构零差异返回 0，否则返回 1 并打印差异明细）
+python db/rehearse-upgrade.py --out ../运行数据/kaoyan-studio/报告/rehearsal.json
 ```
 
 ### 9.5 运行数据目录（工作区级，仓库外）
@@ -413,6 +417,7 @@ cd ../frontend; npm run build
 - **前端校验**：`vue-tsc --noEmit` 类型检查 + `vite build` 生产构建；主题切换、对比度与关键页面均在 5180 实际运行环境复测。
 - **迁移可追溯**：78 个 Flyway 迁移文件记录从初始化到当前第 89 版 schema 的演进；另提供全新空库初始化基线 `db/init/01-schema.sql`（V89 快照，含 85 张业务表）与 `db/init/02-seed.sql`（角色权限种子）。空库与历史库结构一致性按 `V64FlywayMigrationTest`、`V86FlywayMigrationTest`、`V87FlywayMigrationTest`、`V88FlywayMigrationTest`、`V89FlywayMigrationTest` 及真实沙箱实测验收。
 - **题图闸门**：`tools/fig-gate.cjs` 登录后有权限地扫描并验证题目中引用的 `/uploads` 图片全部 HTTP 200 且非空。
+- **升级预演闸门**：`tools/db/rehearse-upgrade.py` 在重启后端让 Flyway 落新版本前，用生产库**只读**快照（`mysqldump --single-transaction`）在临时 `mysqld`（独立 datadir，默认 13307）预跑全部待执行迁移，再与 `db/init/01-schema.sql` 逐表逐列（含列序）逐索引逐外键逐 CHECK 对账；零差异才返回 0，否则打印差异明细并返回 1。2027-01-01 实测 V86→V87/V88/V89 零差异（详见 `docs/ha-production.md` §2.3）。
 - **约定**：提交信息用 `feat(scope): / fix(scope): / refactor:` 前缀；改动了架构、表结构或使用方式时同步更新 `docs/` 文档与 README。
 - **凭据约定**：数据库密码、账号密码、AI 密钥均从系统用户级环境变量或本机运行目录注入，不写入仓库明文文件。
 
