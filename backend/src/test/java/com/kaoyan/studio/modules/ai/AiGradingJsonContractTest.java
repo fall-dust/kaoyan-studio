@@ -3,6 +3,8 @@ package com.kaoyan.studio.modules.ai;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kaoyan.studio.common.BizException;
 import com.kaoyan.studio.modules.ai.mapper.AiProviderMapper;
+import com.kaoyan.studio.modules.ai.v2.AiModelGateway;
+import com.kaoyan.studio.modules.ai.v2.ContextAssembler;
 import com.kaoyan.studio.modules.audit.AuditService;
 import com.kaoyan.studio.modules.bank.entity.Question;
 import org.junit.jupiter.api.BeforeEach;
@@ -40,7 +42,9 @@ class AiGradingJsonContractTest {
         JdbcTemplate jdbc = mock(JdbcTemplate.class);
         AuditService auditService = mock(AuditService.class);
         AiServiceProviderHolder holder = mock(AiServiceProviderHolder.class);
-        aiService = new AiService(providerMapper, crypto, engine, promptService, jdbc, new ObjectMapper(), auditService, holder,
+        when(holder.activeProvider()).thenReturn(new AiEngine.ProviderConfig(1L, "mock-provider", "https://api.example.com", "sk-test-12345678", "mock-model"));
+        AiModelGateway gateway = new AiModelGateway(holder, engine, jdbc, new ContextAssembler());
+        aiService = new AiService(providerMapper, crypto, gateway, promptService, jdbc, new ObjectMapper(), auditService, holder,
                 new KbContextService(mock(com.kaoyan.studio.modules.kb.KbSearchService.class)));
 
         when(promptService.render(anyString(), anyMap()))
@@ -55,9 +59,9 @@ class AiGradingJsonContractTest {
     }
 
     private void stubJson(String json) {
-        when(engine.callGradingJson(anyString(), anyString(), anyList(), any(AiEngine.RichCallOptions.class)))
+        when(engine.callGradingJson(any(), anyString(), anyString(), anyList(), any(AiEngine.RichCallOptions.class)))
                 .thenAnswer(inv -> {
-                    List<String> imgs = inv.getArgument(2);
+                    List<String> imgs = inv.getArgument(3);
                     return new AiEngine.RichChatResult(json, "", "stop", imgs != null && !imgs.isEmpty(), "mock-model");
                 });
     }
@@ -105,13 +109,13 @@ class AiGradingJsonContractTest {
         assertEquals(false, r.get("isOk"));
         assertEquals(true, r.get("noAnswer"));
         assertEquals("no-answer", r.get("scoreSource"));
-        verify(engine, never()).callGradingJson(anyString(), anyString(), anyList(), any(AiEngine.RichCallOptions.class));
+        verify(engine, never()).callGradingJson(any(), anyString(), anyString(), anyList(), any(AiEngine.RichCallOptions.class));
 
         // 空文本但带作答图片仍必须交给视觉模型识别，不得误判为空作答
         stubJson("{\"score\":6}");
         Map<String, Object> r2 = aiService.gradeSubjective(q, "", false, List.of("/uploads/a.jpg"));
         assertEquals(6.0, ((Number) r2.get("score")).doubleValue(), 1e-9);
-        verify(engine).callGradingJson(anyString(), anyString(), eq(List.of("/uploads/a.jpg")), any(AiEngine.RichCallOptions.class));
+        verify(engine).callGradingJson(any(), anyString(), anyString(), eq(List.of("/uploads/a.jpg")), any(AiEngine.RichCallOptions.class));
     }
 
     @Test
@@ -147,7 +151,7 @@ class AiGradingJsonContractTest {
         Map<String, Object> r = aiService.gradeSubjective(q, "作答", false);
         assertEquals(0.0, ((Number) r.get("temperature")).doubleValue(), 1e-9);
         ArgumentCaptor<AiEngine.RichCallOptions> cap = ArgumentCaptor.forClass(AiEngine.RichCallOptions.class);
-        verify(engine).callGradingJson(anyString(), anyString(), anyList(), cap.capture());
+        verify(engine).callGradingJson(any(), anyString(), anyString(), anyList(), cap.capture());
         assertEquals(0.0, cap.getValue().temperature(), 1e-9, "主观题判分必须温度 0，避免同一作答多次判分漂移");
     }
 
@@ -158,7 +162,7 @@ class AiGradingJsonContractTest {
         assertEquals(8.0, ((Number) r.get("score")).doubleValue(), 1e-9);
         verify(engine, never()).callVision(anyString(), anyString(), anyList(), anyInt());
         ArgumentCaptor<AiEngine.RichCallOptions> cap = ArgumentCaptor.forClass(AiEngine.RichCallOptions.class);
-        verify(engine).callGradingJson(anyString(), anyString(), eq(List.of("/uploads/a.jpg")), cap.capture());
+        verify(engine).callGradingJson(any(), anyString(), anyString(), eq(List.of("/uploads/a.jpg")), cap.capture());
         assertEquals(8192, cap.getValue().maxTokens());
         assertEquals("medium", cap.getValue().reasoningEffort());
         assertEquals(Integer.valueOf(0), cap.getValue().maxContinueRounds());
@@ -166,7 +170,7 @@ class AiGradingJsonContractTest {
 
     @Test
     void subjectiveEmptyContentOnLengthFinishThrowsClearBizException() {
-        when(engine.callGradingJson(anyString(), anyString(), anyList(), any(AiEngine.RichCallOptions.class)))
+        when(engine.callGradingJson(any(), anyString(), anyString(), anyList(), any(AiEngine.RichCallOptions.class)))
                 .thenReturn(new AiEngine.RichChatResult("", "很长思考", "length", false, "mock"));
         BizException ex = assertThrows(BizException.class, () -> aiService.gradeSubjective(q, "7/12", false));
         assertTrue(String.valueOf(ex.getMessage()).contains("未记分") || String.valueOf(ex.getMessage()).contains("未产出"));
@@ -196,7 +200,7 @@ class AiGradingJsonContractTest {
         assertEquals("OK", r.get("verdict"));
         assertEquals("AC", r.get("recognizedAnswer"));
         ArgumentCaptor<AiEngine.RichCallOptions> cap = ArgumentCaptor.forClass(AiEngine.RichCallOptions.class);
-        verify(engine).callGradingJson(anyString(), anyString(), anyList(), cap.capture());
+        verify(engine).callGradingJson(any(), anyString(), anyString(), anyList(), cap.capture());
         assertEquals(4096, cap.getValue().maxTokens());
         assertEquals("low", cap.getValue().reasoningEffort());
         assertEquals(Integer.valueOf(90), cap.getValue().timeoutSeconds());

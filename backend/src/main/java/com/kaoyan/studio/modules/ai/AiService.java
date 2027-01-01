@@ -19,19 +19,22 @@ import java.util.*;
 public class AiService {
     private final AiProviderMapper providerMapper;
     private final CryptoUtil crypto;
-    private final AiEngine engine;
+    private final com.kaoyan.studio.modules.ai.v2.AiModelGateway gateway;
+    private final AiServiceProviderHolder holder;
     private final PromptService promptService;
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final AuditService auditService;
     private final KbContextService kbContextService;
 
-    public AiService(AiProviderMapper providerMapper, CryptoUtil crypto, AiEngine engine,
+    public AiService(AiProviderMapper providerMapper, CryptoUtil crypto,
+                     com.kaoyan.studio.modules.ai.v2.AiModelGateway gateway,
                      PromptService promptService, JdbcTemplate jdbc, ObjectMapper objectMapper,
                      AuditService auditService, AiServiceProviderHolder holder, KbContextService kbContextService) {
         this.providerMapper = providerMapper;
         this.crypto = crypto;
-        this.engine = engine;
+        this.gateway = gateway;
+        this.holder = holder;
         this.promptService = promptService;
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
@@ -176,7 +179,8 @@ public class AiService {
             }
             AiEngine.ProviderConfig cfg = new AiEngine.ProviderConfig(pid, saved != null ? saved.getName() : "draft", baseUrl, apiKey.trim(), model.trim());
             PromptService.RenderedPrompt pingPrompt = promptService.render("provider_ping", Map.of());
-            String reply = engine.callTextWithConfig(cfg, pingPrompt.system(), pingPrompt.user(), 32);
+            String reply = gateway.callText(com.kaoyan.studio.modules.ai.v2.AiModelGateway.legacyRequest(
+                    CurrentUser.uidOrNull(), "PROVIDER_TEST", cfg, pingPrompt.system(), pingPrompt.user(), List.of()), 32, cfg).content();
             res.put("ok", true);
             res.put("reply", reply != null ? reply.trim() : "");
         } catch (Exception e) {
@@ -374,10 +378,13 @@ public class AiService {
         boolean kbUsed = !sys.equals(rp.system());
         String prompt = rp.user();
         AiEngine.RichCallOptions opts = new AiEngine.RichCallOptions(8192, "medium", null, 180, GRADING_TEMPERATURE, 0);
-        AiEngine.RichChatResult rr;
+        com.kaoyan.studio.modules.ai.v2.AiModelGateway.ModelCallResult rr;
         String out;
         try {
-            rr = engine.callGradingJson(sys, prompt, hasImg ? images : List.of(), opts);
+            AiEngine.ProviderConfig gradeCfg = holder.activeProvider();
+            rr = gateway.callGrading(com.kaoyan.studio.modules.ai.v2.AiModelGateway.legacyRequest(
+                    CurrentUser.uidOrNull(), "GRADE", gradeCfg, sys, prompt, hasImg ? images : List.of(), true),
+                    opts, gradeCfg);
             out = requireGradingContent(rr, "AI 判卷");
         } catch (BizException e) {
             throw e;
@@ -473,9 +480,12 @@ public class AiService {
         String gradeSys = withKbForGrade(rp.system(), q);
         boolean kbUsed = !gradeSys.equals(rp.system());
         String out;
-        AiEngine.RichChatResult rr;
+        com.kaoyan.studio.modules.ai.v2.AiModelGateway.ModelCallResult rr;
         try {
-            rr = engine.callGradingJson(gradeSys, rp.user(), images, opts);
+            AiEngine.ProviderConfig gradeCfg = holder.activeProvider();
+            rr = gateway.callGrading(com.kaoyan.studio.modules.ai.v2.AiModelGateway.legacyRequest(
+                    CurrentUser.uidOrNull(), "GRADE", gradeCfg, gradeSys, rp.user(), images, true),
+                    opts, gradeCfg);
             out = requireGradingContent(rr, "AI 看图识别作答");
         } catch (BizException e) {
             throw e;
@@ -518,7 +528,7 @@ public class AiService {
         return m;
     }
 
-    private static String requireGradingContent(AiEngine.RichChatResult rr, String label) {
+    private static String requireGradingContent(com.kaoyan.studio.modules.ai.v2.AiModelGateway.ModelCallResult rr, String label) {
         String content = rr != null ? rr.content() : null;
         if (content == null || content.isBlank()) {
             if (rr != null && "length".equals(rr.finishReason())) {

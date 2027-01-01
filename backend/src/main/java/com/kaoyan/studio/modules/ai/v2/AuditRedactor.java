@@ -79,8 +79,17 @@ public final class AuditRedactor {
     /** 去掉疑似密钥串并限长，用于 err_msg / 审计 detail / trace 备注。 */
     public static String redactText(String s) {
         if (s == null) return null;
-        String t = SECRET_TEXT.matcher(s).replaceAll(MASK);
+        String t = redactSecrets(s);
         return t.length() > MAX_TEXT ? t.substring(0, MAX_TEXT) : t;
+    }
+
+    /**
+     * 只替换疑似密钥串、不截断：用于要原样送给模型的提示词层（ContextAssembler / 模型网关）。
+     * {@link #redactText(String)} 的 500 字上限只适用于审计展示，直接用在 prompt 上会把长提示词截断。
+     */
+    public static String redactSecrets(String s) {
+        if (s == null) return null;
+        return SECRET_TEXT.matcher(s).replaceAll(MASK);
     }
 
     /** 规范化参数 JSON / 确认令牌的 SHA-256（十六进制小写）。 */

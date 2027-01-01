@@ -159,7 +159,7 @@ class MultiNodeCoordinationMySqlTest {
         lenient().when(sub.listVisible(any())).thenReturn(List.of());
         MemoryService mem = mock(MemoryService.class);
         lenient().when(mem.buildPromptBlock(anyInt())).thenReturn("");
-        return new ChatService(jdbc, engine, aiService, ps, mock(ViewService.class), sub, mock(KbContextService.class),
+        return new ChatService(jdbc, new com.kaoyan.studio.modules.ai.v2.AiModelGateway(mock(com.kaoyan.studio.modules.ai.AiServiceProviderHolder.class), engine, jdbc, new com.kaoyan.studio.modules.ai.v2.ContextAssembler()), aiService, ps, mock(ViewService.class), sub, mock(KbContextService.class),
                 mem, mock(CapabilityToolBridge.class), mock(CapabilityExecutor.class));
     }
 
@@ -353,7 +353,7 @@ class MultiNodeCoordinationMySqlTest {
     }
 
     private TutorService newTutorInstance(JdbcTemplate jdbc, String nodeName, AiService aiService, QuestionMapper qm) {
-        TutorService t = new TutorService(jdbc, qm, mock(AiEngine.class), aiService, new OwnershipGuard(jdbc),
+        TutorService t = new TutorService(jdbc, qm, new com.kaoyan.studio.modules.ai.v2.AiModelGateway(mock(com.kaoyan.studio.modules.ai.AiServiceProviderHolder.class), mock(AiEngine.class), jdbc, new com.kaoyan.studio.modules.ai.v2.ContextAssembler()), aiService, new OwnershipGuard(jdbc),
                 new ObjectMapper(), new DataSourceTransactionManager(jdbc.getDataSource()), mock(PromptService.class), mock(KbContextService.class));
         ReflectionTestUtils.setField(t, "configuredNodeId", nodeName);
         return t;

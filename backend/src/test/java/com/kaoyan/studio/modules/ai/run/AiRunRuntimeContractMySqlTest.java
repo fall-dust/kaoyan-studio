@@ -132,10 +132,11 @@ class AiRunRuntimeContractMySqlTest {
         kbDoc("bob", "Bob私有笔记", "FCFS 进程调度的机密笔记不应被 Alice 检索到。");
 
         engine = mock(AiEngine.class);
-        aiService = mock(AiService.class);
-        when(aiService.activeProviderForUid(anyString())).thenReturn(
+        com.kaoyan.studio.modules.ai.AiServiceProviderHolder gatewayHolder =
+                mock(com.kaoyan.studio.modules.ai.AiServiceProviderHolder.class);
+        when(gatewayHolder.activeProviderForUid(anyString())).thenReturn(
                 new AiEngine.ProviderConfig(1L, "mock-provider", "https://api.example.com", "sk-secret", "mock-model"));
-        gateway = new AiModelGateway(aiService, engine, jdbc);
+        gateway = new AiModelGateway(gatewayHolder, engine, jdbc, new com.kaoyan.studio.modules.ai.v2.ContextAssembler());
 
         embedding = new EmbeddingService();
         VectorIndexGatewayRouter vectorRouter = new VectorIndexGatewayRouter(new LocalVectorIndexGateway(jdbc), true);

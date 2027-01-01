@@ -34,7 +34,7 @@ import java.util.regex.Pattern;
 public class TutorService {
     private final JdbcTemplate jdbc;
     private final QuestionMapper questionMapper;
-    private final AiEngine engine;
+    private final com.kaoyan.studio.modules.ai.v2.AiModelGateway gateway;
     private final AiService aiService;
     private final OwnershipGuard guard;
     private final ObjectMapper om;
@@ -63,12 +63,13 @@ public class TutorService {
     /** 模型有时把结构化配图写成 ```json，同样尝试解析；解析失败时保留原文不删 */
     private static final Pattern JSON_FENCED = Pattern.compile("(?is)```json\\s*([\\s\\S]*?)```");
 
-    public TutorService(JdbcTemplate jdbc, QuestionMapper questionMapper, AiEngine engine, AiService aiService,
+    public TutorService(JdbcTemplate jdbc, QuestionMapper questionMapper,
+                        com.kaoyan.studio.modules.ai.v2.AiModelGateway gateway, AiService aiService,
                         OwnershipGuard guard, ObjectMapper om, PlatformTransactionManager ptm, PromptService promptService,
                         KbContextService kbContextService) {
         this.jdbc = jdbc;
         this.questionMapper = questionMapper;
-        this.engine = engine;
+        this.gateway = gateway;
         this.aiService = aiService;
         this.guard = guard;
         this.om = om;
@@ -1432,53 +1433,38 @@ public class TutorService {
     /**
      * 流式执行当前步骤并节流实时落库：生成过程中 reasoning_text 写累积的思考原文快照、
      * raw_output_text 写累积的模型 content 原文快照（约 600ms 节流），步骤完成后由 saveStepResult 写最终完整原文。
+     * 切片 6 起统一经 {@link com.kaoyan.studio.modules.ai.v2.AiModelGateway#callStream} 调用模型：
+     * 网关负责上下文信封、脱敏与统一调用台账（purpose=TUTOR，runId/stepId 落台账），不再由本类手写台账。
      */
     private AiEngine.RichChatResult callRichLive(long runId, String stepKey, AiEngine.ProviderConfig cfg,
                                                  String sys, String p, List<String> imageUrls, boolean jsonMode) {
         long sid = stepCurrentId(runId, stepKey);
         jdbc.update("UPDATE studio_tutor_step SET reasoning_text=NULL, raw_output_text=NULL, finish_reason=NULL, error_msg=NULL WHERE id=?", sid);
-        long callStart = System.currentTimeMillis();
-        String traceId = java.util.UUID.randomUUID().toString();
-        try {
-            AiEngine.RichChatResult res = engine.callRichStream(cfg, sys, p, imageUrls, jsonMode,
-                    (reasonSoFar, contentSoFar) -> {
-                        try {
-                            jdbc.update("UPDATE studio_tutor_step SET reasoning_text=?, raw_output_text=?, model=? WHERE id=?",
-                                    reasonSoFar, contentSoFar, cfg.model(), sid);
-                        } catch (Exception ignored) { /* 单帧快照写入失败不中断模型流，下一步完成时仍会完整落库 */ }
-                    },
-                    () -> isRunCancelRequested(runId));
-            recordTutorLedger(traceId, runId, stepKey, cfg, res, imageUrls != null && !imageUrls.isEmpty(),
-                    "OK", null, System.currentTimeMillis() - callStart);
-            return res;
-        } catch (Exception e) {
-            String msg = e.getMessage() == null ? "" : e.getMessage();
-            String lower = msg.toLowerCase(java.util.Locale.ROOT);
-            String cat = (lower.contains("timeout") || lower.contains("timed out") || msg.contains("超时")
-                    || lower.contains("connection reset")) ? "OUTCOME_UNKNOWN" : "FAILED";
-            recordTutorLedger(traceId, runId, stepKey, cfg, null, imageUrls != null && !imageUrls.isEmpty(),
-                    cat, cat, System.currentTimeMillis() - callStart);
-            throw e;
-        }
+        List<String> imgs = imageUrls == null ? List.of() : imageUrls;
+        List<String> caps = new ArrayList<>();
+        caps.add("TEXT");
+        if (jsonMode) caps.add("JSON");
+        if (!imgs.isEmpty()) caps.add("VISION");
+        com.kaoyan.studio.modules.ai.v2.AiModelGateway.ModelCallRequest req =
+                new com.kaoyan.studio.modules.ai.v2.AiModelGateway.ModelCallRequest(
+                        java.util.UUID.randomUUID().toString(), String.valueOf(runId), stepKey, tutorRunUid(runId), "TUTOR",
+                        cfg.id(), List.copyOf(caps), "PRIVATE", null, null, null, null, null, 0, null, null, null,
+                        sys, p, imgs);
+        return gateway.callStream(req, (reasonSoFar, contentSoFar) -> {
+            try {
+                jdbc.update("UPDATE studio_tutor_step SET reasoning_text=?, raw_output_text=?, model=? WHERE id=?",
+                        reasonSoFar, contentSoFar, cfg.model(), sid);
+            } catch (Exception ignored) { /* 单帧快照写入失败不中断模型流，下一步完成时仍会完整落库 */ }
+        }, () -> isRunCancelRequested(runId), cfg);
     }
 
-    /** 切片 4（方案 10.4）：精讲保留原 DAG 与流式机制，仅把模型调用纳入统一模型调用台账以便端到端追踪。 */
-    private void recordTutorLedger(String traceId, long runId, String stepKey, AiEngine.ProviderConfig cfg,
-                                   AiEngine.RichChatResult res, boolean vision, String outcome, String errCat, long latencyMs) {
+    /** 精讲台账的 uid 归属从运行行读取；读不到为 null 时台账仍落行，不阻断主链路。 */
+    private String tutorRunUid(long runId) {
         try {
-            String uid = null;
-            try {
-                List<String> u = jdbc.queryForList("SELECT uid FROM studio_tutor_run WHERE id=?", String.class, runId);
-                if (!u.isEmpty()) uid = u.get(0);
-            } catch (Exception ignored) { }
-            jdbc.update("INSERT INTO studio_ai_model_call_ledger(trace_id, run_id, step_id, uid, purpose, provider_ref, model, "
-                            + "required_capabilities, privacy_class, finish_reason, error_category, outcome, latency_ms, vision_used) "
-                            + "VALUES(?,?,?,?, 'TUTOR', ?, ?, ?, 'PRIVATE', ?, ?, ?, ?, ?)",
-                    traceId, String.valueOf(runId), stepKey, uid, cfg.id(), res != null && res.model() != null ? res.model() : cfg.model(),
-                    vision ? "TEXT,VISION" : "TEXT", res != null ? res.finishReason() : null, errCat, outcome,
-                    (int) Math.max(0, latencyMs), vision ? 1 : 0);
-        } catch (Exception ignored) {
-            // 台账写入失败不得影响精讲主链路
+            List<String> u = jdbc.queryForList("SELECT uid FROM studio_tutor_run WHERE id=?", String.class, runId);
+            return u.isEmpty() ? null : u.get(0);
+        } catch (Exception e) {
+            return null;
         }
     }
 

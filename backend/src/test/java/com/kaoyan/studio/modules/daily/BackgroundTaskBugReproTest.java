@@ -2,6 +2,7 @@ package com.kaoyan.studio.modules.daily;
 
 import com.kaoyan.studio.common.BizException;
 import com.kaoyan.studio.modules.ai.AiEngine;
+import com.kaoyan.studio.modules.ai.v2.AiModelGateway;
 import com.kaoyan.studio.modules.ai.AiService;
 import com.kaoyan.studio.modules.ai.AiServiceProviderHolder;
 import com.kaoyan.studio.modules.ai.PromptService;
@@ -42,10 +43,12 @@ class BackgroundTaskBugReproTest {
         QuoteReferenceResolver resolver = mock(QuoteReferenceResolver.class);
         PromptService promptService = mock(PromptService.class);
         PlatformTransactionManager ptm = mock(PlatformTransactionManager.class);
-        dailyService = new DailyService(jdbc, new ObjectMapper(), promptService, mock(AiEngine.class), providerHolder, ptm, resolver);
+        AiModelGateway gateway = new AiModelGateway(providerHolder, mock(AiEngine.class), jdbc,
+                new com.kaoyan.studio.modules.ai.v2.ContextAssembler());
+        dailyService = new DailyService(jdbc, new ObjectMapper(), promptService, gateway, providerHolder, ptm, resolver);
 
         AiService aiService = mock(AiService.class);
-        tutorService = new TutorService(jdbc, mock(QuestionMapper.class), mock(AiEngine.class), aiService,
+        tutorService = new TutorService(jdbc, mock(QuestionMapper.class), gateway, aiService,
                 mock(OwnershipGuard.class), new ObjectMapper(), ptm, promptService,
                 new com.kaoyan.studio.modules.ai.KbContextService(mock(com.kaoyan.studio.modules.kb.KbSearchService.class)));
 

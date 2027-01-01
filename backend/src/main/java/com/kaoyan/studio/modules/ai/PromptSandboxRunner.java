@@ -1,6 +1,8 @@
 package com.kaoyan.studio.modules.ai;
 
 import com.kaoyan.studio.common.BizException;
+import com.kaoyan.studio.common.CurrentUser;
+import com.kaoyan.studio.modules.ai.v2.AiModelGateway;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -11,15 +13,16 @@ import java.util.Map;
 /**
  * 提示词沙盒试运行执行器：统一供管理端全局沙盒与个人中心个人沙盒复用。
  * 只负责模型调用与原文结果打包；模板渲染由调用方先经 PromptService 完成（保证协议片段与上下文注入规则一致）。
+ * 切片 6 起模型调用统一走 {@link AiModelGateway}（purpose=SANDBOX），不再直接持有 AiEngine。
  */
 @Service
 public class PromptSandboxRunner {
     private final AiService aiService;
-    private final AiEngine aiEngine;
+    private final AiModelGateway gateway;
 
-    public PromptSandboxRunner(AiService aiService, AiEngine aiEngine) {
+    public PromptSandboxRunner(AiService aiService, AiModelGateway gateway) {
         this.aiService = aiService;
-        this.aiEngine = aiEngine;
+        this.gateway = gateway;
     }
 
     public Map<String, Object> run(PromptService.RenderedPrompt rp, Map<String, Object> body) {
@@ -34,7 +37,9 @@ public class PromptSandboxRunner {
             for (Object o : il) if (o != null && !String.valueOf(o).isBlank()) imageUrls.add(String.valueOf(o).trim());
         }
         long t0 = System.currentTimeMillis();
-        AiEngine.RichChatResult res = aiEngine.callRich(cfg, rp.system(), rp.user(), imageUrls, jsonMode);
+        AiModelGateway.ModelCallRequest req = AiModelGateway.legacyRequest(
+                CurrentUser.uidOrNull(), "SANDBOX", cfg, rp.system(), rp.user(), imageUrls, jsonMode);
+        AiModelGateway.ModelCallResult res = gateway.callRich(req, AiEngine.RichCallOptions.defaults(), cfg);
         long elapsed = System.currentTimeMillis() - t0;
 
         Map<String, Object> out = new LinkedHashMap<>();

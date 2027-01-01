@@ -60,7 +60,8 @@ public class ContextAssembler {
                 List.copyOf(layers));
     }
 
+    /** 只去密钥、不截断：信封层要原样作为模型输入，500 字审计上限不得作用在 prompt 上。 */
     private static String safe(String s) {
-        return s == null ? "" : AuditRedactor.redactText(s);
+        return s == null ? "" : AuditRedactor.redactSecrets(s);
     }
 }

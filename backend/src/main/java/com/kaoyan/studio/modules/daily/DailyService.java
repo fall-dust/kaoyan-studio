@@ -6,6 +6,7 @@ import com.kaoyan.studio.common.CurrentUser;
 import com.kaoyan.studio.modules.ai.AiEngine;
 import com.kaoyan.studio.modules.ai.AiServiceProviderHolder;
 import com.kaoyan.studio.modules.ai.PromptService;
+import com.kaoyan.studio.modules.ai.v2.AiModelGateway;
 import org.springframework.context.event.EventListener;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.dao.DuplicateKeyException;
@@ -52,7 +53,7 @@ public class DailyService {
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final PromptService promptService;
-    private final AiEngine aiEngine;
+    private final AiModelGateway gateway;
     private final AiServiceProviderHolder providerHolder;
     private final TransactionTemplate txTemplate;
     private final QuoteReferenceResolver quoteReferenceResolver;
@@ -104,12 +105,12 @@ public class DailyService {
     }
 
     public DailyService(JdbcTemplate jdbc, ObjectMapper objectMapper, PromptService promptService,
-                        AiEngine aiEngine, AiServiceProviderHolder providerHolder,
+                        AiModelGateway gateway, AiServiceProviderHolder providerHolder,
                         PlatformTransactionManager txManager, QuoteReferenceResolver quoteReferenceResolver) {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.promptService = promptService;
-        this.aiEngine = aiEngine;
+        this.gateway = gateway;
         this.providerHolder = providerHolder;
         this.txTemplate = new TransactionTemplate(txManager);
         this.quoteReferenceResolver = quoteReferenceResolver;
@@ -296,7 +297,7 @@ public class DailyService {
             vars.put("characterName", str(r.get("character_name")));
             vars.put("source", str(r.get("source")));
             PromptService.RenderedPrompt rp = promptService.renderForLearner("daily_comment", vars, uid, true);
-            String content = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false, AiEngine.RichCallOptions.structuredFast()).content();
+            String content = callDailyAi(uid, cfg, rp);
             String clean = content == null ? "" : content.trim();
             if (clean.startsWith("「") && clean.endsWith("」") && clean.length() > 2) clean = clean.substring(1, clean.length() - 1).trim();
             if (clean.startsWith("\"") && clean.endsWith("\"") && clean.length() > 2) clean = clean.substring(1, clean.length() - 1).trim();
@@ -1590,8 +1591,7 @@ public class DailyService {
         String aiErrorMsg = "";
         try {
             throwIfCancelled(cancelCheck);
-            String content = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false,
-                    AiEngine.RichCallOptions.structuredFast()).content();
+            String content = callDailyAi(prep.requesterUid(), cfg, rp);
             throwIfCancelled(cancelCheck);
             raw = extractItems(content);
         } catch (Exception e) {
@@ -1802,7 +1802,7 @@ public class DailyService {
         if (raw.length() > 12000) throw new BizException("原文请控制在 12000 字以内分批导入");
         AiEngine.ProviderConfig cfg = requireProvider();
         PromptService.RenderedPrompt rp = promptService.render("daily_parse", Map.of("rawText", raw));
-        String out = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false, AiEngine.RichCallOptions.structuredFast()).content();
+        String out = callDailyAi(CurrentUser.uidOrNull(), cfg, rp);
         List<Map<String, Object>> rawItems = extractItems(out);
         List<Map<String, Object>> items = new ArrayList<>();
         Set<String> seen = new HashSet<>();
@@ -1939,7 +1939,8 @@ public class DailyService {
             PromptService.RenderedPrompt rp = promptService.render("daily_check", checkVars);
 
             checkStopBeforeApply(stopBeforeApply);
-            String out = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false, AiEngine.RichCallOptions.structuredFast()).content();
+            String checkUid = targetUid != null && !targetUid.isBlank() ? targetUid : CurrentUser.uidOrNull();
+            String out = callDailyAi(checkUid, cfg, rp);
             checkStopBeforeApply(stopBeforeApply);
             List<Map<String, Object>> results = extractItems(out);
             Map<Long, Map<String, Object>> byId = new HashMap<>();
@@ -2099,7 +2100,7 @@ public class DailyService {
         try { itemsJson = objectMapper.writeValueAsString(List.of(p)); }
         catch (Exception e) { throw new BizException("构造核对请求失败"); }
         PromptService.RenderedPrompt rp = promptService.render("daily_check", Map.of("itemsJson", itemsJson));
-        String out = aiEngine.callRich(cfg, rp.system(), rp.user(), List.of(), false, AiEngine.RichCallOptions.structuredFast()).content();
+        String out = callDailyAi(CurrentUser.uidOrNull(), cfg, rp);
         List<Map<String, Object>> results = extractItems(out);
         Map<String, Object> hit = results.isEmpty() ? null : results.get(0);
         for (Map<String, Object> r : results) {
@@ -2734,6 +2735,17 @@ public class DailyService {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /**
+     * 切片 6：每日一句所有 AI 调用统一经模型网关（purpose=DAILY，structuredFast 短 JSON 任务）。
+     * 后台任务线程没有 SecurityContext，提供商配置由调用方显式传入（已在请求线程/按 owner uid 解析）。
+     */
+    private String callDailyAi(String uid, AiEngine.ProviderConfig cfg, PromptService.RenderedPrompt rp) {
+        String ledgerUid = uid != null && !uid.isBlank() ? uid : CurrentUser.uidOrNull();
+        AiModelGateway.ModelCallRequest req = AiModelGateway.legacyRequest(
+                ledgerUid, "DAILY", cfg, rp.system(), rp.user(), List.of());
+        return gateway.callRich(req, AiEngine.RichCallOptions.structuredFast(), cfg).content();
     }
 
     public static boolean hasAuthority(String auth) {

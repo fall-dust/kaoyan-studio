@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Service
 class ChatService {
     private final JdbcTemplate jdbc;
-    private final AiEngine engine;
+    private final com.kaoyan.studio.modules.ai.v2.AiModelGateway gateway;
     private final AiService aiService;
     private final PromptService promptService;
     private final ViewService viewService;
@@ -63,13 +63,13 @@ class ChatService {
         } catch (Exception ignored) { }
     }
 
-    public ChatService(JdbcTemplate jdbc, AiEngine engine, AiService aiService, PromptService promptService, ViewService viewService,
+    public ChatService(JdbcTemplate jdbc, com.kaoyan.studio.modules.ai.v2.AiModelGateway gateway, AiService aiService, PromptService promptService, ViewService viewService,
                        com.kaoyan.studio.modules.subsystem.SubsystemService subsystemService,
                        KbContextService kbContextService, MemoryService memoryService,
                        com.kaoyan.studio.modules.ai.capability.CapabilityToolBridge capabilityToolBridge,
                        com.kaoyan.studio.modules.ai.capability.CapabilityExecutor capabilityExecutor) {
         this.jdbc = jdbc;
-        this.engine = engine;
+        this.gateway = gateway;
         this.aiService = aiService;
         this.promptService = promptService;
         this.viewService = viewService;
@@ -236,7 +236,9 @@ class ChatService {
             // 1) 能力循环：仅在疑似「要操作」时触发，模型只输出 JSON 调用，由后端能力注册表鉴权后执行
             if (capabilityToolBridge.looksLikeAction(lastUser)) {
                 try {
-                    String decision = engine.callTextWithConfig(cfg, capabilityToolBridge.decisionSystemPrompt(), lastUser, 800);
+                    String decision = gateway.callText(com.kaoyan.studio.modules.ai.v2.AiModelGateway.legacyRequest(
+                                    CurrentUser.uidOrNull(), "CHAT", cfg, capabilityToolBridge.decisionSystemPrompt(),
+                                    lastUser, List.of()), 800, cfg).content();
                     for (var call : capabilityToolBridge.parse(decision)) {
                         if (flag.get()) break;
                         Map<String, Object> outcome = new LinkedHashMap<>(capabilityExecutor.execute(call.key(), call.args(), sessionId, false).toMap());
@@ -283,7 +285,9 @@ class ChatService {
             }
             String replyPrompt = sys.toString();
 
-            engine.streamChat(cfg, replyPrompt, rp.user(), 8192, token -> {
+            gateway.streamChat(com.kaoyan.studio.modules.ai.v2.AiModelGateway.legacyRequest(
+                            CurrentUser.uidOrNull(), "CHAT", cfg, replyPrompt, rp.user(), List.of()),
+                    8192, token -> {
                 if (stopSignal.getAsBoolean()) throw new BizException("__CHAT_CANCELLED__");
                 full.append(token);
                 try {
@@ -293,7 +297,7 @@ class ChatService {
                     flag.set(true);
                     throw new BizException("__CHAT_CANCELLED__");
                 }
-            }, stopSignal::getAsBoolean);
+            }, stopSignal::getAsBoolean, cfg);
 
             if (ownerToken != null && checkStreamState(sessionId, ownerToken) == 2) leaseLost.set(true);
             if (!leaseLost.get()) {

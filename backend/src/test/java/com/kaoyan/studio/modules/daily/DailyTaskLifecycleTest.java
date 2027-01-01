@@ -5,6 +5,8 @@ import com.kaoyan.studio.common.BizException;
 import com.kaoyan.studio.modules.ai.AiEngine;
 import com.kaoyan.studio.modules.ai.AiServiceProviderHolder;
 import com.kaoyan.studio.modules.ai.PromptService;
+import com.kaoyan.studio.modules.ai.v2.AiModelGateway;
+import com.kaoyan.studio.modules.ai.v2.ContextAssembler;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.invocation.InvocationOnMock;
@@ -33,7 +35,8 @@ class DailyTaskLifecycleTest {
     private final AiEngine aiEngine = mock(AiEngine.class);
     private final AiServiceProviderHolder holder = mock(AiServiceProviderHolder.class);
     private final QuoteReferenceResolver resolver = mock(QuoteReferenceResolver.class);
-    private final DailyService dailyService = new DailyService(jdbc, new ObjectMapper(), promptService, aiEngine,
+    private final AiModelGateway gateway = new AiModelGateway(holder, aiEngine, jdbc, new ContextAssembler());
+    private final DailyService dailyService = new DailyService(jdbc, new ObjectMapper(), promptService, gateway,
             holder, mock(PlatformTransactionManager.class), resolver);
     private final AiEngine.ProviderConfig cfg = new AiEngine.ProviderConfig(1L, "p", "https://example.com", "sk-test", "m");
 
