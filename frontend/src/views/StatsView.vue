@@ -8,7 +8,7 @@ import { opsApi, dictApi } from '@/api'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
 import LearningLoopPanel from '@/components/LearningLoopPanel.vue'
 import { useSpaceParam, useSpaceEnv, firstQueryStr } from '@/utils/spaceEnv'
-import { normalizeSubjectCode } from '@/utils/subjectScope'
+import { normalizeSubjectCode, subjectDisplayLabel, subjectLabel } from '@/utils/subjectScope'
 import { useThemeStore } from '@/stores/theme'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -42,7 +42,7 @@ const scopeLabel = computed(() => {
 const urlScopeExplicit = computed(() => firstQueryStr(route.query.scope) !== '')
 const envScopeDefault = computed(() => normalizeSubjectCode(String(spaceEnv.value.scope ?? '')))
 const scopeFromEnv = computed(() => !urlScopeExplicit.value && !!envScopeDefault.value)
-const envScopeLabel = computed(() => subjectNameMap.value[envScopeDefault.value] || envScopeDefault.value)
+const envScopeLabel = computed(() => subjectNameMap.value[envScopeDefault.value] || subjectLabel(envScopeDefault.value) || envScopeDefault.value)
 
 function onScopeChange(v: string) {
   const s = parseScope(v)
@@ -104,10 +104,10 @@ const effectiveExamSubject = computed(() => scope.value !== 'all' ? scope.value 
 
 const examSubjectOptions = computed(() => {
   const map = new Map<string, string>()
-  for (const t of tracks.value) map.set(String(t.subjectCode), String(t.subjectName || t.subjectCode))
+  for (const t of tracks.value) map.set(String(t.subjectCode), subjectDisplayLabel(t.subjectName, t.subjectCode))
   for (const m of mockPapers.value) {
     const sc = String(m.subjectCode || '')
-    if (sc && !map.has(sc)) map.set(sc, subjectNameMap.value[sc] || sc)
+    if (sc && !map.has(sc)) map.set(sc, subjectNameMap.value[sc] || subjectLabel(sc))
   }
   return [...map.entries()].map(([value, label]) => ({ label, value }))
 })
@@ -152,7 +152,7 @@ function fmtDuration(secRaw: any): string {
 }
 function subjectShortLabel(code: any): string {
   const c = String(code || '')
-  return subjectNameMap.value[c] || c
+  return subjectNameMap.value[c] || subjectLabel(c)
 }
 
 const kpis = computed(() => {
@@ -526,8 +526,10 @@ async function loadSubjects() {
     const names: Record<string, string> = {}
     const opts = (Array.isArray(list) ? list : []).map((s: any) => {
       const code = String(s.code || '')
-      names[code] = String(s.name || code)
-      return { label: String(s.name || code), value: code }
+      // 科目下拉与页内科目名统一展示「名称（代码）」，避免同名科目分不清
+      const label = subjectDisplayLabel(s.name, code)
+      names[code] = label
+      return { label, value: code }
     }).filter(o => o.value)
     subjectNameMap.value = names
     subjectOptions.value = [{ label: '全部科目', value: 'all' }, ...opts]
@@ -557,7 +559,7 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
       </div>
       <div class="st-head-right">
         <span class="ui-label">科目范围</span>
-        <NSelect :value="scope" :options="subjectOptions" size="small" style="width:200px" @update:value="onScopeChange" />
+        <NSelect :value="scope" :options="subjectOptions" size="small" style="width:240px" @update:value="onScopeChange" />
         <NButton
           v-if="scopeFromEnv || (urlScopeExplicit && envScopeDefault && scope !== envScopeDefault)"
           size="tiny" quaternary type="primary"

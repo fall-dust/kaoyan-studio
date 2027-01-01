@@ -25,11 +25,24 @@ export function normalizeSubjectCode(raw?: string | null): string {
   return SUBJECT_CODE_ALIASES[s] || s
 }
 
+/**
+ * 全站科目展示唯一格式：名称（代码），如「软件项目管理（s_775143c888e9）」。
+ * 名称与代码相同或等价时（如名称与代码都是 408）只显示一次，避免出现「408（408）」。
+ * 任何查询/筛选/选择/展示科目的场景都必须经由这里（或 subjectLabel）输出，保证科目代码始终可见。
+ */
+export function subjectDisplayLabel(name?: string | null, code?: string | null): string {
+  const c = String(code ?? '').trim()
+  const n = String(name ?? '').trim()
+  if (!c) return n
+  if (!n || n.toLowerCase() === c.toLowerCase()) return c
+  return `${n}（${c}）`
+}
+
 export const SUBJECT_CODE_OPTIONS = reactive<{ label: string; value: string }[]>([
-  { label: '408', value: SUBJECT_CS408 },
-  { label: '数学（二）', value: SUBJECT_MATH },
-  { label: '数据库', value: SUBJECT_DB },
-  { label: '英语（二）', value: SUBJECT_ENGLISH },
+  { label: subjectDisplayLabel('408', SUBJECT_CS408), value: SUBJECT_CS408 },
+  { label: subjectDisplayLabel('数学（二）', SUBJECT_MATH), value: SUBJECT_MATH },
+  { label: subjectDisplayLabel('数据库', SUBJECT_DB), value: SUBJECT_DB },
+  { label: subjectDisplayLabel('英语（二）', SUBJECT_ENGLISH), value: SUBJECT_ENGLISH },
 ])
 
 export const SUBJECT_SCOPE_VALUES = reactive<string[]>([SUBJECT_CS408, SUBJECT_MATH, SUBJECT_DB, SUBJECT_ENGLISH])
@@ -38,12 +51,15 @@ export const SUBJECT_SCOPE_VALUES = reactive<string[]>([SUBJECT_CS408, SUBJECT_M
  * 系统内置科目：与后端 SubjectCodes 对齐。
  * 用户把「我的科目」删空时用它兜底，保证空间预设的 scope 不会悬空成「选不了科目」的空页。
  */
-const BUILTIN_SUBJECTS: { label: string; value: string }[] = [
-  { label: '408', value: SUBJECT_CS408 },
-  { label: '数学（二）', value: SUBJECT_MATH },
-  { label: '数据库', value: SUBJECT_DB },
-  { label: '英语（二）', value: SUBJECT_ENGLISH },
+const BUILTIN_SUBJECT_LIST: { name: string; code: string }[] = [
+  { name: '408', code: SUBJECT_CS408 },
+  { name: '数学（二）', code: SUBJECT_MATH },
+  { name: '数据库', code: SUBJECT_DB },
+  { name: '英语（二）', code: SUBJECT_ENGLISH },
 ]
+
+/** 当前账号字典：科目代码 → 科目名称（按科目名反查代码用，如共享包快照只保存了科目名称）。 */
+const SUBJECT_NAME_MAP = reactive<Record<string, string>>({})
 
 /** 当前账号「我的科目」里真实存在的代码（不含内置兜底项），用于区分「空间预设科目」与「用户自建科目」。 */
 export const USER_SUBJECT_CODES = reactive<string[]>([])
@@ -70,10 +86,10 @@ export const SUBJECT_COLORS = reactive<Record<string, string>>({
 })
 
 const SUBJECT_LABEL_FALLBACK: Record<string, string> = {
-  [SUBJECT_CS408]: '408',
-  [SUBJECT_MATH]: '数学（二）',
-  [SUBJECT_DB]: '数据库',
-  [SUBJECT_ENGLISH]: '英语（二）',
+  [SUBJECT_CS408]: subjectDisplayLabel('408', SUBJECT_CS408),
+  [SUBJECT_MATH]: subjectDisplayLabel('数学（二）', SUBJECT_MATH),
+  [SUBJECT_DB]: subjectDisplayLabel('数据库', SUBJECT_DB),
+  [SUBJECT_ENGLISH]: subjectDisplayLabel('英语（二）', SUBJECT_ENGLISH),
 }
 
 /**
@@ -102,6 +118,27 @@ export function subjectLabel(scope?: string | null): string {
   return hit ? hit.label : (SUBJECT_LABEL_FALLBACK[s] || s)
 }
 
+/** 按科目名称反查当前账号字典里的科目代码；名称本身就是代码（如 408 / db）时直接命中。 */
+export function subjectCodeByName(name?: string | null): string {
+  const raw = String(name ?? '').trim()
+  if (!raw) return ''
+  const lower = raw.toLowerCase()
+  const byCode = SUBJECT_CODE_OPTIONS.find(o => o.value.toLowerCase() === lower)
+  if (byCode) return byCode.value
+  for (const [code, nm] of Object.entries(SUBJECT_NAME_MAP)) {
+    if (String(nm || '').trim().toLowerCase() === lower) return code
+  }
+  return ''
+}
+
+/** 只有科目名称时（如共享包快照只存名称）：能对应到本账号字典就补上代码，对应不到则原样显示名称。 */
+export function subjectLabelByName(name?: string | null): string {
+  const raw = String(name ?? '').trim()
+  if (!raw) return ''
+  const code = subjectCodeByName(raw)
+  return code ? subjectDisplayLabel(raw, code) : raw
+}
+
 let catalogInflight: Promise<void> | null = null
 let catalogSeq = 0
 
@@ -112,6 +149,7 @@ export function resetDictCatalogCache() {
   SUBJECT_CODE_OPTIONS.splice(0, SUBJECT_CODE_OPTIONS.length)
   SUBJECT_SCOPE_VALUES.splice(0, SUBJECT_SCOPE_VALUES.length)
   USER_SUBJECT_CODES.splice(0, USER_SUBJECT_CODES.length)
+  for (const k of Object.keys(SUBJECT_NAME_MAP)) delete SUBJECT_NAME_MAP[k]
   for (const k of Object.keys(SUBJECT_TAG_TYPES)) delete SUBJECT_TAG_TYPES[k]
   for (const k of Object.keys(SUBJECT_COLORS)) delete SUBJECT_COLORS[k]
 }
@@ -126,13 +164,17 @@ export function refreshDictCatalog(force = false): Promise<void> {
       if (seq !== catalogSeq) return
       const subs = Array.isArray(cat?.subjects) ? cat.subjects : []
       if (Array.isArray(cat?.subjects)) {
-        const userOpts = subs.map(s => ({ label: String(s.name || s.code), value: String(s.code) }))
+        const userOpts = subs.map(s => ({ label: subjectDisplayLabel(s.name, s.code), value: String(s.code) }))
         USER_SUBJECT_CODES.splice(0, USER_SUBJECT_CODES.length, ...userOpts.map(o => o.value))
         // 内置科目兜底：用户科目为空（或删空）时，空间预设 scope 仍要能落到可选项上，而不是整页空白
-        const merged = [...userOpts, ...BUILTIN_SUBJECTS.filter(b => !userOpts.some(o => o.value === b.value))]
+        const builtinOpts = BUILTIN_SUBJECT_LIST.map(b => ({ label: subjectDisplayLabel(b.name, b.code), value: b.code }))
+        const merged = [...userOpts, ...builtinOpts.filter(b => !userOpts.some(o => o.value === b.value))]
         SUBJECT_CODE_OPTIONS.splice(0, SUBJECT_CODE_OPTIONS.length, ...merged)
         SUBJECT_SCOPE_VALUES.splice(0, SUBJECT_SCOPE_VALUES.length, ...merged.map(o => o.value))
-        const builtinCodes = BUILTIN_SUBJECTS.map(b => b.value)
+        for (const k of Object.keys(SUBJECT_NAME_MAP)) delete SUBJECT_NAME_MAP[k]
+        for (const b of BUILTIN_SUBJECT_LIST) SUBJECT_NAME_MAP[b.code] = b.name
+        for (const s of subs) SUBJECT_NAME_MAP[String(s.code)] = String(s.name || s.code)
+        const builtinCodes = BUILTIN_SUBJECT_LIST.map(b => b.code)
         for (const k of Object.keys(SUBJECT_TAG_TYPES)) {
           if (!subs.some(s => String(s.code) === k) && !builtinCodes.includes(k)) delete SUBJECT_TAG_TYPES[k]
         }

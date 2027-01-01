@@ -152,8 +152,8 @@ const groupSections = computed(() => {
 })
 
 // ================= 分类与题库结构（顶部工具条切换；持久化接口保留给批量排序/未来拖拽） =================
-/** 批量改科目的下拉带科目代码，避免同名科目难以区分 */
-const batchSubjectOptions = computed(() => SUBJECT_CODE_OPTIONS.map(o => ({ label: `${o.label}（${o.value}）`, value: o.value })))
+/** 批量改科目的下拉与全站科目选项同源（label 已统一为「名称（代码）」），避免同名科目难以区分 */
+const batchSubjectOptions = computed(() => SUBJECT_CODE_OPTIONS.map(o => ({ label: o.label, value: o.value })))
 
 /** 顶部工具条：题库选择器（全部题目 / 未分库 / 分类 → 题库） */
 const bankPickerValue = computed(() => {
@@ -536,7 +536,7 @@ async function submitBatchSubject() {
   try {
     const r: any = await questionApi.batchSubject(checkedIds.value.slice(), batchSubjectCode.value)
     const skipped = Number(r?.skipped || 0)
-    message.success(`已把 ${r?.updated ?? 0} 道题改为科目「${r?.subjectName || batchSubjectCode.value}」${skipped ? `，另有 ${skipped} 道非本人题目已跳过` : ''}`)
+    message.success(`已把 ${r?.updated ?? 0} 道题改为科目「${subjectLabel(r?.subjectCode || batchSubjectCode.value)}」${skipped ? `，另有 ${skipped} 道非本人题目已跳过` : ''}`)
     showBatchSubjectModal.value = false
     checkedIds.value = []
     await loadQuestions()
@@ -678,7 +678,7 @@ const viewOptions = computed(() => buildViewGroupOptions(
             <NInput v-model:value="kw" size="small" placeholder="搜题干 / qid / 章节" clearable style="width:230px" @keyup.enter="loadQuestions" @clear="loadQuestions">
               <template #prefix><AppIcon name="Search" :size="13" /></template>
             </NInput>
-            <NSelect v-model:value="subject" size="small" clearable placeholder="全部科目" style="width:130px" :options="subjectOptions" @update:value="onSubjectChange" />
+            <NSelect v-model:value="subject" size="small" clearable placeholder="全部科目" style="width:200px" :options="subjectOptions" @update:value="onSubjectChange" />
 
             <NSelect v-model:value="qType" size="small" clearable placeholder="全部题型" style="width:130px" :options="QTYPE_OPTIONS" @update:value="loadQuestions" />
             <NSelect v-model:value="tagId" size="small" clearable filterable placeholder="按标签筛选" style="width:160px" :options="tagOptions" @update:value="loadQuestions" />

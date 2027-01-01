@@ -351,7 +351,7 @@ watch(() => serializeQuery(route.query as Record<string, any>), (q) => {
             <template #prefix><AppIcon name="Search" :size="13" /></template>
           </NInput>
           <NSelect v-model:value="sort" size="small" :options="SORTS" style="width: 140px" @update:value="loadList(true)" />
-          <NSelect v-model:value="subject" size="small" clearable placeholder="全部科目" :options="subjectOptions" style="width: 128px" @update:value="loadList(true)" />
+          <NSelect v-model:value="subject" size="small" clearable placeholder="全部科目" :options="subjectOptions" style="width: 200px" @update:value="loadList(true)" />
           <NSelect :value="bankIds" size="small" multiple clearable filterable placeholder="按题库筛选（多选取交集）" :options="bankOptions" style="width: 250px" @update:value="(v: number[] | null) => { bankIds = v || []; loadList(true) }" @focus="ensureBanks" />
           <NTag v-if="bankIds.length" closable type="info" :bordered="false" @close="() => { bankIds = []; loadList(true) }">
             {{ bankIds.length === 1 ? `题库：${selectedBankNames[0]}` : `题库交集：${selectedBankNames.slice(0, 2).join(' ∩ ')}${selectedBankNames.length > 2 ? ` 等 ${selectedBankNames.length} 库` : ''}` }}

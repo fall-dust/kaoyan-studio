@@ -6,7 +6,7 @@ import { normalizeSubjectCode, subjectLabel, SUBJECT_COLORS, SUBJECT_TAG_TYPES }
 
 /**
  * 全站统一科目标签渲染：兼容旧语义枚举（info/success/warning/error）与自定义 Hex 颜色。
- * 传 subjectCode 时从字典缓存读取科目颜色并自动显示科目名；也可直接传 tagType 显示任意科目标签。
+ * 传 subjectCode 时从字典缓存读取科目颜色，并自动显示「科目名称（科目代码）」；也可直接传 tagType 显示任意科目标签。
  */
 const props = withDefaults(defineProps<{
   tagType?: string | null

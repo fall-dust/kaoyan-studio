@@ -11,14 +11,14 @@ import { studyApi } from '@/api'
 import MarkdownView from '@/components/MarkdownView.vue'
 import QuestionDetailDrawer from '@/components/QuestionDetailDrawer.vue'
 import { useSpaceParam } from '@/utils/spaceEnv'
-import { SUBJECT_CS408, SUBJECT_DB, SUBJECT_ENGLISH, SUBJECT_MATH, SUBJECT_SCOPE_VALUES, normalizeSubjectCode } from '@/utils/subjectScope'
+import { SUBJECT_CS408, SUBJECT_DB, SUBJECT_ENGLISH, SUBJECT_MATH, SUBJECT_SCOPE_VALUES, normalizeSubjectCode, subjectLabel } from '@/utils/subjectScope'
 
 const route = useRoute()
 const scopeParam = useSpaceParam('scope', '')
-type JudgeScopeVal = 'all' | typeof SUBJECT_CS408 | typeof SUBJECT_MATH | typeof SUBJECT_DB | typeof SUBJECT_ENGLISH
-const normScopeVal = (v: unknown): JudgeScopeVal => {
+type JudgeScopeVal = string
+const normScopeVal = (v: unknown): string => {
   const s = normalizeSubjectCode(String(v ?? ''))
-  return (SUBJECT_SCOPE_VALUES.includes(s) ? s : 'all') as JudgeScopeVal
+  return SUBJECT_SCOPE_VALUES.includes(s) ? s : 'all'
 }
 const scope = ref<JudgeScopeVal>(normScopeVal(scopeParam.value))
 const filter = ref<'all' | 'right' | 'wrong' | 'part'>('all')
@@ -35,13 +35,11 @@ const showDetail = ref(false)
 const previewRow = ref<any | null>(null)
 const showPreview = ref(false)
 
-const scopeItems: { value: JudgeScopeVal; label: string }[] = [
+/** 判分记录按科目筛：四个内置科目与全站同源展示「名称（代码）」，科目代码始终可见 */
+const scopeItems = computed<{ value: JudgeScopeVal; label: string }[]>(() => [
   { value: 'all', label: '全部科目' },
-  { value: normScopeVal(SUBJECT_CS408), label: '408' },
-  { value: normScopeVal(SUBJECT_MATH), label: '数学二' },
-  { value: normScopeVal(SUBJECT_DB), label: '数据库' },
-  { value: normScopeVal(SUBJECT_ENGLISH), label: '英语二' },
-]
+  ...[SUBJECT_CS408, SUBJECT_MATH, SUBJECT_DB, SUBJECT_ENGLISH].map(c => ({ value: c, label: subjectLabel(c) })),
+])
 const filterItems: { value: 'all' | 'right' | 'wrong' | 'part'; label: string }[] = [
   { value: 'all', label: '全部' },
   { value: 'right', label: '判对' },

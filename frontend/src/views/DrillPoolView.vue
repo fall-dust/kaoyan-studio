@@ -100,7 +100,6 @@ onMounted(loadSummary)
             >
               <div class="dpv-subj-top">
                 <span class="dpv-subj-name">{{ opt.label }}</span>
-                <NTag size="tiny" :bordered="true" :color="{ color: 'var(--brand-soft)', textColor: 'var(--brand)', borderColor: 'var(--brand-border)' }">{{ opt.value }}</NTag>
               </div>
               <div class="dpv-subj-num">{{ subjectInPoolCount(opt.value) }}</div>
               <div class="dpv-subj-lbl">当前在池错题</div>
