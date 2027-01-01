@@ -21,6 +21,11 @@ env:
   COMPOSE_FILE: deploy/docker/docker-compose.yml
   ENV_FILE: deploy/docker/.env
 
+# 失败时把日志投递到 issue，便于无凭据时也能事后诊断
+permissions:
+  contents: read
+  issues: write
+
 jobs:
   build-and-smoke:
     runs-on: ubuntu-latest
@@ -47,10 +52,10 @@ jobs:
         run: docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" config > /dev/null
 
       - name: 构建后端镜像
-        run: docker build -f deploy/docker/Dockerfile.backend -t kaoyan-studio-backend:ci .
+        run: docker build -f deploy/docker/Dockerfile.backend -t kaoyan-studio-backend:ci . 2>&1 | tee /tmp/build-backend.log
 
       - name: 构建前端镜像
-        run: docker build -f deploy/docker/Dockerfile.frontend -t kaoyan-studio-web:ci .
+        run: docker build -f deploy/docker/Dockerfile.frontend -t kaoyan-studio-web:ci . 2>&1 | tee /tmp/build-web.log
 
       - name: 拉起整套栈（db → backend → web）
         run: docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d
@@ -103,6 +108,30 @@ jobs:
           echo "login http=$code"; cat /tmp/login.json
           test "$code" = "200"
           curl -fsS -b "$jar" http://127.0.0.1:8080/api/auth/me | grep -q '"owner"'
+
+      - name: 失败时把诊断日志投递到 issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "运行：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "提交：$GITHUB_SHA"
+            echo
+            for f in /tmp/build-backend.log /tmp/build-web.log; do
+              if [ -f "$f" ]; then
+                echo "===== $f 末尾 200 行 ====="
+                tail -200 "$f"
+                echo
+              fi
+            done
+            echo "===== docker compose ps ====="
+            docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" ps || true
+            echo
+            echo "===== docker compose logs 末尾 300 行 ====="
+            docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" logs --no-color --tail 300 || true
+          } > /tmp/diag.md
+          gh issue create --title "deploy-build 失败诊断 ${GITHUB_SHA:0:7}" --body-file /tmp/diag.md || true
 
       - name: 失败时导出日志
         if: failure()
