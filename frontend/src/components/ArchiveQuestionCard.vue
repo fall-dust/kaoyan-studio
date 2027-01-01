@@ -747,7 +747,9 @@ function onHeaderClick() { emit('toggle') }
                 <b>已提交存档（只读）：</b>
                 <MarkdownView :text="String(sessionItem.userAnswer)" compact />
               </div>
-              <div v-if="currentDraft" class="my-answer-strip">
+              <!-- 文本/填空/无选项选择：左列作答框（可编辑输入或只读框）已展示同一份作答，右列不再重复；
+                   仅「有选项选择题」左列只渲染选项标签，这里保留一行字母回显与对错结论。 -->
+              <div v-if="currentDraft && drillIsChoice && opts.length" class="my-answer-strip">
                 <b>{{ drillContext ? (canAnswer ? '正在重答的草稿：' : '本次作答：') : '本批次作答：' }}</b>
                 <template v-if="drillIsChoice && myLetters">
                   <span v-if="!showGradedStyle" class="c-mine">{{ myLetters }}（已选，待判卷）</span>
