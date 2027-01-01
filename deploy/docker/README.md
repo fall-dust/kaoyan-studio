@@ -152,7 +152,10 @@ run 记录：`https://github.com/fall-dust/kaoyan-studio/actions/workflows/deplo
 | MySQL 容器首启导入 `db/init` | 已实测通过 | CI 断言首启后库内有 86 张 `studio_` 表、Flyway 历史仅 1 行 `89:1`、4 角色 / 15 权限 / 1 个 owner 种子 |
 | 登录链路（CSRF + `/api/auth/me`） | 已实测通过 | CI 经 Nginx 拿 `/api/auth/csrf`、带 `X-XSRF-TOKEN` 登录、再读 `/api/auth/me` 校验 owner 身份 |
 | 真实公网服务器上的首次部署 | **未实测** | CI 只覆盖单机容器内闭环；域名、证书、防火墙、备份盘、系统参数仍要按上文 §2 逐项确认 |
+| §3 备份/恢复命令 | **未实测（未进 CI）** | 命令与 `tools/backup-mysql.ps1` 同口径（单事务一致性快照），但「在容器里 dump 再灌回」这条链路还没实跑过；首次重要升级前请先拿备份在临时库试恢复一次 |
+| `bootstrap.sh --install-docker` | **未实测** | 走 `get.docker.com` 官方脚本装 Docker；本轮环境的 Docker 是静态包手动装的，没走过这个分支，首次使用请自己看一眼脚本输出 |
 | HTTPS 变体 `nginx.tls.conf` | 已实测（语法与握手） | CI job `nginx-tls-smoke`：自签证书下 `nginx -t` 通过、`https /healthz` 200 + HTTP/2 协商、HSTS 头存在、80→https 301、80 上 `/healthz` 仍 200 |
+| systemd 裸机托管 | **未实测** | 单元按 systemd 规范编写，但没有在真实 systemd 主机上起过服务（见 §6 末尾） |
 | 多节点 / 高可用 | 未做 | 见 `docs/ha-production.md` §6 的 NOT_MEASURED 清单 |
 
 首次在任何真实服务器上部署时，建议按「`db` → `backend` → `web`」分步 `up`，每步都用上文的 `curl` 验一遍再继续，避免一次性排查三处问题。
