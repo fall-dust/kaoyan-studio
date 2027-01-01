@@ -1,0 +1,115 @@
+name: deploy-build
+
+# 对外部署资产的构建闸门：证明 deploy/docker 的镜像能真的构建出来、
+# 整套 compose 能真的把库/后端/前端拉起来并通过健康检查与登录。
+# 触发：改动部署资产、后端或前端时自动跑；也可在 Actions 页手动 dispatch。
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'deploy/**'
+      - 'backend/**'
+      - 'frontend/**'
+      - '.github/workflows/deploy-build.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  COMPOSE_FILE: deploy/docker/docker-compose.yml
+  ENV_FILE: deploy/docker/.env
+
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 生成 CI 专用变量文件（仅测试值，非真实密钥）
+        run: |
+          cat > "$ENV_FILE" <<'EOF'
+          DB_NAME=kaoyan
+          DB_USER=kaoyan
+          DB_PASSWORD=CiPassw0rd123
+          DB_ROOT_PASSWORD=CiRootPassw0rd456
+          OWNER_PASSWORD=CiOwner123456
+          AI_SECRET=ci-only-not-a-real-secret-0123456789abcdef
+          WEB_PORT=8080
+          NODE_ID=ci-node
+          TZ=Asia/Shanghai
+          TAG=ci
+          EOF
+
+      - name: 校验 compose 变量与结构
+        run: docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" config > /dev/null
+
+      - name: 构建后端镜像
+        run: docker build -f deploy/docker/Dockerfile.backend -t kaoyan-studio-backend:ci .
+
+      - name: 构建前端镜像
+        run: docker build -f deploy/docker/Dockerfile.frontend -t kaoyan-studio-web:ci .
+
+      - name: 拉起整套栈（db → backend → web）
+        run: docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d
+
+      - name: 等待并断言服务就绪
+        run: |
+          set -u
+          for i in $(seq 1 40); do
+            if curl -fsS -o /dev/null http://127.0.0.1:8080/api/health; then
+              echo "api/health OK after ${i}0s"
+              break
+            fi
+            echo "等待后端就绪… ($i/40)"; sleep 10
+          done
+          curl -fsS http://127.0.0.1:8080/healthz
+          curl -fsS http://127.0.0.1:8080/ | grep -q '<div id="app">'
+          body=$(curl -fsS http://127.0.0.1:8080/api/health)
+          echo "health body: $body"
+          echo "$body" | grep -q '"status":"UP"'
+          echo "$body" | grep -q '"nodeId":"ci-node"'
+
+      - name: 断言首启初始化的库结构（V89 基线 + 权限种子）
+        run: |
+          export DB_ROOT_PASSWORD=CiRootPassw0rd456
+          q() { docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" exec -T db \
+                  mysql -uroot -p"$DB_ROOT_PASSWORD" -N -B -e "$1"; }
+          tables=$(q "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='kaoyan' AND table_name LIKE 'studio\_%';")
+          flyway=$(q "SELECT CONCAT(version,':',success) FROM kaoyan.studio_flyway_schema_history;")
+          roles=$(q "SELECT COUNT(*) FROM kaoyan.studio_sys_role;")
+          perms=$(q "SELECT COUNT(*) FROM kaoyan.studio_sys_permission;")
+          users=$(q "SELECT COUNT(*) FROM kaoyan.studio_sys_user;")
+          echo "studio_ 表: $tables（85 业务表 + 1 张 Flyway 历史表）"
+          echo "flyway: $flyway"; echo "角色: $roles / 权限: $perms / 账号: $users"
+          test "$tables" = "86"
+          test "$flyway" = "89:1"
+          test "$roles" = "4"
+          test "$perms" = "15"
+          test "$users" = "1"
+
+      - name: 断言经 Nginx 的登录链路（含 CSRF）
+        run: |
+          set -u
+          jar=$(mktemp)
+          token=$(curl -fsS -c "$jar" http://127.0.0.1:8080/api/auth/csrf | python3 -c 'import json,sys;print(json.load(sys.stdin)["data"]["token"])')
+          test -n "$token"
+          code=$(curl -sS -o /tmp/login.json -w '%{http_code}' -b "$jar" -c "$jar" \
+                -H "Content-Type: application/json" -H "X-XSRF-TOKEN: $token" \
+                -d "{\"username\":\"owner\",\"password\":\"CiOwner123456\"}" \
+                http://127.0.0.1:8080/api/auth/login)
+          echo "login http=$code"; cat /tmp/login.json
+          test "$code" = "200"
+          curl -fsS -b "$jar" http://127.0.0.1:8080/api/auth/me | grep -q '"owner"'
+
+      - name: 失败时导出日志
+        if: failure()
+        run: |
+          docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" ps || true
+          docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" logs --no-color --tail 200 || true
+
+      - name: 收尾
+        if: always()
+        run: docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" down -v --remove-orphans || true
