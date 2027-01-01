@@ -236,4 +236,104 @@ class AiModelGatewayTest {
                 AiModelGateway.legacyRequest("u1", "PROVIDER_TEST", noKey, "s", "u", List.of()), 32, noKey));
         assertEquals(AiEngine.NO_PRIVATE_KEY_MSG, e.getMessage());
     }
+
+    // ==================== 切片 7：Provider 级熔断与并发舱 ====================
+
+    @Test
+    void bulkheadFullAndCircuitOpenFailFastWithoutCallingProvider() {
+        gateway.configureGuardForTest(1, 30, 1, 60_000);
+        when(engine.callRich(any(), any(), any(), any(), anyBoolean(), any(AiEngine.RichCallOptions.class)))
+                .thenThrow(new RuntimeException("HTTP 503 service unavailable"));
+        RuntimeException err = assertThrows(RuntimeException.class, () -> gateway.callRich(
+                AiModelGateway.legacyRequest("u1", "DAILY", cfg, "s", "u", List.of()),
+                AiEngine.RichCallOptions.defaults(), cfg));
+        assertEquals("HTTP 503 service unavailable", err.getMessage());
+
+        reset(engine);
+        BizException open = assertThrows(BizException.class, () -> gateway.callRich(
+                AiModelGateway.legacyRequest("u1", "DAILY", cfg, "s", "u", List.of()),
+                AiEngine.RichCallOptions.defaults(), cfg));
+        assertTrue(open.getMessage().contains("熔断"), "熔断开启后应快速拒绝且不触达上游：" + open.getMessage());
+        verify(engine, never()).callRich(any(), any(), any(), any(), anyBoolean(), any(AiEngine.RichCallOptions.class));
+
+        ArgumentCaptor<Object[]> cap = ArgumentCaptor.forClass(Object[].class);
+        verify(jdbc, atLeastOnce()).update(startsWith("INSERT INTO studio_ai_model_call_ledger"), cap.capture());
+        Object[] last = cap.getAllValues().get(cap.getAllValues().size() - 1);
+        assertEquals("CIRCUIT_OPEN", last[14]);
+        assertEquals("FAILED", last[15]);
+        assertEquals(cfg.model(), last[6]);
+    }
+
+    @Test
+    void bulkheadRejectionIsReportedAndPermitReturnedAfterStreamFinishes() throws Exception {
+        gateway.configureGuardForTest(1, 30, 5, 60_000);
+        java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        doAnswer(inv -> {
+            entered.countDown();
+            release.await(2, java.util.concurrent.TimeUnit.SECONDS);
+            return null;
+        }).when(engine).streamChat(any(), any(), any(), anyInt(), any(), any());
+        AiModelGateway.ModelCallRequest chatReq = AiModelGateway.legacyRequest("u1", "CHAT", cfg, "s", "u", List.of());
+        Thread holder = new Thread(() -> gateway.streamChat(chatReq, 64, t -> {}, () -> false, cfg));
+        holder.start();
+        try {
+            assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS));
+            AiModelGateway.ModelCallRequest dailyReq = AiModelGateway.legacyRequest("u1", "DAILY", cfg, "s", "u", List.of());
+            BizException e = assertThrows(BizException.class,
+                    () -> gateway.callRich(dailyReq, AiEngine.RichCallOptions.defaults(), cfg));
+            assertTrue(e.getMessage().contains("并发调用已满"), e.getMessage());
+            verify(engine, never()).callRich(any(), any(), any(), any(), anyBoolean(), any());
+            ArgumentCaptor<Object[]> cap = ArgumentCaptor.forClass(Object[].class);
+            verify(jdbc, atLeastOnce()).update(startsWith("INSERT INTO studio_ai_model_call_ledger"), cap.capture());
+            Object[] last = cap.getAllValues().get(cap.getAllValues().size() - 1);
+            assertEquals("BULKHEAD_FULL", last[14]);
+        } finally {
+            release.countDown();
+            holder.join(3000);
+        }
+        when(engine.callRich(any(), any(), any(), any(), anyBoolean(), any(AiEngine.RichCallOptions.class)))
+                .thenReturn(new AiEngine.RichChatResult("ok", null, "stop", false, "model-x"));
+        assertTrue(gateway.callRich(AiModelGateway.legacyRequest("u1", "DAILY", cfg, "s", "u", List.of()),
+                AiEngine.RichCallOptions.defaults(), cfg).ok());
+    }
+
+    @Test
+    void streamExceptionReleasesBulkheadPermitForNextCall() {
+        gateway.configureGuardForTest(1, 30, 5, 60_000);
+        when(engine.callRichStream(any(), any(), any(), anyList(), anyBoolean(), any(), any()))
+                .thenThrow(new RuntimeException("connection reset"));
+        AiModelGateway.ModelCallRequest r = new AiModelGateway.ModelCallRequest(
+                "t-s2", "43", "write_2", "u1", "TUTOR", cfg.id(), List.of("TEXT"), "PRIVATE",
+                null, null, null, null, null, 0, null, null, null, "sys", "usr", List.of());
+        assertThrows(RuntimeException.class, () -> gateway.callStream(r, (a, b) -> {}, () -> false, cfg));
+        doReturn(new AiEngine.RichChatResult("讲义", null, "stop", false, "model-x"))
+                .when(engine).callRichStream(any(), any(), any(), anyList(), anyBoolean(), any(), any());
+        assertEquals("讲义", gateway.callStream(r, (a, b) -> {}, () -> false, cfg).content(), "流式异常后并发舱许可必须归还");
+    }
+
+    @Test
+    void circuitOnlyCountsTrippableFailuresAndIgnoresClientErrors() {
+        gateway.configureGuardForTest(4, 30, 2, 60_000);
+        when(engine.callRich(any(), any(), any(), any(), anyBoolean(), any(AiEngine.RichCallOptions.class)))
+                .thenThrow(new RuntimeException("HTTP 400 bad request"));
+        AiModelGateway.ModelCallRequest r = AiModelGateway.legacyRequest("u1", "DAILY", cfg, "s", "u", List.of());
+        for (int i = 0; i < 4; i++) {
+            assertThrows(RuntimeException.class, () -> gateway.callRich(r, AiEngine.RichCallOptions.defaults(), cfg));
+        }
+        when(engine.callRich(any(), any(), any(), any(), anyBoolean(), any(AiEngine.RichCallOptions.class)))
+                .thenReturn(new AiEngine.RichChatResult("still-ok", null, "stop", false, "model-x"));
+        assertEquals("still-ok", gateway.callRich(r, AiEngine.RichCallOptions.defaults(), cfg).content(),
+                "4xx 属于调用方参数错误，不应累计熔断失败");
+    }
+
+    @Test
+    void crossProviderFallbackIsRefusedByPolicy() {
+        AiModelGateway.ModelCallRequest r = new AiModelGateway.ModelCallRequest(
+                "t-f", null, null, "u1", "CHAT", cfg.id(), List.of("TEXT"), "PRIVATE",
+                null, null, null, null, null, 0, null, "OTHER_PROVIDER", null, "s", "u", List.of());
+        BizException e = assertThrows(BizException.class, () -> gateway.call(r));
+        assertTrue(e.getMessage().contains("跨提供商"), e.getMessage());
+        verify(engine, never()).callRich(any(), any(), any(), any(), anyBoolean());
+    }
 }

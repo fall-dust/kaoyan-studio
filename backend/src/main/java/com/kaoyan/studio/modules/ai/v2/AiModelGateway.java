@@ -3,6 +3,8 @@ package com.kaoyan.studio.modules.ai.v2;
 import com.kaoyan.studio.common.BizException;
 import com.kaoyan.studio.modules.ai.AiEngine;
 import com.kaoyan.studio.modules.ai.AiServiceProviderHolder;
+import jakarta.annotation.PostConstruct;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -60,12 +62,74 @@ public class AiModelGateway {
     private final JdbcTemplate jdbc;
     private final ContextAssembler assembler;
 
+    /** Provider 级熔断与并发舱配置（方案 5.3，按 provider + model 独立计数）。 */
+    @Value("${kaoyan.ai.gateway.max-concurrency:8}")
+    private int gatewayMaxConcurrency = 8;
+    @Value("${kaoyan.ai.gateway.acquire-timeout-ms:3000}")
+    private long gatewayAcquireTimeoutMs = 3000;
+    @Value("${kaoyan.ai.gateway.circuit-failure-threshold:5}")
+    private int gatewayCircuitFailureThreshold = 5;
+    @Value("${kaoyan.ai.gateway.circuit-open-ms:30000}")
+    private long gatewayCircuitOpenMs = 30000;
+    private volatile ProviderCallGuard guard;
+
     public AiModelGateway(AiServiceProviderHolder providerHolder, AiEngine engine, JdbcTemplate jdbc,
                           ContextAssembler assembler) {
         this.providerHolder = providerHolder;
         this.engine = engine;
         this.jdbc = jdbc;
         this.assembler = assembler;
+    }
+
+    @PostConstruct
+    void initGuard() {
+        guard = new ProviderCallGuard(gatewayMaxConcurrency, gatewayAcquireTimeoutMs,
+                gatewayCircuitFailureThreshold, gatewayCircuitOpenMs);
+    }
+
+    /** 契约测试用：重建指定配置的熔断/并发舱（生产由 @Value + @PostConstruct 注入）。 */
+    void configureGuardForTest(int maxConcurrency, long acquireTimeoutMs, int failureThreshold, long openMs) {
+        this.gatewayMaxConcurrency = maxConcurrency;
+        this.gatewayAcquireTimeoutMs = acquireTimeoutMs;
+        this.gatewayCircuitFailureThreshold = failureThreshold;
+        this.gatewayCircuitOpenMs = openMs;
+        this.guard = null;
+    }
+
+    private ProviderCallGuard guard() {
+        ProviderCallGuard g = guard;
+        if (g != null) return g;
+        synchronized (this) {
+            if (guard == null) {
+                guard = new ProviderCallGuard(gatewayMaxConcurrency, gatewayAcquireTimeoutMs,
+                        gatewayCircuitFailureThreshold, gatewayCircuitOpenMs);
+            }
+            return guard;
+        }
+    }
+
+    /** provider + model 维度：同一提供商的不同模型互不挤占并发舱与熔断计数。 */
+    private static String guardKey(AiEngine.ProviderConfig cfg) {
+        String provider = cfg.id() != null ? String.valueOf(cfg.id()) : "draft:" + cfg.name();
+        return provider + ":" + cfg.model();
+    }
+
+    private static boolean trippable(String category) {
+        return "RATE_LIMIT".equals(category) || "SERVER".equals(category) || "OUTCOME_UNKNOWN".equals(category);
+    }
+
+    /** 快速拒绝（熔断开启/并发舱满）时的统一收口：记脱敏台账并给出用户可读错误。 */
+    private BizException rejectCall(ModelCallRequest req, Prepared p, ProviderCallGuard.Rejected rej, boolean wrapError) {
+        ModelCallResult out = new ModelCallResult(null, null, p.cfg.model(), p.cfg.name(), 0, p.vision,
+                rej.category, "FAILED", p.traceId, null);
+        ledger(req, p.traceId, p.snapshotId, p.cfg, out);
+        if (wrapError) {
+            return new BizException(503, "模型调用失败（" + rej.category + "），traceId=" + p.traceId);
+        }
+        if (ProviderCallGuard.CIRCUIT_OPEN.equals(rej.category)) {
+            return new BizException(503, "模型服务暂时不可用（连续失败已熔断），请稍后重试");
+        }
+        return new BizException(503, "模型服务繁忙（当前提供商并发调用已满），请稍后重试");
     }
 
     /** 为非 V2 场景（Chat / 精讲 / 每日一句 / 判卷 / 沙盒 / 连通性测试）构造最小调用请求。 */
@@ -117,17 +181,29 @@ public class AiModelGateway {
     public AiEngine.RichChatResult callStream(ModelCallRequest req, BiConsumer<String, String> onProgress,
                                               BooleanSupplier cancelled, AiEngine.ProviderConfig explicitCfg) {
         Prepared p = prepare(req, explicitCfg);
+        String key = guardKey(p.cfg);
+        ProviderCallGuard.Lease lease;
+        try {
+            lease = guard().acquire(key);
+        } catch (ProviderCallGuard.Rejected rej) {
+            throw rejectCall(req, p, rej, false);
+        }
         long start = System.currentTimeMillis();
         try {
             AiEngine.RichChatResult rr = engine.callRichStream(p.cfg, p.safeSys, p.safeUser,
                     images(req), p.json, onProgress, cancelled);
+            guard().onHealthy(lease);
             ModelCallResult out = new ModelCallResult(rr.content(), rr.finishReason(), modelOf(rr, p.cfg), p.cfg.name(),
                     System.currentTimeMillis() - start, rr.visionUsed() || p.vision, null, "OK", p.traceId, rr.reasoning());
             ledger(req, p.traceId, p.snapshotId, p.cfg, out);
             return rr;
         } catch (Exception e) {
+            settleFailure(lease, categorize(e.getMessage()));
             recordFailure(req, p, e, System.currentTimeMillis() - start);
             throw rethrow(e);
+        } catch (Throwable t) {
+            guard().onHealthy(lease);
+            throw t;
         }
     }
 
@@ -135,15 +211,27 @@ public class AiModelGateway {
     public void streamChat(ModelCallRequest req, int maxTokens, Consumer<String> onToken,
                            BooleanSupplier cancelled, AiEngine.ProviderConfig explicitCfg) {
         Prepared p = prepare(req, explicitCfg);
+        String key = guardKey(p.cfg);
+        ProviderCallGuard.Lease lease;
+        try {
+            lease = guard().acquire(key);
+        } catch (ProviderCallGuard.Rejected rej) {
+            throw rejectCall(req, p, rej, false);
+        }
         long start = System.currentTimeMillis();
         try {
             engine.streamChat(p.cfg, p.safeSys, p.safeUser, maxTokens, onToken, cancelled);
+            guard().onHealthy(lease);
             ModelCallResult out = new ModelCallResult(null, null, p.cfg.model(), p.cfg.name(),
                     System.currentTimeMillis() - start, p.vision, null, "OK", p.traceId, null);
             ledger(req, p.traceId, p.snapshotId, p.cfg, out);
         } catch (Exception e) {
+            settleFailure(lease, categorize(e.getMessage()));
             recordFailure(req, p, e, System.currentTimeMillis() - start);
             throw rethrow(e);
+        } catch (Throwable t) {
+            guard().onHealthy(lease);
+            throw t;
         }
     }
 
@@ -157,10 +245,17 @@ public class AiModelGateway {
     private ModelCallResult doCall(ModelCallRequest req, AiEngine.ProviderConfig explicitCfg, Kind kind,
                                    AiEngine.RichCallOptions options, Integer maxTokens, boolean wrapError) {
         Prepared p = prepare(req, explicitCfg);
+        String key = guardKey(p.cfg);
         int budget = req.retryBudget() == null ? 0 : Math.max(0, Math.min(req.retryBudget(), MAX_RETRY_BUDGET));
         int attempt = 0;
         while (true) {
             long start = System.currentTimeMillis();
+            ProviderCallGuard.Lease lease;
+            try {
+                lease = guard().acquire(key);
+            } catch (ProviderCallGuard.Rejected rej) {
+                throw rejectCall(req, p, rej, wrapError);
+            }
             try {
                 AiEngine.RichChatResult rr;
                 if (kind == Kind.TEXT) {
@@ -173,6 +268,7 @@ public class AiModelGateway {
                 } else {
                     rr = engine.callRich(p.cfg, p.safeSys, p.safeUser, images(req), p.json, options);
                 }
+                guard().onHealthy(lease);
                 long cost = System.currentTimeMillis() - start;
                 ModelCallResult out = new ModelCallResult(rr.content(), rr.finishReason(), modelOf(rr, p.cfg), p.cfg.name(),
                         cost, rr.visionUsed() || p.vision, null, "OK", p.traceId, rr.reasoning());
@@ -181,6 +277,7 @@ public class AiModelGateway {
             } catch (Exception e) {
                 long cost = System.currentTimeMillis() - start;
                 String category = categorize(e.getMessage());
+                settleFailure(lease, category);
                 String outcome = "OUTCOME_UNKNOWN".equals(category) ? "OUTCOME_UNKNOWN" : "FAILED";
                 ModelCallResult out = new ModelCallResult(null, null, p.cfg.model(), p.cfg.name(), cost,
                         p.vision, category, outcome, p.traceId, null);
@@ -195,8 +292,17 @@ public class AiModelGateway {
                     throw new BizException(502, "模型调用失败（" + category + "），traceId=" + p.traceId);
                 }
                 throw rethrow(e);
+            } catch (Throwable t) {
+                // Error 等非 Exception 抛出也必须释放并发舱许可，避免槽位泄漏
+                guard().onHealthy(lease);
+                throw t;
             }
         }
+    }
+
+    private void settleFailure(ProviderCallGuard.Lease lease, String category) {
+        if (trippable(category)) guard().onFailure(lease);
+        else guard().onHealthy(lease);
     }
 
     private Prepared prepare(ModelCallRequest req, AiEngine.ProviderConfig explicitCfg) {
@@ -205,6 +311,11 @@ public class AiModelGateway {
         if (!PURPOSES.contains(purpose)) throw new BizException(400, "未注册的模型调用用途：" + purpose);
         String privacy = req.privacyClass() == null ? "PRIVATE" : req.privacyClass().toUpperCase(Locale.ROOT);
         if ("SECRET".equals(privacy)) throw new BizException(403, "SECRET 级数据不得进入模型上下文");
+        // 方案 5.3：不跨提供商自动故障转移私有内容；当前网关只接受 NONE（熔断/并发满时快速拒绝，由调用方决定是否同提供商重试）
+        String fallback = req.fallbackPolicy() == null ? "NONE" : req.fallbackPolicy().trim().toUpperCase(Locale.ROOT);
+        if (!fallback.isEmpty() && !"NONE".equals(fallback)) {
+            throw new BizException(400, "模型网关不支持跨提供商自动故障转移，fallbackPolicy 仅支持 NONE");
+        }
         String traceId = req.traceId() == null || req.traceId().isBlank() ? UUID.randomUUID().toString() : req.traceId();
         // 幂等键已使用 → 不无限重放，交由运行恢复器按台账状态决定
         if (req.idempotencyKey() != null && !req.idempotencyKey().isBlank()

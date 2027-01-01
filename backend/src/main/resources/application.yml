@@ -97,6 +97,12 @@ kaoyan:
   ai:
     # 用于对称加密存储 AI API Key 的本机密钥（生产环境用 KAOYAN_AI_SECRET 注入；留空时自动生成持久化随机密钥文件，绝不使用公开默认密钥加密）
     secret: ${KAOYAN_AI_SECRET:}
+    # 统一模型网关的 Provider 级保护（按 provider + model 独立计数）：并发舱上限、抢舱等待上限、连续失败熔断阈值与熔断冷却时长
+    gateway:
+      max-concurrency: ${KAOYAN_AI_GATEWAY_MAX_CONCURRENCY:8}
+      acquire-timeout-ms: ${KAOYAN_AI_GATEWAY_ACQUIRE_TIMEOUT_MS:3000}
+      circuit-failure-threshold: ${KAOYAN_AI_GATEWAY_CB_FAILURE_THRESHOLD:5}
+      circuit-open-ms: ${KAOYAN_AI_GATEWAY_CB_OPEN_MS:30000}
   auth:
     max-failed: 8
     lock-minutes: 15
