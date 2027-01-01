@@ -336,4 +336,101 @@ class AiModelGatewayTest {
         assertTrue(e.getMessage().contains("跨提供商"), e.getMessage());
         verify(engine, never()).callRich(any(), any(), any(), any(), anyBoolean());
     }
+
+    // ==================== 切片 10：单次调用墙钟硬超时 ====================
+
+    @Test
+    void hardTimeoutMarksOutcomeUnknownAndDoesNotRetry() {
+        gateway.configureGuardForTest(4, 100, 5, 60_000);
+        gateway.configureTimeoutsForTest(80, 60_000);
+        AtomicInteger attempts = new AtomicInteger();
+        when(engine.callRich(any(), any(), any(), any(), anyBoolean())).thenAnswer(inv -> {
+            attempts.incrementAndGet();
+            Thread.sleep(5000);
+            return new AiEngine.RichChatResult("never", null, "stop", false, "model-x");
+        });
+        long t0 = System.currentTimeMillis();
+        // req() 自带的 timeoutMs=30000 大于网关上限 80ms，必须被网关上限截断
+        BizException e = assertThrows(BizException.class, () -> gateway.call(req("CHAT", "idem-timeout-1")));
+        long elapsed = System.currentTimeMillis() - t0;
+        assertTrue(e.getMessage().contains("OUTCOME_UNKNOWN"), e.getMessage());
+        assertTrue(e.getMessage().contains("traceId=t1"), e.getMessage());
+        assertTrue(elapsed < 3000, "request.timeoutMs 不能突破网关硬超时上限（80ms 上限应在毫秒级返回，而非等 5s 或按 30000ms 放行）：" + elapsed);
+        assertEquals(1, attempts.get(), "超时归类 OUTCOME_UNKNOWN 不得重试（即使 retryBudget=1）");
+        ArgumentCaptor<Object[]> cap = ArgumentCaptor.forClass(Object[].class);
+        verify(jdbc).update(startsWith("INSERT INTO studio_ai_model_call_ledger"), cap.capture());
+        assertEquals("OUTCOME_UNKNOWN", cap.getValue()[14]);
+        assertEquals("OUTCOME_UNKNOWN", cap.getValue()[15]);
+    }
+
+    @Test
+    void requestTimeoutMsCanOnlyShortenTheGatewayCeiling() {
+        gateway.configureTimeoutsForTest(5000, 60_000);
+        when(engine.callRich(any(), any(), any(), any(), anyBoolean(), any(AiEngine.RichCallOptions.class)))
+                .thenAnswer(inv -> {
+                    Thread.sleep(4000);
+                    return new AiEngine.RichChatResult("late", null, "stop", false, "model-x");
+                });
+        AiModelGateway.ModelCallRequest shortReq = new AiModelGateway.ModelCallRequest(
+                "t-short", null, null, "u1", "CHAT", cfg.id(), List.of("TEXT"), "PRIVATE",
+                null, null, null, null, 60, 0, null, null, null, "sys", "usr", List.of());
+        long t0 = System.currentTimeMillis();
+        BizException e = assertThrows(BizException.class,
+                () -> gateway.callRich(shortReq, AiEngine.RichCallOptions.defaults(), cfg));
+        assertTrue(e.getMessage().contains("超时"), e.getMessage());
+        assertTrue(e.getMessage().contains("硬超时 60ms"), e.getMessage());
+        assertTrue(System.currentTimeMillis() - t0 < 2500, "单次请求的超时上限应生效");
+    }
+
+    @Test
+    void streamHardTimeoutMarksOutcomeUnknownAndReleasesBulkheadPermit() {
+        gateway.configureGuardForTest(1, 30, 5, 60_000);
+        gateway.configureTimeoutsForTest(30000, 80);
+        AtomicInteger attempts = new AtomicInteger();
+        when(engine.callRichStream(any(), any(), any(), anyList(), anyBoolean(), any(), any()))
+                .thenAnswer(inv -> {
+                    attempts.incrementAndGet();
+                    Thread.sleep(5000);
+                    return new AiEngine.RichChatResult("x", null, "stop", false, "model-x");
+                });
+        AiModelGateway.ModelCallRequest r = new AiModelGateway.ModelCallRequest(
+                "t-st", "44", "write_3", "u1", "TUTOR", cfg.id(), List.of("TEXT"), "PRIVATE",
+                null, null, null, null, null, 0, null, null, null, "sys", "usr", List.of());
+        long t0 = System.currentTimeMillis();
+        BizException e = assertThrows(BizException.class,
+                () -> gateway.callStream(r, (a, b) -> {}, () -> false, cfg));
+        assertTrue(e.getMessage().contains("流式调用超时"), e.getMessage());
+        assertTrue(e.getMessage().contains("OUTCOME_UNKNOWN"), e.getMessage());
+        assertTrue(System.currentTimeMillis() - t0 < 2500);
+        ArgumentCaptor<Object[]> cap = ArgumentCaptor.forClass(Object[].class);
+        verify(jdbc).update(startsWith("INSERT INTO studio_ai_model_call_ledger"), cap.capture());
+        assertEquals("OUTCOME_UNKNOWN", cap.getValue()[15]);
+        assertEquals(1, attempts.get(), "超时不得自动重放");
+        doReturn(new AiEngine.RichChatResult("讲义", null, "stop", false, "model-x"))
+                .when(engine).callRichStream(any(), any(), any(), anyList(), anyBoolean(), any(), any());
+        assertEquals("讲义", gateway.callStream(r, (a, b) -> {}, () -> false, cfg).content(),
+                "流式硬超时后并发舱许可必须归还");
+    }
+
+    @Test
+    void streamChatHardTimeoutMarksOutcomeUnknownAndReleasesBulkheadPermit() {
+        gateway.configureGuardForTest(1, 30, 5, 60_000);
+        gateway.configureTimeoutsForTest(30000, 80);
+        doAnswer(inv -> {
+            Thread.sleep(5000);
+            return null;
+        }).when(engine).streamChat(any(), any(), any(), anyInt(), any(), any());
+        AiModelGateway.ModelCallRequest chatReq = AiModelGateway.legacyRequest("u1", "CHAT", cfg, "s", "u", List.of());
+        long t0 = System.currentTimeMillis();
+        BizException e = assertThrows(BizException.class,
+                () -> gateway.streamChat(chatReq, 256, t -> {}, () -> false, cfg));
+        assertTrue(e.getMessage().contains("流式调用超时"), e.getMessage());
+        assertTrue(System.currentTimeMillis() - t0 < 2500);
+        ArgumentCaptor<Object[]> cap = ArgumentCaptor.forClass(Object[].class);
+        verify(jdbc).update(startsWith("INSERT INTO studio_ai_model_call_ledger"), cap.capture());
+        assertEquals("OUTCOME_UNKNOWN", cap.getValue()[15]);
+        doNothing().when(engine).streamChat(any(), any(), any(), anyInt(), any(), any());
+        assertDoesNotThrow(() -> gateway.streamChat(chatReq, 256, t -> {}, () -> false, cfg),
+                "对话流硬超时后并发舱许可必须归还");
+    }
 }

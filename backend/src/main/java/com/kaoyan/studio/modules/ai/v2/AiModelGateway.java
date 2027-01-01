@@ -9,6 +9,13 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -27,7 +34,10 @@ import java.util.function.Consumer;
  * 提示词沙盒 / 提供商连通性测试也全部改由本网关调用，业务类不再直接持有 AiEngine。</p>
  *
  * <p>重试边界（方案 5.3）：只有明确的限流（429）与服务端 5xx 才在 retryBudget 内有限重试；
- * 4xx 参数错误不重试；连接中断/超时归为 OUTCOME_UNKNOWN 记入台账后不盲目重放。</p>
+ * 4xx 参数错误不重试；连接中断/超时归为 OUTCOME_UNKNOWN 记入台账后不盲目重放。
+ * 切片 10 起网关自身强制执行单次调用墙钟硬超时（非流式默认 300 s、流式默认 600 s，可由配置覆盖）：
+ * 超时立即中断底层调用线程、归还并发舱许可、按 OUTCOME_UNKNOWN 记台账并返回明确 504/502，
+ * 不依赖底层 HTTP 客户端超时，也不对已超时调用做任何重试。</p>
  */
 @Service
 public class AiModelGateway {
@@ -71,7 +81,13 @@ public class AiModelGateway {
     private int gatewayCircuitFailureThreshold = 5;
     @Value("${kaoyan.ai.gateway.circuit-open-ms:30000}")
     private long gatewayCircuitOpenMs = 30000;
+    /** 单次模型调用墙钟硬超时上限（非流式 / 流式），见方案 5.3。request.timeoutMs 只能更短，不能突破上限。 */
+    @Value("${kaoyan.ai.gateway.call-timeout-ms:300000}")
+    private long gatewayCallTimeoutMs = 300000;
+    @Value("${kaoyan.ai.gateway.stream-timeout-ms:600000}")
+    private long gatewayStreamTimeoutMs = 600000;
     private volatile ProviderCallGuard guard;
+    private volatile ExecutorService callExecutor;
 
     public AiModelGateway(AiServiceProviderHolder providerHolder, AiEngine engine, JdbcTemplate jdbc,
                           ContextAssembler assembler) {
@@ -94,6 +110,79 @@ public class AiModelGateway {
         this.gatewayCircuitFailureThreshold = failureThreshold;
         this.gatewayCircuitOpenMs = openMs;
         this.guard = null;
+    }
+
+    /** 契约测试用：缩短单次调用/流式调用的硬超时上限。 */
+    void configureTimeoutsForTest(long callTimeoutMs, long streamTimeoutMs) {
+        this.gatewayCallTimeoutMs = callTimeoutMs;
+        this.gatewayStreamTimeoutMs = streamTimeoutMs;
+    }
+
+    private ExecutorService callExecutor() {
+        ExecutorService ex = callExecutor;
+        if (ex != null) return ex;
+        synchronized (this) {
+            if (callExecutor == null) {
+                callExecutor = Executors.newCachedThreadPool(r -> {
+                    Thread t = new Thread(r, "ai-gateway-call");
+                    t.setDaemon(true);
+                    return t;
+                });
+            }
+            return callExecutor;
+        }
+    }
+
+    /**
+     * 网关层墙钟硬超时：把阻塞调用放进工作线程并限时等待。
+     * 超时立即 cancel(true) 尝试中断底层调用，抛出包含「超时」的 BizException(504)，
+     * 由调用方按 OUTCOME_UNKNOWN 记账、释放并发舱许可且不重试。
+     */
+    private <T> T callWithTimeout(long timeoutMs, Callable<T> task, String timeoutMessage) {
+        Future<T> future = callExecutor().submit(task);
+        try {
+            return future.get(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException te) {
+            future.cancel(true);
+            throw new BizException(504, timeoutMessage);
+        } catch (InterruptedException ie) {
+            future.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new BizException(503, "模型调用被中断（未确认上游是否已处理）");
+        } catch (ExecutionException ee) {
+            Throwable cause = ee.getCause();
+            if (cause instanceof RuntimeException re) throw re;
+            if (cause instanceof Error er) throw er;
+            throw new BizException(502, cause == null || cause.getMessage() == null
+                    ? "模型调用失败" : AuditRedactor.redactSecrets(cause.getMessage()));
+        }
+    }
+
+    private long effectiveCallTimeoutMs(ModelCallRequest req) {
+        long ceiling = gatewayCallTimeoutMs > 0 ? gatewayCallTimeoutMs : 300000L;
+        Integer requested = req.timeoutMs();
+        if (requested != null && requested > 0) return Math.min(requested, ceiling);
+        return ceiling;
+    }
+
+    private long streamTimeoutMs() {
+        return gatewayStreamTimeoutMs > 0 ? gatewayStreamTimeoutMs : 600000L;
+    }
+
+    private AiEngine.RichChatResult invokeEngine(Prepared p, Kind kind, AiEngine.RichCallOptions options,
+                                                 Integer maxTokens, ModelCallRequest req) {
+        List<String> imgs = images(req);
+        if (kind == Kind.TEXT) {
+            String reply = engine.callTextWithConfig(p.cfg, p.safeSys, p.safeUser, maxTokens == null ? 1024 : maxTokens);
+            return new AiEngine.RichChatResult(reply, null, "stop", false, p.cfg.model());
+        }
+        if (kind == Kind.GRADING) {
+            return engine.callGradingJson(p.cfg, p.safeSys, p.safeUser, imgs, options);
+        }
+        if (kind == Kind.RICH_DEFAULT) {
+            return engine.callRich(p.cfg, p.safeSys, p.safeUser, imgs, p.json);
+        }
+        return engine.callRich(p.cfg, p.safeSys, p.safeUser, imgs, p.json, options);
     }
 
     private ProviderCallGuard guard() {
@@ -190,8 +279,10 @@ public class AiModelGateway {
         }
         long start = System.currentTimeMillis();
         try {
-            AiEngine.RichChatResult rr = engine.callRichStream(p.cfg, p.safeSys, p.safeUser,
-                    images(req), p.json, onProgress, cancelled);
+            long timeoutMs = streamTimeoutMs();
+            AiEngine.RichChatResult rr = callWithTimeout(timeoutMs,
+                    () -> engine.callRichStream(p.cfg, p.safeSys, p.safeUser, images(req), p.json, onProgress, cancelled),
+                    "模型流式调用超时（单次调用硬超时 " + timeoutMs + "ms），结果未知（OUTCOME_UNKNOWN）");
             guard().onHealthy(lease);
             ModelCallResult out = new ModelCallResult(rr.content(), rr.finishReason(), modelOf(rr, p.cfg), p.cfg.name(),
                     System.currentTimeMillis() - start, rr.visionUsed() || p.vision, null, "OK", p.traceId, rr.reasoning());
@@ -220,7 +311,10 @@ public class AiModelGateway {
         }
         long start = System.currentTimeMillis();
         try {
-            engine.streamChat(p.cfg, p.safeSys, p.safeUser, maxTokens, onToken, cancelled);
+            long timeoutMs = streamTimeoutMs();
+            callWithTimeout(timeoutMs,
+                    () -> { engine.streamChat(p.cfg, p.safeSys, p.safeUser, maxTokens, onToken, cancelled); return null; },
+                    "模型流式调用超时（单次调用硬超时 " + timeoutMs + "ms），结果未知（OUTCOME_UNKNOWN）");
             guard().onHealthy(lease);
             ModelCallResult out = new ModelCallResult(null, null, p.cfg.model(), p.cfg.name(),
                     System.currentTimeMillis() - start, p.vision, null, "OK", p.traceId, null);
@@ -257,17 +351,10 @@ public class AiModelGateway {
                 throw rejectCall(req, p, rej, wrapError);
             }
             try {
-                AiEngine.RichChatResult rr;
-                if (kind == Kind.TEXT) {
-                    String reply = engine.callTextWithConfig(p.cfg, p.safeSys, p.safeUser, maxTokens == null ? 1024 : maxTokens);
-                    rr = new AiEngine.RichChatResult(reply, null, "stop", false, p.cfg.model());
-                } else if (kind == Kind.GRADING) {
-                    rr = engine.callGradingJson(p.cfg, p.safeSys, p.safeUser, images(req), options);
-                } else if (kind == Kind.RICH_DEFAULT) {
-                    rr = engine.callRich(p.cfg, p.safeSys, p.safeUser, images(req), p.json);
-                } else {
-                    rr = engine.callRich(p.cfg, p.safeSys, p.safeUser, images(req), p.json, options);
-                }
+                long attemptTimeoutMs = effectiveCallTimeoutMs(req);
+                AiEngine.RichChatResult rr = callWithTimeout(attemptTimeoutMs,
+                        () -> invokeEngine(p, kind, options, maxTokens, req),
+                        "模型调用超时（单次调用硬超时 " + attemptTimeoutMs + "ms），结果未知（OUTCOME_UNKNOWN）");
                 guard().onHealthy(lease);
                 long cost = System.currentTimeMillis() - start;
                 ModelCallResult out = new ModelCallResult(rr.content(), rr.finishReason(), modelOf(rr, p.cfg), p.cfg.name(),

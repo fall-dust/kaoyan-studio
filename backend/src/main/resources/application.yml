@@ -103,6 +103,9 @@ kaoyan:
       acquire-timeout-ms: ${KAOYAN_AI_GATEWAY_ACQUIRE_TIMEOUT_MS:3000}
       circuit-failure-threshold: ${KAOYAN_AI_GATEWAY_CB_FAILURE_THRESHOLD:5}
       circuit-open-ms: ${KAOYAN_AI_GATEWAY_CB_OPEN_MS:30000}
+      # 单次模型调用墙钟硬超时：非流式与流式各自上限，超时按 OUTCOME_UNKNOWN 记账、释放并发舱且不重试
+      call-timeout-ms: ${KAOYAN_AI_GATEWAY_CALL_TIMEOUT_MS:300000}
+      stream-timeout-ms: ${KAOYAN_AI_GATEWAY_STREAM_TIMEOUT_MS:600000}
     # AI Run 后台恢复 Worker：默认开启，实例崩溃/租约过期的未完成运行自动被接管（多节点靠数据库租约协调）
     run:
       worker:
