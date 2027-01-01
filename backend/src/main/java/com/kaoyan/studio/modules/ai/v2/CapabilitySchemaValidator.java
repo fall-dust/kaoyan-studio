@@ -3,6 +3,7 @@ package com.kaoyan.studio.modules.ai.v2;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kaoyan.studio.modules.ai.capability.Capability;
+import org.springframework.stereotype.Component;
 
 import java.util.*;
 
@@ -13,6 +14,7 @@ import java.util.*;
  * 补上类型、必填、未知字段（additionalProperties=false）、数组与字符串上限；
  * 并提供与参数顺序无关的规范化 JSON，供 argsHash 冻结意图使用。</p>
  */
+@Component
 public final class CapabilitySchemaValidator {
 
     public static final int MAX_ARRAY = 100;

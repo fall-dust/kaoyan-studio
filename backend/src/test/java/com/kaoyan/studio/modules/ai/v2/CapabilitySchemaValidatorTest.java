@@ -61,4 +61,11 @@ class CapabilitySchemaValidatorTest {
         c.put("count", 3);
         assertNotEquals(AuditRedactor.sha256(v.canonicalJson(cap, a)), AuditRedactor.sha256(v.canonicalJson(cap, c)));
     }
+
+    /** 回归：ActionIntentService 通过构造注入本类，若未注册为 Spring 组件，后端会启动失败（真实启动事故）。 */
+    @Test
+    void isRegisteredAsSpringComponentForActionIntentService() {
+        assertTrue(CapabilitySchemaValidator.class.isAnnotationPresent(org.springframework.stereotype.Component.class),
+                "CapabilitySchemaValidator 必须注册为 Spring 组件，才能注入 ActionIntentService");
+    }
 }

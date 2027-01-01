@@ -1,5 +1,6 @@
 package com.kaoyan.studio.modules.kb.v2;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -16,6 +17,8 @@ public class VectorIndexGatewayRouter implements VectorIndexGateway {
     private final VectorIndexGateway delegate;
     private final boolean enabled;
 
+    /** 生产装配入口：显式标注 @Autowired，避免多个构造函数时 Spring 找不到默认构造函数。 */
+    @Autowired
     public VectorIndexGatewayRouter(JdbcTemplate jdbc, EmbeddingService embedding,
                                     @Value("${kaoyan.kb.vector.enabled:true}") boolean enabled,
                                     @Value("${kaoyan.kb.qdrant.url:}") String qdrantUrl,

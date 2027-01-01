@@ -1,6 +1,12 @@
 package com.kaoyan.studio.modules.kb.v2;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.support.PropertySourcesPlaceholderConfigurer;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.List;
 import java.util.Map;
@@ -60,5 +66,33 @@ class KbV2CoreUnitTest {
         assertFalse(disabled.available());
         assertThrows(VectorIndexGateway.VectorUnavailableException.class,
                 () -> disabled.search(new VectorIndexGateway.VectorQuery("alice", new float[96], null, Set.of(1L), true), 5));
+    }
+
+    @Configuration
+    static class RouterWiringConfig {
+        @Bean
+        JdbcTemplate jdbcTemplate() {
+            return Mockito.mock(JdbcTemplate.class);
+        }
+
+        @Bean
+        static PropertySourcesPlaceholderConfigurer placeholders() {
+            return new PropertySourcesPlaceholderConfigurer();
+        }
+    }
+
+    /**
+     * 回归：VectorIndexGatewayRouter 同时有生产构造函数与测试用构造函数，
+     * 若生产构造函数未标注 @Autowired，Spring 会因找不到默认构造函数而启动失败（真实启动事故）。
+     */
+    @Test
+    void vectorRouterBeanCanBeCreatedBySpringAutowiring() {
+        try (AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext()) {
+            ctx.register(RouterWiringConfig.class, EmbeddingService.class, VectorIndexGatewayRouter.class);
+            ctx.refresh();
+            VectorIndexGatewayRouter router = ctx.getBean(VectorIndexGatewayRouter.class);
+            assertNotNull(router.delegate(), "Spring 必须注入生产构造函数（本地向量网关）");
+            assertTrue(router.available(), "默认配置下本地向量网关应可用");
+        }
     }
 }
