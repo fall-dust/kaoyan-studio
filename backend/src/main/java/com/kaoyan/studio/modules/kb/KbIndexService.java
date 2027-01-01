@@ -166,7 +166,7 @@ public class KbIndexService {
                     "indexed", r.get("indexed") == null ? 0 : r.get("indexed"),
                     "lastAt", r.get("lastAt") == null ? "" : String.valueOf(r.get("lastAt"))));
         }
-        Integer myDocs = jdbc.queryForObject("SELECT COUNT(*) FROM studio_kb_document WHERE uid=? AND source_type<>'BUSINESS'", Integer.class, uid);
+        Integer myDocs = jdbc.queryForObject("SELECT COUNT(*) FROM studio_kb_document WHERE uid=? AND source_type<>'BUSINESS' AND delete_state='NORMAL'", Integer.class, uid);
         Integer chunks = jdbc.queryForObject("SELECT COUNT(*) FROM studio_kb_chunk c JOIN studio_kb_document d ON d.id=c.doc_id WHERE d.uid=?", Integer.class, uid);
         out.put("myDocs", myDocs == null ? 0 : myDocs);
         out.put("myChunks", chunks == null ? 0 : chunks);

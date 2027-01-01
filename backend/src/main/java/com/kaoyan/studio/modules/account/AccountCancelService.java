@@ -186,6 +186,14 @@ public class AccountCancelService {
         del(counts, "studio_view_item", "view_id IN (SELECT id FROM studio_view_def WHERE uid=?)", uid);
         del(counts, "studio_view_source", "view_id IN (SELECT id FROM studio_view_def WHERE uid=?)", uid);
         del(counts, "studio_bank_item", "bank_id IN (SELECT id FROM studio_bank WHERE uid=?)", uid);
+        // V86（切片 2）：检索台账、向量派生存储、租约任务、outbox 与不可变版本同属本人私有派生数据，
+        // 按依赖顺序先清子表再清文档，保证账号注销后 MySQL / 向量 / 引用 / 任务无残留
+        del(counts, "studio_kb_retrieval_item", "retrieval_id IN (SELECT retrieval_id FROM studio_kb_retrieval WHERE uid=?)", uid);
+        del(counts, "studio_kb_retrieval", "uid=?", uid);
+        del(counts, "studio_kb_vector", "uid=? OR doc_id IN (SELECT id FROM studio_kb_document WHERE uid=?)", uid, uid);
+        del(counts, "studio_kb_index_job", "doc_id IN (SELECT id FROM studio_kb_document WHERE uid=?)", uid);
+        del(counts, "studio_kb_outbox", "uid=?", uid);
+        del(counts, "studio_kb_document_revision", "doc_id IN (SELECT id FROM studio_kb_document WHERE uid=?)", uid);
         del(counts, "studio_kb_source", "uid=?", uid);
         del(counts, "studio_kb_chunk", "doc_id IN (SELECT id FROM studio_kb_document WHERE uid=?)", uid);
         del(counts, "studio_kb_document", "uid=?", uid);

@@ -99,7 +99,9 @@ public class KbFolderService {
         if (!docIds.isEmpty()) {
             String docIn = String.join(",", docIds.stream().map(String::valueOf).toList());
             jdbc.update("UPDATE studio_kb_source SET doc_id=NULL WHERE doc_id IN (" + docIn + ")");
-            jdbc.update("DELETE FROM studio_kb_document WHERE uid=? AND id IN (" + docIn + ")", uid);
+            // 与文档删除口径一致：7 天可恢复的软删，立即对新检索不可见
+            jdbc.update("UPDATE studio_kb_document SET delete_state='DELETED', deleted_at=NOW(3), "
+                    + "purge_at=DATE_ADD(NOW(3), INTERVAL 7 DAY) WHERE uid=? AND id IN (" + docIn + ")", uid);
         }
         jdbc.update("DELETE FROM studio_kb_folder WHERE uid=? AND id IN (" + in + ")", uid);
         return docIds.size();

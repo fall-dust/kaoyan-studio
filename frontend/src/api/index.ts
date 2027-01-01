@@ -494,6 +494,49 @@ export const aiActionV2Api = {
   inspect: (intentId: number) => apiGet<Record<string, any>>(`/api/ai/v2/actions/intents/${intentId}`),
 }
 
+// 知识库 V2：混合检索、异步同步任务与引用重新鉴权（切片 2）
+export type KnowledgeStatus =
+  | 'READY' | 'NO_EVIDENCE' | 'DEGRADED_LEXICAL' | 'UNAVAILABLE' | 'NO_PERMISSION' | 'DISABLED'
+
+export interface KbV2Hit {
+  no: string
+  chunkId: number
+  docId: number
+  revisionId?: number
+  docTitle: string
+  heading: string
+  snippet: string
+  refType: string
+  refId?: string | null
+  refName?: string | null
+  score: number
+}
+
+export interface KbV2SearchResult {
+  status: KnowledgeStatus
+  retrievalId: string | null
+  vectorGateway: string
+  degradation?: string
+  total: number
+  items: KbV2Hit[]
+}
+
+export const kbV2Api = {
+  // 返回 retrievalId 与明确知识状态；降级时 UI 不得声称使用了完整混合检索
+  search: (data: { q: string; scope?: string; subsystemId?: number; limit?: number; knowledgeEnabled?: boolean }) =>
+    apiPost<KbV2SearchResult>('/api/kb/v2/search', data),
+  // 落 outbox 并返回 jobId；Worker 按租约认领
+  createSyncJob: (docId: number, kind?: 'UPSERT' | 'REBUILD') =>
+    apiPost<Record<string, any>>('/api/kb/v2/sync-jobs', { docId, kind }),
+  syncJob: (id: number) => apiGet<Record<string, any>>(`/api/kb/v2/sync-jobs/${id}`),
+  tick: () => apiPost<Record<string, any>>('/api/kb/v2/worker/tick', {}),
+  // 引用只认 retrievalId + 编号，服务端重新鉴权
+  reference: (retrievalId: string, no: number) =>
+    apiGet<Record<string, any>>(`/api/kb/v2/references/${encodeURIComponent(retrievalId)}/${no}`),
+  restore: (docId: number) => apiPost<Record<string, any>>(`/api/kb/v2/docs/${docId}/restore`, {}),
+  purge: (max?: number) => apiPost<Record<string, any>>('/api/kb/v2/purge', { max }),
+}
+
 // 我的科目与固定题型字典
 export const dictApi = {
   subjectsManage: () => apiGet<any[]>('/api/dict/my-subjects/manage'),

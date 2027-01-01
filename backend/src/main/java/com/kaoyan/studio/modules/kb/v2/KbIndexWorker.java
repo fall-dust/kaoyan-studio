@@ -1,0 +1,291 @@
+package com.kaoyan.studio.modules.kb.v2;
+
+import com.kaoyan.studio.modules.kb.KbChunkService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * 知识索引 Worker（方案 9.4）：租约认领、心跳、幂等构建、激活与崩溃恢复。
+ *
+ * <p>失败窗口对应：
+ * 构建前/中崩溃 → 租约到期由其他 Worker 接管，续建或废弃未激活版本，旧激活版本始终可用；
+ * 激活前崩溃 → 校验 READY 版本后重试激活；
+ * 激活后 ACK 前崩溃 → 查询 activeRevision 与任务状态，只补 ACK，不重复激活；
+ * 重复 Worker → uk_kbij_build / uk_kbrev_build + 租约 CAS 保证不产生第二个有效版本；
+ * Qdrant 部分写入 → 不 READY、不激活，修复后从检查点重试。</p>
+ *
+ * <p>新旧 Worker 通过 schemaVersion 认领任务，不认识的版本不执行。</p>
+ */
+@Service
+public class KbIndexWorker {
+    private static final Logger log = LoggerFactory.getLogger(KbIndexWorker.class);
+
+    public static final int SCHEMA_VERSION = 1;
+    public static final long LEASE_SECONDS = 30;
+    public static final int MAX_ATTEMPTS = 8;
+
+    public record Report(int drained, int claimed, int activated, int degraded, int failed) {
+        public Map<String, Object> toMap() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("drained", drained);
+            m.put("claimed", claimed);
+            m.put("activated", activated);
+            m.put("degraded", degraded);
+            m.put("failed", failed);
+            return m;
+        }
+    }
+
+    private record Job(long id, long docId, Long revisionId, String buildKey, String state, int attempts) {
+    }
+
+    private final JdbcTemplate jdbc;
+    private final KbOutboxService outbox;
+    private final KbRevisionService revisions;
+    private final VectorIndexGateway vector;
+    private final EmbeddingService embedding;
+    private final KbChunkService chunkService;
+    private final String workerId = "kbw-" + UUID.randomUUID().toString().substring(0, 8);
+
+    @Value("${kaoyan.kb.worker.enabled:false}")
+    private boolean scheduledEnabled;
+
+    public KbIndexWorker(JdbcTemplate jdbc, KbOutboxService outbox, KbRevisionService revisions,
+                         VectorIndexGateway vector, EmbeddingService embedding, KbChunkService chunkService) {
+        this.jdbc = jdbc;
+        this.outbox = outbox;
+        this.revisions = revisions;
+        this.vector = vector;
+        this.embedding = embedding;
+        this.chunkService = chunkService;
+    }
+
+    /** 定时触发默认关闭（kaoyan.kb.worker.enabled=true 开启），tick() 可直接调用做恢复演练。 */
+    @Scheduled(initialDelayString = "PT30S", fixedDelayString = "${kaoyan.kb.worker.interval-ms:15000}")
+    public void scheduledTick() {
+        if (!scheduledEnabled) return;
+        try {
+            tick();
+        } catch (Exception e) {
+            log.warn("知识索引 Worker 执行失败: {}", e.toString());
+        }
+    }
+
+    /** 一次工作循环：outbox 排空 → 租约认领 → 构建/激活 → ACK。每步独立提交，贴近真实崩溃恢复语义。 */
+    public Report tick() {
+        int drained = drainOutbox();
+        int claimed = 0, activated = 0, degraded = 0, failed = 0;
+        for (int i = 0; i < 5; i++) {
+            Job job = claim();
+            if (job == null) break;
+            claimed++;
+            try {
+                Step step = process(job);
+                switch (step) {
+                    case ACTIVATED -> activated++;
+                    case DEGRADED -> degraded++;
+                    case FAILED -> failed++;
+                }
+            } catch (Exception e) {
+                failed++;
+                abandon(job.id(), e.getMessage());
+            }
+        }
+        return new Report(drained, claimed, activated, degraded, failed);
+    }
+
+    private enum Step { ACTIVATED, DEGRADED, FAILED }
+
+    /** outbox 事件转成持久化任务；DELETE 事件立即让新检索不可见。 */
+    private int drainOutbox() {
+        int n = 0;
+        for (KbOutboxService.Event e : outbox.pending(20)) {
+            try {
+                if ("DELETE".equals(e.eventType())) {
+                    revisions.softDelete(e.docId());
+                } else {
+                    String key = e.buildKey();
+                    if (key == null || key.isBlank()) {
+                        List<Map<String, Object>> docs = jdbc.queryForList(
+                                "SELECT content_hash FROM studio_kb_document WHERE id=?", e.docId());
+                        String hash = docs.isEmpty() || docs.get(0).get("content_hash") == null
+                                ? "" : String.valueOf(docs.get(0).get("content_hash"));
+                        key = KbRevisionService.buildKey(e.docId(), hash, embedding.model());
+                    }
+                    jdbc.update("INSERT IGNORE INTO studio_kb_index_job(doc_id, build_key, schema_version, state) "
+                            + "VALUES(?,?,?,'PENDING')", e.docId(), key, SCHEMA_VERSION);
+                }
+                outbox.markDone(e.id());
+                n++;
+            } catch (Exception ex) {
+                outbox.markFailed(e.id(), ex.getMessage(), false);
+            }
+        }
+        return n;
+    }
+
+    /** 租约 CAS：只认领本 schemaVersion 且租约已过期（或尚未认领）的任务。 */
+    private Job claim() {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT id, doc_id, revision_id, build_key, state, attempts FROM studio_kb_index_job "
+                        + "WHERE schema_version=? AND state IN ('PENDING','RUNNING','READY','ACTIVE') "
+                        + "AND (lease_until IS NULL OR lease_until < NOW(3)) ORDER BY id LIMIT 1", SCHEMA_VERSION);
+        if (rows.isEmpty()) return null;
+        Map<String, Object> r = rows.get(0);
+        long id = num(r.get("id"));
+        // READY/ACTIVE 是崩溃恢复的关键状态，认领时保留，交给 process 走「重试激活 / 只补 ACK」分支
+        int updated = jdbc.update("UPDATE studio_kb_index_job SET "
+                        + "state=IF(state IN ('READY','ACTIVE'), state, 'RUNNING'), worker_id=?, "
+                        + "lease_until=DATE_ADD(NOW(3), INTERVAL ? SECOND), heartbeat_at=NOW(3), attempts=attempts+1 "
+                        + "WHERE id=? AND schema_version=? AND state IN ('PENDING','RUNNING','READY','ACTIVE') "
+                        + "AND (lease_until IS NULL OR lease_until < NOW(3))",
+                workerId, LEASE_SECONDS, id, SCHEMA_VERSION);
+        if (updated != 1) return null;
+        List<Map<String, Object>> own = jdbc.queryForList("SELECT * FROM studio_kb_index_job WHERE id=?", id);
+        return toJob(own.get(0));
+    }
+
+    private Step process(Job job) {
+        // 激活后、ACK 前崩溃：查 activeRevision 与任务状态，只补 ACK，不重复激活
+        if ("ACTIVE".equals(job.state())) {
+            acknowledge(job);
+            return Step.ACTIVATED;
+        }
+        // 激活前崩溃：READY 版本直接重试激活
+        if ("READY".equals(job.state()) && job.revisionId() != null) {
+            KbRevisionService.Activation a = revisions.activate(job.revisionId());
+            if (a.activated() || "已激活，无需重复提交".equals(a.reason())) {
+                acknowledge(job);
+                return Step.ACTIVATED;
+            }
+            return Step.DEGRADED;
+        }
+
+        List<Map<String, Object>> docs = jdbc.queryForList(
+                "SELECT id, uid, scope_type, source_type, content_md, content_hash, delete_state "
+                        + "FROM studio_kb_document WHERE id=?", job.docId());
+        if (docs.isEmpty()) return Step.FAILED;
+        Map<String, Object> doc = docs.get(0);
+        if ("DELETED".equals(String.valueOf(doc.get("delete_state")))) {
+            finish(job.id(), "DONE", "文档已删除，跳过构建");
+            return Step.ACTIVATED;
+        }
+        String content = doc.get("content_md") == null ? "" : String.valueOf(doc.get("content_md"));
+        String hash = EmbeddingService.sha256(content);
+        KbRevisionService.Revision rev = revisions.begin(job.docId(), hash, embedding.model());
+        // 崩溃恢复：查询 activeRevision 与版本状态，已激活只补 ACK，READY 直接重试激活，均不产生第二个有效版本
+        Long active = jdbc.queryForObject("SELECT active_revision_id FROM studio_kb_document WHERE id=?",
+                Long.class, job.docId());
+        if ("ACTIVE".equals(rev.state()) && active != null && active == rev.id()) {
+            acknowledge(job);
+            return Step.ACTIVATED;
+        }
+        if ("READY".equals(rev.state())) {
+            KbRevisionService.Activation a = revisions.activate(rev.id());
+            if (a.activated()) {
+                acknowledge(job);
+                return Step.ACTIVATED;
+            }
+        }
+        jdbc.update("UPDATE studio_kb_index_job SET revision_id=?, state='RUNNING', progress=10 WHERE id=?",
+                rev.id(), job.id());
+        heartbeat(job.id(), 10);
+
+        // 幂等重建：先删该未激活版本的旧块，再写新块（旧激活版本的块完全不动）
+        jdbc.update("DELETE FROM studio_kb_chunk WHERE revision_id=?", rev.id());
+        List<KbChunkService.Chunk> chunks = chunkService.split(content);
+        List<VectorIndexGateway.VectorPoint> points = new ArrayList<>();
+        String uid = doc.get("uid") == null ? null : String.valueOf(doc.get("uid"));
+        String scope = String.valueOf(doc.get("scope_type"));
+        String sourceType = doc.get("source_type") == null ? "" : String.valueOf(doc.get("source_type"));
+        int ord = 0;
+        for (KbChunkService.Chunk c : chunks) {
+            String chunkKey = chunkKey(rev.id(), ord, c.heading(), c.text());
+            String textHash = EmbeddingService.sha256(c.heading() + "\n" + c.text());
+            jdbc.update("INSERT INTO studio_kb_chunk(doc_id, ord, kind, heading, text, char_len, "
+                            + "revision_id, chunk_key, text_hash, token_count) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    job.docId(), ord, c.kind(), c.heading(), c.text(), c.text().length(),
+                    rev.id(), chunkKey, textHash, c.text().length());
+            // 不用 LAST_INSERT_ID()：它依赖连接亲和性，无事务的 Worker 在连接池下可能拿到别的连接。
+            // chunk_key 在同一版本内唯一，回查即可稳定拿到自增 id。
+            Long chunkId = jdbc.queryForObject(
+                    "SELECT id FROM studio_kb_chunk WHERE revision_id=? AND chunk_key=?", Long.class, rev.id(), chunkKey);
+            if (chunkId != null) {
+                points.add(new VectorIndexGateway.VectorPoint(chunkId, rev.id(), job.docId(), uid, scope,
+                        sourceType, "", embedding.model(), embedding.embed(c.heading() + "\n" + c.text())));
+            }
+            ord++;
+        }
+        heartbeat(job.id(), 60);
+
+        // 向量部分写入/Embedding 故障 → 不 READY、不激活，旧版本持续可用
+        try {
+            vector.upsert(points);
+        } catch (Exception e) {
+            jdbc.update("UPDATE studio_kb_index_job SET state='RUNNING', progress=60, error_msg=? WHERE id=?",
+                    "向量写入未完成，等待租约接管", job.id());
+            return Step.DEGRADED;
+        }
+        if (!revisions.markReady(rev.id(), chunks.size(), points.size())) {
+            jdbc.update("UPDATE studio_kb_index_job SET state='RUNNING', progress=60, error_msg=? WHERE id=?",
+                    "分块或向量校验未通过", job.id());
+            return Step.DEGRADED;
+        }
+        jdbc.update("UPDATE studio_kb_index_job SET state='READY', progress=90 WHERE id=?", job.id());
+        KbRevisionService.Activation a = revisions.activate(rev.id());
+        if (!a.activated() && !"已激活，无需重复提交".equals(a.reason())) {
+            return Step.DEGRADED;
+        }
+        acknowledge(job);
+        return Step.ACTIVATED;
+    }
+
+    private void acknowledge(Job job) {
+        jdbc.update("UPDATE studio_kb_index_job SET state='ACTIVE', progress=100, worker_id=NULL, "
+                + "lease_until=NULL WHERE id=?", job.id());
+        jdbc.update("UPDATE studio_kb_index_job SET state='DONE', finished_at=NOW(3), error_msg=NULL WHERE id=?",
+                job.id());
+    }
+
+    private void finish(long jobId, String state, String msg) {
+        jdbc.update("UPDATE studio_kb_index_job SET state=?, progress=100, finished_at=NOW(3), "
+                + "error_msg=?, worker_id=NULL, lease_until=NULL WHERE id=?", state, msg, jobId);
+    }
+
+    private void abandon(long jobId, String msg) {
+        String safe = msg == null ? "Worker 异常" : (msg.length() > 480 ? msg.substring(0, 480) : msg);
+        jdbc.update("UPDATE studio_kb_index_job SET state=IF(attempts>=?, 'ABANDONED', 'RUNNING'), "
+                + "error_msg=?, worker_id=NULL, lease_until=NULL WHERE id=?", MAX_ATTEMPTS, safe, jobId);
+    }
+
+    private void heartbeat(long jobId, int progress) {
+        jdbc.update("UPDATE studio_kb_index_job SET heartbeat_at=NOW(3), "
+                + "lease_until=DATE_ADD(NOW(3), INTERVAL ? SECOND), progress=? WHERE id=?",
+                LEASE_SECONDS, progress, jobId);
+    }
+
+    private static String chunkKey(long revisionId, int ord, String heading, String text) {
+        return EmbeddingService.sha256(revisionId + "|" + ord + "|" + heading + "|" + text);
+    }
+
+    private static Job toJob(Map<String, Object> r) {
+        return new Job(num(r.get("id")), num(r.get("doc_id")),
+                r.get("revision_id") == null ? null : num(r.get("revision_id")),
+                String.valueOf(r.get("build_key")), String.valueOf(r.get("state")),
+                r.get("attempts") instanceof Number n ? n.intValue() : 0);
+    }
+
+    private static long num(Object o) {
+        return o instanceof Number n ? n.longValue() : Long.parseLong(String.valueOf(o));
+    }
+}

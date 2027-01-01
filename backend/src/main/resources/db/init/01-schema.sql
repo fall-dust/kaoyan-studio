@@ -1,10 +1,10 @@
 -- 考研书斋（kaoyan-studio）数据库基线结构快照  [01-schema.sql]
 -- ----------------------------------------------------------------------------
--- 对应 Flyway 版本：V85（由生产库 69 张 studio_* 业务表 + V85 新增 2 张 + studio_flyway_schema_history 导出）
+-- 对应 Flyway 版本：V86（由生产库 69 张 studio_* 业务表 + V85 新增 2 张 + V86 新增 6 张 + studio_flyway_schema_history 导出）
 -- 用途：全新空库首次建表（一键导入），替代从 V1 起逐版执行历史迁移脚本。
 -- 说明：
---   1. 本文件末尾写入 Flyway baseline 记录（version = 85），
---      后端启动时 Flyway 会跳过 V1..V85，后续新增的 V86+ 迁移仍会正常执行。
+--   1. 本文件末尾写入 Flyway baseline 记录（version = 86），
+--      后端启动时 Flyway 会跳过 V1..V86，后续新增的 V87+ 迁移仍会正常执行。
 --   2. 仅包含表结构，不包含任何业务数据、账号、密钥或上传文件；
 --      自增计数器（AUTO_INCREMENT=n）已剔除，避免空库带上生产库的行数痕迹；
 --      系统角色/权限种子见同目录 02-seed.sql；owner 账号由后端首次启动按
@@ -678,8 +678,14 @@ CREATE TABLE `studio_kb_chunk` (
   `meta_json` json DEFAULT NULL,
   `vec_json` json DEFAULT NULL COMMENT '二期向量检索预留',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `revision_id` bigint DEFAULT NULL COMMENT '所属不可变版本；NULL=历史遗留块',
+  `chunk_key` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '稳定分块键',
+  `text_hash` char(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `token_count` int NOT NULL DEFAULT '0',
   PRIMARY KEY (`id`),
   KEY `idx_kb_chunk_doc` (`doc_id`,`ord`),
+  KEY `idx_kb_chunk_rev` (`revision_id`,`ord`),
+  UNIQUE KEY `uk_kb_chunk_rev_key` (`revision_id`,`chunk_key`),
   FULLTEXT KEY `ft_kb_chunk` (`heading`,`text`) /*!50100 WITH PARSER `ngram` */ ,
   CONSTRAINT `fk_kb_chunk_doc` FOREIGN KEY (`doc_id`) REFERENCES `studio_kb_document` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -715,12 +721,17 @@ CREATE TABLE `studio_kb_document` (
   `content_hash` char(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  `active_revision_id` bigint DEFAULT NULL COMMENT '当前用户可见的激活版本（studio_kb_document_revision.id）',
+  `delete_state` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'NORMAL' COMMENT 'NORMAL/DELETED',
+  `deleted_at` datetime(3) DEFAULT NULL,
+  `purge_at` datetime(3) DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `idx_kb_doc_owner` (`uid`,`status`,`updated_at`),
   KEY `idx_kb_doc_scope` (`scope_type`,`subsystem_id`,`status`),
   KEY `idx_kb_doc_hash` (`content_hash`),
   KEY `idx_kb_doc_folder` (`uid`,`folder_path`),
-  KEY `idx_kb_doc_folder_id` (`folder_id`)
+  KEY `idx_kb_doc_folder_id` (`folder_id`),
+  KEY `idx_kb_doc_delete` (`delete_state`,`purge_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
@@ -1862,9 +1873,117 @@ CREATE TABLE `studio_ai_model_call_ledger` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='模型调用台账（脱敏，不含密钥与正文）';
 
 -- ----------------------------
--- Flyway 基线记录（对应 V85 快照；后续 V86+ 迁移会在此之后继续执行）
+-- V86（切片 2）：不可变文档版本、激活指针、outbox、租约任务、向量与检索台账
+-- ----------------------------
+CREATE TABLE `studio_kb_document_revision` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `doc_id` bigint NOT NULL,
+  `revision_no` int NOT NULL,
+  `content_hash` char(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `parser_version` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `chunker_version` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `embedding_model` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `state` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'BUILDING' COMMENT 'BUILDING/READY/ACTIVE/RETIRED/FAILED',
+  `build_key` varchar(191) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'sourceId+contentHash+各版本幂等键',
+  `chunk_count` int NOT NULL DEFAULT '0',
+  `vector_count` int NOT NULL DEFAULT '0',
+  `checksum` char(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `error_msg` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `activated_at` datetime(3) DEFAULT NULL,
+  `retired_at` datetime(3) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_kbrev_doc_no` (`doc_id`,`revision_no`),
+  UNIQUE KEY `uk_kbrev_build` (`build_key`),
+  KEY `idx_kbrev_state` (`state`,`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `studio_kb_vector` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `chunk_id` bigint NOT NULL,
+  `revision_id` bigint NOT NULL,
+  `doc_id` bigint NOT NULL,
+  `uid` varchar(32) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `scope_type` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `source_type` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `subject_code` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `embedding_model` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `dim` int NOT NULL,
+  `vec_json` json NOT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_kbv_chunk_rev` (`chunk_id`,`revision_id`),
+  KEY `idx_kbv_rev` (`revision_id`),
+  KEY `idx_kbv_scope` (`scope_type`,`uid`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `studio_kb_outbox` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `uid` varchar(32) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `doc_id` bigint NOT NULL,
+  `event_type` varchar(24) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'UPSERT/DELETE/REBUILD',
+  `content_hash` char(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `build_key` varchar(191) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `state` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING/DONE/FAILED/DEAD',
+  `attempts` int NOT NULL DEFAULT '0',
+  `error_msg` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `handled_at` datetime(3) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_kbo_state` (`state`,`id`),
+  KEY `idx_kbo_doc` (`doc_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `studio_kb_index_job` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `doc_id` bigint NOT NULL,
+  `revision_id` bigint DEFAULT NULL,
+  `build_key` varchar(191) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `schema_version` int NOT NULL DEFAULT '1' COMMENT 'Worker 不认识的版本不执行',
+  `state` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING/RUNNING/READY/ACTIVE/DONE/FAILED/ABANDONED',
+  `worker_id` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `lease_until` datetime(3) DEFAULT NULL,
+  `heartbeat_at` datetime(3) DEFAULT NULL,
+  `attempts` int NOT NULL DEFAULT '0',
+  `progress` int NOT NULL DEFAULT '0',
+  `error_msg` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `finished_at` datetime(3) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_kbij_build` (`build_key`),
+  KEY `idx_kbij_state` (`state`,`lease_until`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `studio_kb_retrieval` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `retrieval_id` char(32) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `uid` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `query_hash` char(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `status` varchar(24) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `expires_at` datetime(3) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_kbr_rid` (`retrieval_id`),
+  KEY `idx_kbr_uid` (`uid`,`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `studio_kb_retrieval_item` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `retrieval_id` char(32) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `no` int NOT NULL,
+  `chunk_id` bigint NOT NULL,
+  `doc_id` bigint NOT NULL,
+  `revision_id` bigint DEFAULT NULL,
+  `content_hash` char(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_kbri_rid_no` (`retrieval_id`,`no`),
+  KEY `idx_kbri_rid` (`retrieval_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------
+-- Flyway 基线记录（对应 V86 快照；后续 V87+ 迁移会在此之后继续执行）
 -- ----------------------------
 INSERT INTO `studio_flyway_schema_history`
   (`installed_rank`, `version`, `description`, `type`, `script`, `checksum`, `installed_by`, `installed_on`, `execution_time`, `success`)
 VALUES
-  (1, '85', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);
+  (1, '86', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);

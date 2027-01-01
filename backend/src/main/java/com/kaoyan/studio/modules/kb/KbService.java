@@ -39,6 +39,8 @@ public class KbService {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final String uploadDir;
     private final KbFolderService folderService;
+    private final com.kaoyan.studio.modules.kb.v2.KbRevisionService revisionService;
+    private final com.kaoyan.studio.modules.kb.v2.KbOutboxService outboxService;
     /** 大文件解析池：上传立即返回，解析在后台跑，避免 HTTP 超时；并发 2 控制内存峰值 */
     private final java.util.concurrent.ExecutorService parsePool =
             java.util.concurrent.Executors.newFixedThreadPool(2, r -> {
@@ -49,12 +51,16 @@ public class KbService {
 
     public KbService(JdbcTemplate jdbc, KbParseService parseService, KbChunkService chunkService,
                      @Value("${kaoyan.upload-dir}") String uploadDir,
-                     KbFolderService folderService) {
+                     KbFolderService folderService,
+                     com.kaoyan.studio.modules.kb.v2.KbRevisionService revisionService,
+                     com.kaoyan.studio.modules.kb.v2.KbOutboxService outboxService) {
         this.jdbc = jdbc;
         this.parseService = parseService;
         this.chunkService = chunkService;
         this.uploadDir = uploadDir;
         this.folderService = folderService;
+        this.revisionService = revisionService;
+        this.outboxService = outboxService;
     }
 
     // ==================== 通用 ====================
@@ -88,12 +94,12 @@ public class KbService {
         String uid = uid();
         Map<String, Object> out = new LinkedHashMap<>();
         // 外部资料（上传/粘贴）与业务自动索引分开统计，避免首页把「题目索引」当成用户文档
-        out.put("myDocs", count("SELECT COUNT(*) FROM studio_kb_document WHERE uid=? AND source_type<>'BUSINESS'", uid));
-        out.put("publicDocs", count("SELECT COUNT(*) FROM studio_kb_document WHERE scope_type='SYSTEM' AND source_type<>'BUSINESS'"));
-        out.put("myChunks", count("SELECT COUNT(*) FROM studio_kb_chunk c JOIN studio_kb_document d ON d.id=c.doc_id WHERE d.uid=? AND d.source_type<>'BUSINESS' AND d.status='READY'", uid));
-        out.put("publicChunks", count("SELECT COUNT(*) FROM studio_kb_chunk c JOIN studio_kb_document d ON d.id=c.doc_id WHERE d.scope_type='SYSTEM' AND d.source_type<>'BUSINESS' AND d.status='READY'"));
-        out.put("failedDocs", count("SELECT COUNT(*) FROM studio_kb_document WHERE uid=? AND source_type<>'BUSINESS' AND status='FAILED'", uid));
-        out.put("bizChunks", count("SELECT COUNT(*) FROM studio_kb_chunk c JOIN studio_kb_document d ON d.id=c.doc_id WHERE d.uid=? AND d.source_type='BUSINESS' AND d.status='READY'", uid));
+        out.put("myDocs", count("SELECT COUNT(*) FROM studio_kb_document WHERE uid=? AND source_type<>'BUSINESS' AND delete_state='NORMAL'", uid));
+        out.put("publicDocs", count("SELECT COUNT(*) FROM studio_kb_document WHERE scope_type='SYSTEM' AND source_type<>'BUSINESS' AND delete_state='NORMAL'"));
+        out.put("myChunks", count("SELECT COUNT(*) FROM studio_kb_chunk c JOIN studio_kb_document d ON d.id=c.doc_id WHERE d.uid=? AND d.source_type<>'BUSINESS' AND d.status='READY' AND d.delete_state='NORMAL'", uid));
+        out.put("publicChunks", count("SELECT COUNT(*) FROM studio_kb_chunk c JOIN studio_kb_document d ON d.id=c.doc_id WHERE d.scope_type='SYSTEM' AND d.source_type<>'BUSINESS' AND d.status='READY' AND d.delete_state='NORMAL'"));
+        out.put("failedDocs", count("SELECT COUNT(*) FROM studio_kb_document WHERE uid=? AND source_type<>'BUSINESS' AND status='FAILED' AND delete_state='NORMAL'", uid));
+        out.put("bizChunks", count("SELECT COUNT(*) FROM studio_kb_chunk c JOIN studio_kb_document d ON d.id=c.doc_id WHERE d.uid=? AND d.source_type='BUSINESS' AND d.status='READY' AND d.delete_state='NORMAL'", uid));
         Map<String, Object> sources = new LinkedHashMap<>();
         for (Map<String, Object> r : jdbc.queryForList(
                 "SELECT ref_type AS refType, COUNT(*) AS cnt FROM studio_kb_source WHERE uid=? GROUP BY ref_type", uid)) {
@@ -114,7 +120,7 @@ public class KbService {
     public Map<String, Object> listDocs(String scope, String keyword, Long subsystemId, String folder, Long folderId, int page, int size) {
         String uid = uid();
         // 业务数据自动索引文档（题目/笔记/学习画像）只作为 AI 知识来源，不进「文档库」列表
-        StringBuilder where = new StringBuilder(" WHERE d.source_type<>'BUSINESS' ");
+        StringBuilder where = new StringBuilder(" WHERE d.source_type<>'BUSINESS' AND d.delete_state='NORMAL' ");
         List<Object> args = new ArrayList<>();
         String sc = scope == null ? "all" : scope.trim().toLowerCase();
         switch (sc) {
@@ -176,6 +182,9 @@ public class KbService {
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM studio_kb_document WHERE id=?", id);
         if (rows.isEmpty()) throw new BizException(404, "文档不存在或已被删除");
         Map<String, Object> row = rows.get(0);
+        if ("DELETED".equals(String.valueOf(row.get("delete_state")))) {
+            throw new BizException(404, "文档已删除（7 天内可恢复）");
+        }
         boolean isPublic = "SYSTEM".equals(String.valueOf(row.get("scope_type")));
         if (!isPublic && !Objects.equals(row.get("uid") == null ? null : String.valueOf(row.get("uid")), uid())) {
             throw new BizException(403, "无权访问他人的知识文档");
@@ -227,11 +236,15 @@ public class KbService {
         return detail(id);
     }
 
+    /**
+     * 删除改成 7 天可恢复的软删（方案 9.7）：立即对新检索不可见，不等向量物理删除；
+     * 同时在同一事务里落一条 outbox DELETE 事件，供 Worker 幂等复核派生存储清理。
+     */
     @Transactional
     public void delete(long id) {
         requireWritable(id);
-        jdbc.update("UPDATE studio_kb_source SET doc_id=NULL WHERE doc_id=?", id);
-        jdbc.update("DELETE FROM studio_kb_document WHERE id=?", id);
+        revisionService.softDelete(id);
+        outboxService.emit(uid(), id, "DELETE", null, null);
     }
 
     /**

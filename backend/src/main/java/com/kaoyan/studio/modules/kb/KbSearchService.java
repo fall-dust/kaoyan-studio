@@ -70,7 +70,8 @@ public class KbSearchService {
                                 "JSON_UNQUOTE(JSON_EXTRACT(c.meta_json,'$.refId')) AS refId, " +
                                 "JSON_UNQUOTE(JSON_EXTRACT(c.meta_json,'$.refName')) AS refName " +
                                 "FROM studio_kb_chunk c JOIN studio_kb_document d ON d.id=c.doc_id " +
-                                "WHERE d.status='READY' AND (d.scope_type='SYSTEM' OR d.uid=?) " +
+                                "WHERE d.status='READY' AND d.delete_state='NORMAL' AND (d.scope_type='SYSTEM' OR d.uid=?) " +
+                                "AND (c.revision_id IS NULL OR c.revision_id=d.active_revision_id) " +
                                 "AND MATCH(c.heading, c.text) AGAINST (? IN NATURAL LANGUAGE MODE)" +
                                 scopeCond + subCond +
                                 " ORDER BY score DESC, c.id DESC LIMIT ?",
@@ -88,7 +89,8 @@ public class KbSearchService {
                             "JSON_UNQUOTE(JSON_EXTRACT(c.meta_json,'$.refId')) AS refId, " +
                             "JSON_UNQUOTE(JSON_EXTRACT(c.meta_json,'$.refName')) AS refName " +
                             "FROM studio_kb_chunk c JOIN studio_kb_document d ON d.id=c.doc_id " +
-                            "WHERE d.status='READY' AND (d.scope_type='SYSTEM' OR d.uid=?) " +
+                            "WHERE d.status='READY' AND d.delete_state='NORMAL' AND (d.scope_type='SYSTEM' OR d.uid=?) " +
+                                "AND (c.revision_id IS NULL OR c.revision_id=d.active_revision_id) " +
                             "AND (c.text LIKE ? OR c.heading LIKE ?)" + scopeCond + subCond +
                             " ORDER BY LENGTH(c.text) ASC, c.id DESC LIMIT ?",
                     uid, like, like, lim);
