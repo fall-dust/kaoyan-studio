@@ -35,6 +35,12 @@ public class CapabilityRegistry {
     // 切片 4 新增领域依赖：setter 注入保持原构造器签名不变；能力执行前 Spring 已完成注入
     private com.kaoyan.studio.modules.study.v2.StudyPlanService studyPlanService;
     private com.kaoyan.studio.modules.governance.ShareQualityAdvisor shareQualityAdvisor;
+    private com.kaoyan.studio.modules.ai.TutorService tutorService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setTutorService(com.kaoyan.studio.modules.ai.TutorService tutorService) {
+        this.tutorService = tutorService;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setStudyPlanService(com.kaoyan.studio.modules.study.v2.StudyPlanService studyPlanService) {
@@ -559,6 +565,35 @@ public class CapabilityRegistry {
                 args -> {
                     int cnt = args.get("items") instanceof List<?> l ? l.size() : 0;
                     return Map.of("summary", "将导入 " + cnt + " 道通过校验的候选题目到你的私有题库（重复题干会自动跳过）", "count", cnt);
+                }));
+
+        // 切片 11：Copilot「发起后台任务」复用后台任务中心与 TutorService 既有入队逻辑，
+        // 1 题为单题 AI 精讲、多题为批量 AI 精讲；经 L2 确认后入队，进度/取消/结果全部走后台任务中心。
+        reg(new Capability("tutor.start", "发起 AI 精讲后台任务（需确认）",
+                "为 1 道或多道本人可读题目发起 AI 精讲后台任务（1 题为单题精讲，多题为批量精讲，最多 100 题；后台执行、消耗模型额度、可在后台任务中心取消）",
+                List.of(PermissionCatalog.AI_USE, PermissionCatalog.STUDY_SELF), 2,
+                params("questionIds", "array!", "feedback", "string", "force", "bool"),
+                args -> {
+                    if (tutorService == null) throw new BizException(500, "AI 精讲服务未就绪");
+                    List<Long> ids = longList(args.get("questionIds"));
+                    if (ids.isEmpty()) throw new BizException(400, "请至少关联一道本人题目");
+                    if (ids.size() > 100) throw new BizException(400, "单次最多为 100 道题发起 AI 精讲后台任务");
+                    String feedback = str(args, "feedback");
+                    Map<String, Object> body = new LinkedHashMap<>();
+                    body.put("feedback", feedback == null ? "" : feedback);
+                    if (ids.size() == 1) {
+                        return tutorService.startRun(ids.get(0), body);
+                    }
+                    body.put("questionIds", ids);
+                    body.put("force", Boolean.parseBoolean(String.valueOf(args.get("force"))));
+                    return tutorService.startBatch(body);
+                },
+                args -> {
+                    int cnt = args.get("questionIds") instanceof List<?> l ? l.size() : 0;
+                    String summary = cnt <= 1
+                            ? "将为 1 道题发起 AI 精讲后台任务（后台执行、消耗模型额度，可在后台任务中心取消）"
+                            : "将为 " + cnt + " 道题发起批量 AI 精讲后台任务（后台执行、消耗模型额度，可在后台任务中心取消）";
+                    return Map.of("summary", summary, "count", cnt);
                 }));
     }
 

@@ -154,7 +154,8 @@ public class AiRunService {
                 String stepKey = str(step.get("step_key"));
                 updateRun(runId, AiRunState.RUNNING, stepKey, null);
 
-                boolean write = step.get("capability_key") != null;
+                // 写步骤以场景定义为准：兼容切片 11 动态能力写步骤（创建时 capability_key 为空，解析后再落库）
+                boolean write = defOf(scenario, stepKey).write();
                 try {
                     if (write) {
                         String r = advanceWrite(runId, uid, auth, scenario, step);
@@ -201,7 +202,18 @@ public class AiRunService {
                                 AiRunScenario scenario, Map<String, Object> step) {
         long stepId = longVal(step.get("id"));
         AiRunScenario.StepDef def = defOf(scenario, str(step.get("step_key")));
-        Map<String, Object> args = scenario.buildWriteArgs(ctx(runId, uid, auth, scenario), def);
+        AiRunScenario.RunContext stepCtx = ctx(runId, uid, auth, scenario);
+        if (def.capabilityKey() == null || def.capabilityKey().isBlank()) {
+            // 动态能力写步骤：从上游只读输出解析目标能力，必须在场景白名单/已注册/当前账号有权限
+            String resolvedKey = scenario.resolveWriteCapability(stepCtx, def);
+            if (resolvedKey == null || resolvedKey.isBlank()) {
+                throw new BizException(400, "写步骤未解析出可执行能力：" + def.key());
+            }
+            planValidator.validateDynamicWrite(scenario, resolvedKey, auth);
+            def = new AiRunScenario.StepDef(def.key(), resolvedKey, true);
+            jdbc.update("UPDATE studio_ai_run_step SET capability_key=? WHERE id=? AND capability_key IS NULL", resolvedKey, stepId);
+        }
+        Map<String, Object> args = scenario.buildWriteArgs(stepCtx, def);
         planValidator.validateWriteArgs(def, args);
         String idemBase = "run-" + runId + "-step-" + stepId;
 
@@ -277,7 +289,7 @@ public class AiRunService {
         markStep(stepId, "SUCCESS", null, null);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("intentResult", result == null ? Map.of() : result);
-        String ref = extractResultRef(result, runId);
+        String ref = extractResultRef(result, runId, def.capabilityKey());
         if (ref != null) out.put("resultRef", ref);
         markStepOutput(stepId, out);
         if (ref != null) {
@@ -286,18 +298,25 @@ public class AiRunService {
         event(runId, "STEP", Map.of("step", def.key(), "state", "SUCCESS", "resultRef", ref == null ? "" : ref));
     }
 
-    /** 结果定位只存引用，不复制正文。 */
-    private String extractResultRef(Map<String, Object> result, long runId) {
+    /** 结果定位只存引用，不复制正文；按能力区分引用类型（切片 11 起支持后台任务等更多操作）。 */
+    private String extractResultRef(Map<String, Object> result, long runId, String capabilityKey) {
         Object data = result == null ? null : result.get("data");
-        if (data instanceof Map<?, ?> m) {
-            Object id = m.get("id");
-            if (id == null && m.get("note") instanceof Map<?, ?> n) id = n.get("id");
-            if (id != null) return "note:" + id;
-        }
         Map<?, ?> payload = data instanceof Map<?, ?> m ? m : result;
-        if (payload != null && payload.get("planId") != null) return "plan:" + payload.get("planId");
-        if (payload != null && payload.get("createdIds") instanceof List<?> ids) {
+        if (payload == null) return null;
+        String cap = capabilityKey == null ? "" : capabilityKey;
+        if (payload.get("runId") != null) return "tutor-run:" + payload.get("runId");
+        if (cap.startsWith("tutor.") && payload.get("id") != null) return "tutor-batch:" + payload.get("id");
+        if (payload.get("planId") != null) return "plan:" + payload.get("planId");
+        if (payload.get("createdIds") instanceof List<?> ids) {
             return "question-import:" + runId + "?created=" + ids.size();
+        }
+        Object id = payload.get("id");
+        if (id == null && payload.get("note") instanceof Map<?, ?> n) id = n.get("id");
+        if (id != null) {
+            if (cap.startsWith("note.") || cap.isEmpty()) return "note:" + id;
+            if (cap.startsWith("kb.doc.")) return "kb-doc:" + id;
+            if (cap.startsWith("memory.")) return "memory:" + id;
+            return "id:" + id;
         }
         return null;
     }
@@ -330,7 +349,11 @@ public class AiRunService {
                 throw new BizException(400, c.error() == null ? "确认失败：" + c.status() : c.error());
             }
             AiRunScenario scenario = scenarioOf(runId);
-            AiRunScenario.StepDef def = defOf(scenario, str(step.get("step_key")));
+            AiRunScenario.StepDef staticDef = defOf(scenario, str(step.get("step_key")));
+            // 动态能力写步骤的真实能力键已在首次预演前落库；确认路径据此还原，确保结果引用按能力分类
+            String storedCap = step.get("capability_key") == null ? null : str(step.get("capability_key"));
+            AiRunScenario.StepDef def = storedCap == null || storedCap.isBlank()
+                    ? staticDef : new AiRunScenario.StepDef(staticDef.key(), storedCap, staticDef.write());
             Map<String, Object> args = scenario.buildWriteArgs(ctx(runId, uid, auth, scenario), def);
             try {
                 executeIntent(runId, uid, auth, stepId, def, intentId, c.confirmationToken(), args,

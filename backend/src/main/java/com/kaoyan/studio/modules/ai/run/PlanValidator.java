@@ -49,6 +49,17 @@ public class PlanValidator {
             if (s.key() == null || s.key().isBlank()) throw new BizException(400, "存在未命名步骤");
             if (!seen.add(s.key())) throw new BizException(400, "步骤键重复：" + s.key());
             if (!s.write()) continue;
+            if (s.capabilityKey() == null || s.capabilityKey().isBlank()) {
+                if (scenario.allowedDynamicCapabilities().isEmpty()) {
+                    throw new BizException(400, "写步骤缺少能力键：" + s.key());
+                }
+                for (String dynamicKey : scenario.allowedDynamicCapabilities()) {
+                    if (registry.find(dynamicKey) == null) {
+                        throw new BizException(400, "场景声明的动态能力未注册：" + dynamicKey);
+                    }
+                }
+                continue;
+            }
             Capability cap = s.capabilityKey() == null ? null : registry.find(s.capabilityKey());
             if (cap == null) {
                 throw new BizException(400, "计划包含未注册能力：" + s.capabilityKey());
@@ -59,6 +70,18 @@ public class PlanValidator {
         }
         validateResources(context);
         return steps;
+    }
+
+    /** 动态写步骤解析出能力键后再次校验：必须在场景声明的白名单内、已注册、当前账号有权限。 */
+    public void validateDynamicWrite(AiRunScenario scenario, String capabilityKey, Collection<String> auth) {
+        if (scenario == null || capabilityKey == null || !scenario.allowedDynamicCapabilities().contains(capabilityKey)) {
+            throw new BizException(400, "该场景不允许执行能力：" + capabilityKey);
+        }
+        Capability cap = registry.find(capabilityKey);
+        if (cap == null) throw new BizException(400, "计划包含未注册能力：" + capabilityKey);
+        if (!allowed(cap, auth)) {
+            throw new BizException(403, "当前账号缺少该计划所需权限（" + String.join(" / ", cap.perms()) + "）");
+        }
     }
 
     /** 写步骤执行前再次校验参数 Schema（模型生成的草稿也可能不合法）。 */

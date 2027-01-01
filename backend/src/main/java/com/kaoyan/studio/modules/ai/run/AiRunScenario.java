@@ -3,6 +3,7 @@ package com.kaoyan.studio.modules.ai.run;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 注册场景契约：模型只能提出「在哪个注册场景里运行」，不能自造 kind、步骤或能力。
@@ -27,6 +28,22 @@ public interface AiRunScenario {
 
     /** 写步骤参数构造：从上游输出与页面上下文得到能力入参。 */
     Map<String, Object> buildWriteArgs(RunContext ctx, StepDef step);
+
+    /**
+     * 动态写步骤允许解析出的能力键白名单（切片 11：Copilot「执行操作」按模型解析结果选择受限操作）。
+     * 返回空集合表示本场景所有写步骤必须在 {@link #steps()} 中静态声明 capabilityKey。
+     */
+    default Set<String> allowedDynamicCapabilities() {
+        return Set.of();
+    }
+
+    /**
+     * 解析写步骤最终执行的能力键：默认取静态声明；动态场景（capabilityKey 为 null 的写步骤）
+     * 可据此从上游只读输出中解析能力键，运行时仍必须通过 {@link PlanValidator#validateDynamicWrite} 白名单/权限校验。
+     */
+    default String resolveWriteCapability(RunContext ctx, StepDef step) {
+        return step.capabilityKey();
+    }
 
     /**
      * @param key          步骤键（evidence/draft/save）

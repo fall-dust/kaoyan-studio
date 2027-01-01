@@ -90,6 +90,7 @@ class AiRunRuntimeContractMySqlTest {
     private PlanValidator planValidator;
     private IntentRouter router;
     private StudioUserDetailsService userDetailsService;
+    private TutorService tutorServiceMock;
 
     private long qAlice1;
     private long qAlice2;
@@ -151,11 +152,15 @@ class AiRunRuntimeContractMySqlTest {
                 mock(KbSearchService.class), mock(KbSourceExtractor.class), mock(MemoryService.class),
                 mock(SharePackService.class), guard, undoService);
         executor = new CapabilityExecutor(registry, jdbc);
+        tutorServiceMock = mock(TutorService.class);
+        registry.setTutorService(tutorServiceMock);
         schemaValidator = new CapabilitySchemaValidator(om);
         intents = new ActionIntentService(jdbc, registry, executor, schemaValidator, om);
         planValidator = new PlanValidator(registry, schemaValidator);
         router = new IntentRouter(List.of(new CopilotNoteDraftScenario(retriever, gateway, jdbc, om),
-                new CopilotExplainScenario(gateway, jdbc), new CopilotEvidenceScenario(retriever)));
+                new CopilotExplainScenario(gateway, jdbc), new CopilotEvidenceScenario(retriever),
+                new CopilotActionScenario(gateway, jdbc, om, registry, planValidator),
+                new CopilotBackgroundTaskScenario()));
         userDetailsService = new StudioUserDetailsService(jdbc);
     }
 
@@ -592,6 +597,71 @@ class AiRunRuntimeContractMySqlTest {
         assertEquals(0, count("SELECT COUNT(*) FROM studio_note WHERE uid='alice'"));
         // 只解释 + 检索依据都不应新增模型调用（检索依据无模型调用），模型台账仍只有 explain 一条
         assertEquals(1, count("SELECT COUNT(*) FROM studio_ai_model_call_ledger WHERE uid='alice' AND purpose='COPILOT'"));
+    }
+
+    // ==================== 10. 切片 11：Copilot「执行操作」/「发起后台任务」 ====================
+
+    @Test
+    void copilotActionModePlansConfirmsAndSavesNoteWithDynamicCapability() throws Exception {
+        when(engine.callRich(any(), anyString(), anyString(), anyList(), anyBoolean())).thenReturn(
+                new AiEngine.RichChatResult("{\"operation\":\"note.create.confirmed\",\"args\":{\"title\":\"调度对比\","
+                                + "\"contentMd\":\"FCFS 与 RR 对比正文\",\"questionIds\":[999]},\"summary\":\"保存调度对比笔记\"}",
+                        null, "stop", false, "mock-model"));
+        AiRunService runs = service(Runnable::run);
+        Map<String, Object> ctx = new HashMap<>();
+        ctx.put("question", "把这段内容保存为笔记：FCFS 与 RR 对比正文");
+        ctx.put("questionIds", List.of(qAlice1));
+        RunHandle h = runs.create("alice", ALICE_AUTH, CopilotActionScenario.KIND, null, "执行操作", ctx, "action-idem-1", false);
+        assertEquals(AiRunState.WAITING_CONFIRM, h.state(), "动态能力写步骤同样必须经过 L2 确认暂停");
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_note WHERE uid='alice'"), "确认前不得保存笔记");
+
+        Map<String, Object> detail = runs.detail("alice", h.runId());
+        Map<String, Object> planOut = stepOutput(detail, "plan");
+        assertEquals("note.create.confirmed", planOut.get("capabilityKey"));
+        Map<?, ?> plannedArgs = (Map<?, ?>) planOut.get("args");
+        List<?> plannedQids = (List<?>) plannedArgs.get("questionIds");
+        assertEquals(1, plannedQids.size(), "执行操作保存笔记的题目关联只取页面上下文");
+        assertEquals(qAlice1, ((Number) plannedQids.get(0)).longValue());
+        Map<String, Object> execStep = stepOf(detail, "execute");
+        assertEquals("note.create.confirmed", execStep.get("capabilityKey"), "解析后的动态能力键必须落库供审计");
+        assertEquals("WAITING_CONFIRM", execStep.get("state"));
+
+        String argsHash = String.valueOf(execStep.get("argsHash"));
+        Map<String, Object> confirmed = runs.confirm("alice", ALICE_AUTH, h.runId(), argsHash, false);
+        assertEquals("SUCCESS", confirmed.get("state"));
+        String ref = String.valueOf(confirmed.get("resultRef"));
+        assertTrue(ref.startsWith("note:"), "执行操作结果引用按能力分类为 note:<id>：" + ref);
+        Map<String, Object> note = jdbc.queryForMap("SELECT title, content_md FROM studio_note WHERE uid='alice'");
+        assertEquals("调度对比", note.get("title"));
+        assertTrue(String.valueOf(note.get("content_md")).contains("FCFS 与 RR 对比正文"));
+    }
+
+    @Test
+    void copilotBackgroundTaskStartsTutorTaskOnlyAfterConfirmAndReusesTaskCenter() {
+        when(tutorServiceMock.startRun(eq(qAlice1), any())).thenReturn(
+                Map.of("runId", 77, "state", "RUNNING", "scope", "single", "model", "mock-model"));
+        AiRunService runs = service(Runnable::run);
+        Map<String, Object> ctx = new HashMap<>();
+        ctx.put("question", "重点讲解时间片轮转");
+        ctx.put("questionIds", List.of(qAlice1));
+        RunHandle h = runs.create("alice", ALICE_AUTH, CopilotBackgroundTaskScenario.KIND, null, "发起后台任务", ctx, "bg-idem-1", false);
+        assertEquals(AiRunState.WAITING_CONFIRM, h.state(), "发起 AI 精讲后台任务必须经 L2 确认");
+        verify(tutorServiceMock, never()).startRun(anyLong(), any());
+
+        Map<String, Object> detail = runs.detail("alice", h.runId());
+        Map<String, Object> startStep = stepOf(detail, "start");
+        assertEquals("tutor.start", startStep.get("capabilityKey"));
+        assertEquals("WAITING_CONFIRM", startStep.get("state"));
+        Map<?, ?> preview = (Map<?, ?>) stepOutput(detail, "start").get("preview");
+        assertTrue(String.valueOf(preview.get("summary")).contains("1 道题"), String.valueOf(preview.get("summary")));
+
+        String argsHash = String.valueOf(startStep.get("argsHash"));
+        Map<String, Object> confirmed = runs.confirm("alice", ALICE_AUTH, h.runId(), argsHash, false);
+        assertEquals("SUCCESS", confirmed.get("state"));
+        verify(tutorServiceMock).startRun(eq(qAlice1), any());
+        assertEquals("tutor-run:77", confirmed.get("resultRef"), "后台任务结果引用指向单题精讲运行，供任务中心打开结果");
+        assertEquals(0, count("SELECT COUNT(*) FROM studio_ai_model_call_ledger WHERE uid='alice' AND run_id=" + h.runId()),
+                "发起后台任务模式本身只负责入队，不额外调用模型");
     }
 
     // ==================== 辅助 ====================

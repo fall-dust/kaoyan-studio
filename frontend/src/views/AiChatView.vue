@@ -321,8 +321,8 @@ function scrollBottom() {
 // 同一 AI 工作台承接页面上下文与统一计划 / 引用 / 确认 / 结果卡；写操作只在后端 ActionIntent 确认后发生。
 const route = useRoute()
 const appStore = useAppStore()
-type CopilotMode = 'draft' | 'explain' | 'evidence'
-const COPILOT_MODES: CopilotMode[] = ['draft', 'explain', 'evidence']
+type CopilotMode = 'draft' | 'explain' | 'evidence' | 'action' | 'bg'
+const COPILOT_MODES: CopilotMode[] = ['draft', 'explain', 'evidence', 'action', 'bg']
 const requestedMode = String(route.query.mode || '')
 const workMode = ref<'chat' | CopilotMode>(
   COPILOT_MODES.includes(requestedMode as CopilotMode)
@@ -366,6 +366,24 @@ const COPILOT_MODE_META: Record<CopilotMode, CopilotModeMeta> = {
     footerHint: '保存使用 L2 能力 note.create.confirmed，确认前不落库',
     busyText: '创建笔记草稿运行失败',
   },
+  action: {
+    kind: 'copilot_action',
+    title: '执行操作',
+    hint: '受控链路：解析操作 → 白名单/权限校验 → 确认（L2）→ 幂等执行 → 回执（模型只提议，不直接写库）',
+    questionPlaceholder: '操作指令（如：把以下内容保存为笔记：…；修改笔记 12 的标题为…；新建知识文档…；记住我晚上效率更高）',
+    submit: '解析操作',
+    footerHint: '仅支持保存笔记 / 修改笔记 / 新建知识文档 / 记住一条记忆；保存笔记的题目关联只取上方页面上下文题目 ID',
+    busyText: '创建执行操作运行失败',
+  },
+  bg: {
+    kind: 'copilot_background_task',
+    title: '发起后台任务',
+    hint: '受控链路：校验上下文题目 → 确认发起（L2）→ 后台任务中心跟踪进度 / 取消 / 结果',
+    questionPlaceholder: '任务要求（可选，如：重点讲解时间片轮转；留空按默认 AI 精讲）',
+    submit: '准备发起任务',
+    footerHint: '1 道题发起单题 AI 精讲，多道题发起批量 AI 精讲；确认后入队，进度与取消在后台任务中心',
+    busyText: '创建后台任务运行失败',
+  },
 }
 const modeMeta = computed<CopilotModeMeta>(() =>
   COPILOT_MODE_META[workMode.value === 'chat' ? 'draft' : workMode.value])
@@ -397,8 +415,53 @@ function stepByKey(key: string) {
 const evidenceOut = computed<Record<string, any>>(() => stepByKey('evidence')?.output || {})
 const explainOut = computed<Record<string, any>>(() => stepByKey('explain')?.output || {})
 const draftOut = computed<Record<string, any>>(() => stepByKey('draft')?.output || {})
-const saveStep = computed(() => stepByKey('save'))
+const planOut = computed<Record<string, any>>(() => stepByKey('plan')?.output || {})
+const prepOut = computed<Record<string, any>>(() => stepByKey('prepare')?.output || {})
 const waitConfirmStep = computed(() => activeRun.value?.steps?.find(s => s.state === 'WAITING_CONFIRM') || null)
+const waitConfirmKey = computed(() => String(waitConfirmStep.value?.capabilityKey || ''))
+const confirmTitle = computed(() =>
+  waitConfirmKey.value === 'tutor.start' ? '发起后台任务确认卡（需你确认才会入队）' : '保存确认卡（需你确认才会写入）')
+const confirmButtonLabel = computed(() => {
+  if (waitConfirmKey.value === 'tutor.start') return '确认发起任务'
+  if (waitConfirmKey.value === 'note.create.confirmed' || activeRun.value?.kind === 'copilot_note_draft') return '确认保存笔记'
+  return '确认执行'
+})
+const confirmQuestionIdsText = computed(() => {
+  const ids = activeRun.value?.context?.questionIds
+  if (Array.isArray(ids) && ids.length) return ids.join(', ')
+  return draftQuestionIds.value.join(', ')
+})
+const resultRefSafe = computed(() => String(activeRun.value?.resultRef || ''))
+const resultCardTitle = computed(() => {
+  const ref = resultRefSafe.value
+  if (ref.startsWith('tutor-run:')) return '已发起 AI 精讲后台任务'
+  if (ref.startsWith('tutor-batch:')) return '已发起批量 AI 精讲后台任务'
+  if (ref.startsWith('note:')) return '笔记已保存'
+  if (ref.startsWith('kb-doc:')) return '知识文档已创建'
+  if (ref.startsWith('memory:')) return '记忆已保存'
+  if (ref.startsWith('plan:')) return '学习计划已生效'
+  if (ref.startsWith('question-import:')) return '题目导入完成'
+  return '操作已完成'
+})
+const resultAction = computed<{ label: string; run: () => void } | null>(() => {
+  const ref = resultRefSafe.value
+  if (ref.startsWith('note:')) return { label: '查看笔记', run: () => router.push('/notes') }
+  if (ref.startsWith('kb-doc:')) {
+    const id = ref.slice('kb-doc:'.length)
+    return { label: '查看知识文档', run: () => router.push(`/kb/docs/${id}`) }
+  }
+  if (ref.startsWith('tutor-run:')) {
+    const qid = Number(activeRun.value?.context?.questionIds?.[0] || 0)
+    if (qid > 0) return { label: '查看 AI 精讲', run: () => appStore.openTutorTask(qid) }
+    return null
+  }
+  if (ref.startsWith('tutor-batch:')) {
+    const bid = Number(ref.slice('tutor-batch:'.length))
+    if (bid > 0) return { label: '查看批次详情', run: () => appStore.openTaskBatch(bid) }
+    return null
+  }
+  return null
+})
 
 function removeQuestionChip(id: number) {
   const rest = draftQuestionIds.value.filter(x => x !== id)
@@ -407,6 +470,14 @@ function removeQuestionChip(id: number) {
 
 function stepLabel(key: string) {
   const kind = activeRun.value?.kind
+  if (kind === 'copilot_action') {
+    if (key === 'plan') return '1. 解析操作意图'
+    if (key === 'execute') return '2. 确认并执行操作'
+  }
+  if (kind === 'copilot_background_task') {
+    if (key === 'prepare') return '1. 校验题目上下文'
+    if (key === 'start') return '2. 确认发起后台任务'
+  }
   if (key === 'explain') return '1. 生成解释'
   if (key === 'evidence') return kind === 'copilot_evidence' ? '1. 检索依据' : '1. 查依据'
   if (key === 'draft') return '2. 生成笔记草稿'
@@ -489,7 +560,9 @@ async function loadRun(id: number, quiet = false) {
 async function startCopilotRun() {
   const mode: CopilotMode = workMode.value === 'chat' ? 'draft' : workMode.value
   const meta = COPILOT_MODE_META[mode]
-  if (!draftQuestion.value.trim()) { message.warning('请填写题目或主题内容'); return }
+  if (mode === 'bg') {
+    if (!draftQuestionIds.value.length) { message.warning('发起后台任务需至少一道本人题目 ID（可点击「带入当前上下文题目」）'); return }
+  } else if (!draftQuestion.value.trim()) { message.warning('请填写题目或主题内容'); return }
   if (mode === 'draft' && !draftQuestionIds.value.length) { message.warning('生成笔记草稿需至少关联一道本人题目 ID'); return }
   runBusy.value = true
   try {
@@ -503,7 +576,7 @@ async function startCopilotRun() {
       // 检索依据模式的目的就是查知识库，不受对话页知识库开关影响；其余模式遵循开关
       knowledgeEnabled: mode === 'evidence' ? true : useKnowledge.value,
     }
-    if (mode === 'draft') context.questionIds = draftQuestionIds.value
+    if (mode === 'draft' || mode === 'action' || mode === 'bg') context.questionIds = draftQuestionIds.value
     const h = await aiRunV2Api.create({
       kind: meta.kind,
       title: draftTitle.value.trim() || undefined,
@@ -514,7 +587,7 @@ async function startCopilotRun() {
     router.replace({ query: { ...route.query, mode, runId: String(h.runId) } })
     appStore.refreshBackgroundTasks().catch(() => {})
     if (activeRun.value.state === 'FAILED') message.error(activeRun.value.error || '运行失败，可重试')
-    else if (activeRun.value.state === 'WAITING_CONFIRM') message.info('草稿已生成，请确认后保存')
+    else if (activeRun.value.state === 'WAITING_CONFIRM') message.info(mode === 'bg' ? '已生成任务预览，请确认后发起' : '已生成执行方案，请确认后继续')
     else if (isRunTerminal(activeRun.value.state)) appStore.refreshBackgroundTasks().catch(() => {})
     else scheduleRunPoll()
   } catch (e: any) {
@@ -530,8 +603,8 @@ async function confirmDraftRun() {
   try {
     const d = await aiRunV2Api.confirm(activeRun.value.runId, String(waitConfirmStep.value.argsHash || ''))
     activeRun.value = d
-    if (d.state === 'SUCCESS') message.success('笔记已保存，可在结果卡查看')
-    else if (d.state === 'FAILED') message.error(d.error || '保存失败，可重试')
+    if (d.state === 'SUCCESS') message.success(resultCardTitle.value || '操作已完成')
+    else if (d.state === 'FAILED') message.error(d.error || '执行失败，可重试')
     else scheduleRunPoll()
   } catch (e: any) {
     message.error(e?.message || '确认执行失败')
@@ -651,6 +724,8 @@ onUnmounted(stopRunPoll)
             <NButton size="tiny" :type="workMode === 'explain' ? 'primary' : 'default'" secondary @click="openCopilotMode('explain')">只解释</NButton>
             <NButton size="tiny" :type="workMode === 'evidence' ? 'primary' : 'default'" secondary @click="openCopilotMode('evidence')">检索依据</NButton>
             <NButton size="tiny" :type="workMode === 'draft' ? 'primary' : 'default'" secondary @click="openCopilotMode('draft')">笔记草稿 Copilot</NButton>
+            <NButton size="tiny" :type="workMode === 'action' ? 'primary' : 'default'" secondary @click="openCopilotMode('action')">执行操作</NButton>
+            <NButton size="tiny" :type="workMode === 'bg' ? 'primary' : 'default'" secondary @click="openCopilotMode('bg')">发起后台任务</NButton>
           </NSpace>
           <template v-if="workMode === 'chat'">
             <span class="muted-sm" style="white-space:nowrap">对话上下文：</span>
@@ -680,19 +755,20 @@ onUnmounted(stopRunPoll)
               <strong>{{ modeMeta.title }}</strong>
               <NSpace size="small">
                 <NButton v-if="activeRun" size="tiny" quaternary @click="resetDraftForNew">新建任务</NButton>
-                <NButton v-if="workMode === 'draft'" size="tiny" secondary @click="importContextIntoDraft">带入当前上下文题目</NButton>
+                <NButton v-if="workMode === 'draft' || workMode === 'action' || workMode === 'bg'" size="tiny" secondary @click="importContextIntoDraft">带入当前上下文题目</NButton>
               </NSpace>
             </div>
             <NSpace vertical size="small">
               <NInput v-model:value="draftTitle" size="small" :placeholder="workMode === 'draft' ? '笔记标题（可选，留空由 AI 生成）' : '任务标题（可选）'" />
-              <NInput v-model:value="draftQuestion" size="small" :placeholder="modeMeta.questionPlaceholder" />
-              <div v-if="workMode === 'draft'">
-                <NInput v-model:value="draftQuestionIdsText" size="small" placeholder="关联本人题目 ID（必填，逗号分隔，如 283, 291）" />
+              <NInput v-if="workMode === 'action' || workMode === 'bg'" v-model:value="draftQuestion" type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" size="small" :placeholder="modeMeta.questionPlaceholder" />
+              <NInput v-else v-model:value="draftQuestion" size="small" :placeholder="modeMeta.questionPlaceholder" />
+              <div v-if="workMode === 'draft' || workMode === 'action' || workMode === 'bg'">
+                <NInput v-model:value="draftQuestionIdsText" size="small" :placeholder="workMode === 'bg' ? '待精讲本人题目 ID（必填，逗号分隔，如 283, 291）' : '关联本人题目 ID（保存笔记必填，逗号分隔，如 283, 291）'" />
                 <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">
                   <NTag v-for="id in draftQuestionIds" :key="id" size="tiny" closable type="success" :bordered="false" @close="removeQuestionChip(id)">
                     题目 #{{ id }}
                   </NTag>
-                  <span v-if="!draftQuestionIds.length" class="muted-sm">尚未关联题目 · 关联题目只取页面上下文，不采信模型生成的 ID</span>
+                  <span v-if="!draftQuestionIds.length" class="muted-sm">尚未关联题目 · 题目 ID 只取页面上下文，不采信模型生成的 ID</span>
                 </div>
               </div>
               <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
@@ -769,32 +845,59 @@ onUnmounted(stopRunPoll)
               </div>
             </div>
 
-            <!-- 统一确认卡 -->
-            <div v-if="activeRun.state === 'WAITING_CONFIRM' && saveStep" class="dc-card paper-card dc-confirm">
+            <!-- 执行操作：模型只做操作规划，尚未执行 -->
+            <div v-if="activeRun.kind === 'copilot_action' && planOut.capabilityKey" class="dc-card paper-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+                <strong>操作规划（仅规划，尚未执行）</strong>
+                <NTag size="tiny" :bordered="false">{{ planOut.capabilityKey }}</NTag>
+              </div>
+              <p style="margin:4px 0 0;font-size:13px">{{ planOut.summary }}</p>
+              <p class="muted-sm" style="margin:6px 0 0">
+                能力：{{ planOut.capabilityTitle || planOut.capabilityKey }}；需要确认的操作会在下方确认卡暂停，确认前不落库。
+              </p>
+            </div>
+
+            <!-- 发起后台任务：任务预览（尚未入队） -->
+            <div v-if="activeRun.kind === 'copilot_background_task' && prepOut.count" class="dc-card paper-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+                <strong>将发起的后台任务</strong>
+                <NTag size="tiny" :bordered="false">{{ prepOut.taskType === 'batch' ? '批量 AI 精讲' : '单题 AI 精讲' }}</NTag>
+              </div>
+              <p style="margin:4px 0 0;font-size:13px">题目：{{ (prepOut.questionIds || []).join(', ') }}（共 {{ prepOut.count }} 题）</p>
+              <p v-if="prepOut.feedback" class="muted-sm" style="margin:6px 0 0">任务要求：{{ prepOut.feedback }}</p>
+            </div>
+
+            <!-- 统一确认卡（按能力动态展示：保存笔记 / 发起后台任务等 L2 操作） -->
+            <div v-if="activeRun.state === 'WAITING_CONFIRM' && waitConfirmStep" class="dc-card paper-card dc-confirm">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-                <strong>保存确认卡（需你确认才会写入）</strong>
+                <strong>{{ confirmTitle }}</strong>
                 <NTag size="tiny" type="warning" :bordered="false">L2 风险</NTag>
               </div>
               <p style="margin:8px 0 4px;font-size:13px">
-                {{ saveStep.output?.preview?.summary || '将 AI 生成的笔记草稿保存为本人笔记' }}
+                {{ waitConfirmStep.output?.preview?.summary || (waitConfirmKey === 'tutor.start' ? '将发起 AI 精讲后台任务' : '将执行该操作') }}
               </p>
               <p class="muted-sm" style="margin:0 0 10px">
-                关联题目：{{ draftQuestionIds.length ? draftQuestionIds.join(', ') : String(activeRun.context?.questionIds || '') }}（仅取页面上下文）
+                {{ waitConfirmKey === 'tutor.start'
+                  ? `待处理题目：${confirmQuestionIdsText || '—'}（确认后进入后台任务中心，可随时取消）`
+                  : `关联题目：${confirmQuestionIdsText || '—'}（仅取页面上下文）` }}
               </p>
               <NSpace size="small">
-                <NButton type="primary" size="small" :loading="runBusy" @click="confirmDraftRun">确认保存笔记</NButton>
+                <NButton type="primary" size="small" :loading="runBusy" @click="confirmDraftRun">{{ confirmButtonLabel }}</NButton>
                 <NButton size="small" quaternary :loading="runBusy" @click="cancelDraftRun">取消</NButton>
               </NSpace>
             </div>
 
             <!-- 结果卡 -->
             <div v-if="activeRun.resultRef && (activeRun.state === 'SUCCESS' || activeRun.state === 'PARTIAL')" class="dc-card paper-card">
-              <div style="display:flex;justify-content:space-between;align-items:center">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
                 <div>
-                  <strong>{{ activeRun.state === 'PARTIAL' ? '部分完成（存在未撤销影响）' : '笔记已保存' }}</strong>
+                  <strong>{{ activeRun.state === 'PARTIAL' ? '部分完成（存在未撤销影响）' : resultCardTitle }}</strong>
                   <span class="muted-sm" style="margin-left:8px">结果引用 {{ activeRun.resultRef }}</span>
                 </div>
-                <NButton size="small" type="primary" @click="router.push('/notes')">查看结果</NButton>
+                <NSpace size="small">
+                  <NButton v-if="workMode === 'bg'" size="small" secondary @click="appStore.refreshBackgroundTasks()">刷新任务中心</NButton>
+                  <NButton v-if="resultAction" size="small" type="primary" @click="resultAction.run()">{{ resultAction.label }}</NButton>
+                </NSpace>
               </div>
             </div>
             <div v-else-if="activeRun.state === 'CANCELLED'" class="muted-sm" style="font-size:12px">

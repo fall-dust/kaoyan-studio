@@ -31,7 +31,13 @@ public class IntentRouter {
             Map.entry("evidence", "copilot_evidence"),
             Map.entry("依据", "copilot_evidence"),
             Map.entry("检索依据", "copilot_evidence"),
-            Map.entry("查依据", "copilot_evidence"));
+            Map.entry("查依据", "copilot_evidence"),
+            Map.entry("action", CopilotActionScenario.KIND),
+            Map.entry("操作", CopilotActionScenario.KIND),
+            Map.entry("执行操作", CopilotActionScenario.KIND),
+            Map.entry("后台任务", CopilotBackgroundTaskScenario.KIND),
+            Map.entry("发起后台任务", CopilotBackgroundTaskScenario.KIND),
+            Map.entry("精讲任务", CopilotBackgroundTaskScenario.KIND));
 
     private final Map<String, AiRunScenario> scenarios;
 
