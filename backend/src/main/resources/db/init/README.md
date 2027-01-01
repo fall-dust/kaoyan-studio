@@ -50,6 +50,7 @@ SOURCE backend/src/main/resources/db/init/02-seed.sql;
 - 快照自校验实测（2027-01-01，独立沙箱 MySQL `127.0.0.1:13307` 全新 datadir，导入 5.673 s）：`01-schema.sql` + `02-seed.sql` 空库导入后端（V89 快照，`kaoyan`）为 **85 张业务表 / 976 列 / 407 个索引字段项（263 个索引）/ 42 个外键 / 8 个 CHECK**，`studio_flyway_schema_history` 仅 1 行 `('89','BASELINE',success=1)`，业务表除种子四表外全空、无 `AUTO_INCREMENT=n` 残留；种子侧 4 角色 / 15 权限 / 39 条角色-权限 / 1 条系统参数（`account.cancel.cooling-days=3`）。
 - 快照版本间对账（同一实例导入 `HEAD^` 的 V88 快照为 `kaoyan_v88` 逐表逐列逐索引对比）：表集合完全相同（均 85 张，无增删表），结构差异**恰好**是 V89 的 10 个租约列（`studio_ai_chat_session` 4 列、`studio_tutor_run` 3 列、`studio_tutor_batch` 3 列，零删除列）与 3 个索引（5 个索引字段项：`idx_acs_stream_lease` 1 项、`idx_tutor_run_lease` / `idx_tutor_batch_lease` 各 2 项），列类型/可空/默认值/字符集逐列一致；V88 侧实测 966 列 / 402 个索引字段项，与上一段记录口径吻合。
 - 生产库升级预演（2027-01-01，独立沙箱，生产 3306 只读 dump 未改动）：生产库当前 `BASELINE` 之后的最高成功版本 **86**（76 条历史记录、77 张业务表 / 846 列 / 361 个索引字段项 / 41 外键 / 8 CHECK，1838 题 / 1791 条题库归属 / 73 条精讲 run / 10 个 AI 会话 / 9 账号），导入沙箱后依次执行 V87（0.503 s）+ V88（0.569 s）+ V89（1.233 s）成功，结果为 **85 张业务表 / 976 列 / 407 个索引字段项 / 42 外键 / 8 CHECK**，与 V89 空库快照**逐表逐列（含列序）逐索引逐外键逐 CHECK 零差异**——证明存量真实数据不会阻塞 V87–V89 升级。注：本节 V86 历史记录里的「856 列」含 `studio_flyway_schema_history` 自身 10 列，V87 起改用「仅业务表」口径（846 列），两处均正确、不可直接相减比较。
+- 生产库已落库（2027-01-01 16:38，单实例重启触发 Flyway）：V87 / V88 / V89 `success=1`（79 / 114 / 372 ms），生产库现为 **85 张业务表 / 976 列 / 407 个索引字段项 / 42 外键 / 14 个租约列**，业务数据量未变，`/api/health` 200 且 owner 登录成功；升级前全量备份在 `运行数据/kaoyan-studio/backups/V87-V89升级前-20270101-1637/`。执行细节见 `docs/ha-production.md` §2.3。
 
 ## 最近一次同步（2027-01-01，V87 → V88）
 

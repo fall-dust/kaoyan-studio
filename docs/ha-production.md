@@ -1,6 +1,6 @@
 # 多节点与生产高可用运维手册及实测报告（切片 5）
 
-> 文档对应 schema 基线 **V89**（Flyway `BASELINE 89`）。代码能力、配置样例、演练脚本均已入仓；**当前用户正在运行的生产实例仍为单机部署**（后端 `127.0.0.1:8788`、前端 `:5180`、MySQL `:3306`，生产库由用户自行重启后端触发 Flyway 升级）。本切片全部演练在独立沙箱（MySQL `13307` / `13308` / `13311`、Spring Boot `18789` / `18790`、LB `18800`、假模型 `19099`）完成，未触碰生产库与生产端口，未 push、未部署。
+> 文档对应 schema 基线 **V89**（Flyway `BASELINE 89`）。代码能力、配置样例、演练脚本均已入仓；**当前用户正在运行的生产实例仍为单机部署**（后端 `127.0.0.1:8788`、前端 `:5180`、MySQL `:3306`）。**生产库已于 2027-01-01 16:38 由单实例重启落库，Flyway 由 V86 升至 V89**（升级前全量备份 `运行数据/kaoyan-studio/backups/V87-V89升级前-20270101-1637/kaoyan-2027-01-01-163739.sql`，39,162,742 字节 / sha256 `8f64f82b…`；V87/V88/V89 执行耗时 79 / 114 / 372 ms，均 `success=1`；重启后 `/api/health` 200、owner 登录与资料更新成功，见 §2.3 升级执行记录）。本切片全部演练在独立沙箱（MySQL `13307` / `13308` / `13311`、Spring Boot `18789` / `18790`、LB `18800`、假模型 `19099`）完成，未触碰生产库与生产端口，未 push、未部署。
 >
 > **结论纪律**：只把本次真实演练通过的项写入已达成结论；本机未演练或当前架构未达成的项逐条列在「边界与未演练清单」，不冒充达成。
 
@@ -76,6 +76,14 @@ V89 只新增可空租约列和索引，不改旧列语义，Flyway 升级本身
 4. 不要让「V89 之前代码」与「V89 代码」长期混跑并同时重启旧节点。
 
 **生产库升级预演实测（2027-01-01，独立沙箱 13307，未触碰生产 3306）**：把当前生产库（`studio_flyway_schema_history` 最高成功版本 **86**，76 条历史记录；77 张业务表 / 846 列 / 361 个索引字段项 / 41 外键 / 8 CHECK；1838 题、1791 条题库归属、73 条精讲 run、10 个 AI 会话、9 个账号）以 `mysqldump --single-transaction`（39.2 MB，1.056 s）只读快照导入沙箱，再按 Flyway 顺序逐段执行 `V87__ai_run_runtime.sql`（0.503 s）、`V88__learning_loop_trace_eval.sql`（0.569 s）、`V89__multinode_coordination.sql`（1.233 s，总迁移 2.305 s）：升级后为 **85 张业务表 / 976 列 / 407 个索引字段项 / 42 外键 / 8 CHECK**，与 `db/init/01-schema.sql`（V89 快照）空库导入结果**逐表、逐列（含列序 ordinal_position）、逐索引、逐外键、逐 CHECK 零差异**（`structure_diff_tables=0`，无仅存于任一侧的表）。即生产存量数据不会让 V87–V89 的建表/加列/建索引失败，重启后 Flyway 升级路径可用；V89 前后结构差异仅 10 个租约列 + 3 个索引。预演库与沙箱实例在验证后已删除。
+
+**生产升级执行记录（2027-01-01 16:37–16:38，按 §2.3 顺序落地）**：
+
+1. 升级前检查：`flyway` 最高成功版本 86、失败记录 0；`studio_tutor_run` 无 `RUNNING`（仅 SUCCESS 61 / FAILED 7 / CANCELLED 5）、`studio_tutor_batch` 无 `RUNNING`/`PENDING`；`/api/health` 200、前端 5180 200 —— 满足「先确认无在跑精讲」的前置条件。
+2. 全量备份：`tools/backup-mysql.ps1` → `运行数据/kaoyan-studio/backups/V87-V89升级前-20270101-1637/kaoyan-2027-01-01-163739.sql`（39,162,742 字节，sha256 `8f64f82b5390b3df443946b913454756d8a867fd1de7987472b3b2bbf64a1c42`）。注意：`kaoyan` 账号无 `RELOAD`/`FLUSH_TABLES`，`-RecordBinlogPosition`（`FLUSH TABLES`）会报 1227，升级前备份不要带该开关。
+3. 单实例重启落库：`tools/start-backend.ps1 -Port 8788`（旧进程停止 → 新 jar 启动 8.485 s）。Flyway 依次执行 V87 / V88 / V89，`execution_time` 分别为 79 / 114 / 372 ms，三条均 `success=1`；日志仅有 MySQL「Integer display width is deprecated」无害 WARN，无 ERROR。
+4. 升级后核验：库内 85 张业务表 / 976 列 / 407 个索引字段项 / 42 外键 / 14 个租约列；业务数据量未变（1838 题 / 1791 条题库归属 / 73 条精讲 run / 10 个 AI 会话）；`/api/health` 200、经前端 5180 代理亦 200；审计日志显示 owner `auth.login success` + `profile.update` 成功（新 jar 下真实登录与写入可用）。
+5. 边界：三份迁移均为纯 DDL（`DELETE/DROP/TRUNCATE/UPDATE` 行数 0），不删改业务数据；本次为单实例升级，多节点滚动顺序（先单实例落库再扩实例）尚未在真实多机执行。
 
 ### 2.4 MySQL 连接入口与连接池核算
 
