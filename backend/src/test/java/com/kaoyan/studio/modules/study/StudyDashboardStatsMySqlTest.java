@@ -198,6 +198,63 @@ class StudyDashboardStatsMySqlTest {
                 "B 没有任何 2013 真题作答扩展题时不能继承 A 的真题统计");
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void sourceYearsStayConsistentWithPaperFirstBrushAfterSealedBatchRegrade() {
+        as(uidA);
+        jdbc.update("INSERT INTO studio_user_subject(uid, code, name, sort_order) VALUES (?,?,?,10)",
+                uidA, "408", "408 测试科目");
+
+        // 3 道 2009 真题：首刷整卷会话（已封存）每题 2/2，合计 6/6 = 100%
+        long q1 = createQ("2009 真题一", "408", "模块甲", "ds", "极限", "{\"exam\":{\"year\":2009,\"kind\":\"PAST\"}}", 2);
+        long q2 = createQ("2009 真题二", "408", "模块甲", "ds", "极限", "{\"exam\":{\"year\":2009,\"kind\":\"PAST\"}}", 2);
+        long q3 = createQ("2009 真题三", "408", "模块乙", "ds", "导数", "{\"exam\":{\"year\":2009,\"kind\":\"PAST\"}}", 2);
+        answer(uidA, q1, 2, 2, 1, null);
+        answer(uidA, q2, 2, 2, 1, null);
+        answer(uidA, q3, 2, 2, 1, null);
+        long vPaper = view(uidA, "2009 年 408 试卷", List.of(q1, q2, q3));
+        session(uidA, vPaper, "2009 年 408 试卷 · 首刷", "FIRST", 6, 6, List.of(q1, q2, q3));
+
+        // 封存后在无视图的局部小会话/错题复现里把 q2、q3 重判为 0：只覆盖全局 answer_record 投影，
+        // 封存整卷快照不变（生产 2009 年 81% vs 85% 分叉的复现）。
+        answer(uidA, q2, 0, 2, 0, "局部重判错误");
+        answer(uidA, q3, 0, 2, 0, "局部重判错误");
+
+        // 另一道 2010 来源题：没有任何整卷首刷会话，只有作答投影，应回退当前判分（1/2 = 50%）
+        long q4 = createQ("2010 来源题", "408", "模块甲", "ds", "极限", "{\"exam\":{\"year\":2010,\"kind\":\"PAST\"}}", 2);
+        answer(uidA, q4, 1, 2, 0, null);
+
+        Map<String, Object> d = dashboardOf("408");
+        Map<String, Object> examStats = (Map<String, Object>) d.get("examStats");
+        List<Map<String, Object>> tracks = (List<Map<String, Object>>) examStats.get("tracks");
+        Map<String, Object> t408 = tracks.stream().filter(t -> "408".equals(t.get("subjectCode"))).findFirst().orElseThrow();
+
+        Map<Integer, Map<String, Object>> byYear = new LinkedHashMap<>();
+        for (Map<String, Object> y : (List<Map<String, Object>>) t408.get("sourceYears")) {
+            byYear.put(((Number) y.get("year")).intValue(), y);
+        }
+
+        Map<String, Object> y2009 = byYear.get(2009);
+        assertNotNull(y2009, "2009 来源年份必须存在");
+        assertEquals(100.0, ((Number) y2009.get("scoreRate")).doubleValue(), 0.01,
+                "封存后局部重判不得把来源年份掌握度从首刷 100% 拉低");
+        assertEquals(6.0, ((Number) y2009.get("got")).doubleValue(), 0.01);
+        assertEquals(6.0, ((Number) y2009.get("full")).doubleValue(), 0.01);
+        assertEquals(3L, num(y2009.get("snapshotCount")), "2009 三题全部走首刷封存快照");
+        assertEquals(0L, num(y2009.get("projectionCount")));
+
+        Map<String, Object> y2010 = byYear.get(2010);
+        assertNotNull(y2010, "无整卷会话的零散来源题仍需保留");
+        assertEquals(50.0, ((Number) y2010.get("scoreRate")).doubleValue(), 0.01, "无快照时回退当前判分投影");
+        assertEquals(0L, num(y2010.get("snapshotCount")));
+        assertEquals(1L, num(y2010.get("projectionCount")));
+
+        List<Map<String, Object>> paperYears = (List<Map<String, Object>>) t408.get("paperYears");
+        assertEquals(1, paperYears.size());
+        assertEquals(100.0, ((Number) paperYears.get(0).get("scoreRate")).doubleValue(), 0.01,
+                "来源年份图与整卷首刷图在整卷年份上必须一致");
+    }
+
     private record ApiResultWrapper(Map<String, Object> body) {}
 
     private Map<String, Object> dashboardOf(String scope) {

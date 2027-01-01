@@ -151,6 +151,10 @@ const examEmptyHint = computed(() => {
   if (examViewMode.value === 'paper') return '当前科目暂无已完成首刷判卷的整张真题记录；完成一套真题首刷后，这里会按年份展示整卷得分率'
   return '当前科目暂无带 exam 标记的真题题目；可在题目「扩展字段 JSON」标记 meta.exam（如 {"exam":{"year":2013,"kind":"PAST"}}）后自动纳入'
 })
+/** 两个视图的口径说明：来源年份图与整卷首刷图在整卷真题上必须同源一致，避免封存后重判导致分叉 */
+const examAxisHint = computed(() => examViewMode.value === 'source'
+  ? '来源年份按真题整卷首刷封存快照聚合，与「真题整卷首刷」同源；未进整卷的来源题按当前判分投影 · 纵轴为得分率（0–100%）'
+  : '整卷首刷封存成绩（同卷优先已封存批次） · 纵轴为得分率（0–100%）')
 
 function fmtDuration(secRaw: any): string {
   const sec = Math.max(0, Math.round(Number(secRaw) || 0))
@@ -246,7 +250,14 @@ function renderCharts() {
           formatter: (params: any) => {
             const r = sy[params?.[0]?.dataIndex]
             if (!r) return ''
-            return `<b>${r.year} 年来源题</b><br/>已判 ${r.gradedCount}/${r.questionCount} 题 · 实得分 ${r.got}/${r.full} 分<br/>得分率：${r.scoreRate != null ? r.scoreRate + '%' : '尚未判分'}`
+            const snapN = Number(r.snapshotCount || 0)
+            const projN = Number(r.projectionCount || 0)
+            const sourceLine = snapN > 0
+              ? (projN > 0
+                ? `<br/>首刷封存快照 ${snapN} 题 · 其余 ${projN} 题按当前判分投影`
+                : '<br/>口径：真题整卷首刷封存快照，与「真题整卷首刷」同源')
+              : '<br/>口径：当前判分投影（无整卷首刷记录的来源题）'
+            return `<b>${r.year} 年来源题</b><br/>已判 ${r.gradedCount}/${r.questionCount} 题 · 实得分 ${r.got}/${r.full} 分${sourceLine}<br/>得分率：${r.scoreRate != null ? r.scoreRate + '%' : '尚未判分'}`
           },
         },
         grid,
@@ -603,7 +614,7 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
           <div class="st-exam-trend">
             <div class="st-subbar">
               <SegmentedSlider :model-value="examViewMode" :items="examModeItems" @update:model-value="onExamModeChange" />
-              <span class="muted-sm">纵轴统一为得分率（0–100%）</span>
+              <span class="muted-sm st-exam-hint">{{ examAxisHint }}</span>
             </div>
             <div v-show="examViewMode === 'source' ? (activeExamTrack?.sourceYears || []).length : subjectPaperYears.length" :ref="setEl('examTrend')" class="st-chart" style="height:300px" />
             <div v-if="examViewMode === 'source' ? !(activeExamTrack?.sourceYears || []).length : !subjectPaperYears.length" class="st-exam-empty">
@@ -809,6 +820,8 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); resizeObserv
 .st-mock-box { min-width: 0; }
 .st-subbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; font-size: 12px; }
 .st-subbar b { color: var(--ink-primary); font-size: 13px; }
+.st-exam-hint { min-width: 0; text-align: right; line-height: 1.6; }
+@media (max-width: 1100px) { .st-exam-hint { flex-basis: 100%; text-align: left; } }
 .st-mock-list { display: flex; flex-direction: column; gap: 8px; max-height: 300px; overflow-y: auto; }
 .st-mock-row { background: color-mix(in srgb, var(--ink-primary) 3.5%, transparent); border-radius: 8px; padding: 9px 11px; transition: background var(--dur-base) ease, transform var(--dur-base) var(--ease-out); }
 .st-mock-row:hover { background: var(--brand-soft); transform: translateY(-1px); }

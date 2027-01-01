@@ -44,6 +44,8 @@ public class ExamPastPaperStatsService {
     private static class SourceAgg {
         long questions;
         long graded;
+        /** 由真题整卷首刷封存快照计分的题数（与 paperYears 同口径）。 */
+        long snapshot;
         BigDecimal got = BigDecimal.ZERO;
         BigDecimal full = BigDecimal.ZERO;
     }
@@ -58,7 +60,8 @@ public class ExamPastPaperStatsService {
      *              过滤放在整卷纯度与首刷聚合完成之后，绝不按科目裁剪会话明细行而破坏分子分母。
      */
     public ExamBundle bundle(String uid, OwnershipGuard.SqlCondition visC, String scope) {
-        // 1. 题目来源年份掌握度（按题当前判分投影，每题一行不重复计数）
+        // 1. 题目来源年份掌握度：优先取真题整卷首刷封存快照（与 paperYears 同源，见 paperSnapByQid），
+        //    未进入任何真题整卷首刷会话的来源题才回退当前判分投影；每题一行不重复计数。
         String visSql = visC != null && visC.sql() != null && !visC.sql().isBlank() ? " AND " + visC.sql() : "";
         Object[] visArgs = visC != null ? visC.args().toArray() : new Object[0];
         List<Object> qArgs = new ArrayList<>();
@@ -73,28 +76,16 @@ public class ExamPastPaperStatsService {
                         "WHERE q.meta_json IS NOT NULL AND JSON_EXTRACT(q.meta_json, '$.exam') IS NOT NULL" + visSql,
                 qArgs.toArray());
 
+        // 来源年份聚合在整卷会话分类完成后执行：需要先用入选的首刷整卷会话构建封存快照映射。
         Map<String, Map<Integer, SourceAgg>> sourceBySubject = new LinkedHashMap<>();
-        for (Map<String, Object> r : pastRows) {
-            CleanExam ce = readCleanExam(r.get("examJson"));
-            if (ce == null || !"PAST".equals(ce.kind())) continue;
-            String sc = str(r.get("subjectCode"));
-            if (sc.isEmpty()) continue;
-            SourceAgg agg = sourceBySubject.computeIfAbsent(sc, k -> new LinkedHashMap<>())
-                    .computeIfAbsent(ce.year(), k -> new SourceAgg());
-            agg.questions++;
-            if (r.get("recQid") != null && r.get("got") != null) {
-                agg.graded++;
-                agg.got = agg.got.add(dec(r.get("got")));
-                agg.full = agg.full.add(r.get("recMax") != null ? dec(r.get("recMax")) : dec(r.get("qMax")));
-            }
-        }
 
         // 2. 已判整卷会话：按卷内题目的 exam 标签纯度分类（真题整卷 / 预测模拟卷 / 其余一般视图）
         List<Map<String, Object>> flat = jdbc.queryForList(
                 "SELECT s.id AS sessionId, s.view_id AS viewId, s.kind AS sessionKind, s.sealed AS sealed, " +
                         "s.total_score AS earned, s.max_score AS fullScore, " +
                         "COALESCE(s.submitted_at, s.updated_at) AS gradedAt, v.name AS viewName, " +
-                        "si.question_id AS qid, q.subject_code AS subjectCode, " +
+                        "si.question_id AS qid, si.got_score AS itemGot, si.max_score AS itemMax, " +
+                        "q.subject_code AS subjectCode, " +
                         "JSON_EXTRACT(q.meta_json, '$.exam') AS examJson " +
                         "FROM studio_study_session s JOIN studio_view_def v ON v.id=s.view_id " +
                         "LEFT JOIN studio_study_session_item si ON si.session_id=s.id " +
@@ -188,6 +179,50 @@ public class ExamPastPaperStatsService {
             }
         }
 
+        // 2.1 真题整卷首刷封存快照：与 paperYears 共用 bestFirstPastByView 的入选结果
+        //     （同 view 优先已封存、再比 sessionId；跨视图重复题目按同一优先级去重）。
+        Map<Long, BigDecimal[]> paperSnapByQid = new HashMap<>();
+        List<Map<String, Object>> paperWinners = new ArrayList<>(bestFirstPastByView.values());
+        paperWinners.sort((a, b) -> {
+            int c = Long.compare(num(b.get("_sealed")), num(a.get("_sealed")));
+            return c != 0 ? c : Long.compare(num(b.get("sessionId")), num(a.get("sessionId")));
+        });
+        for (Map<String, Object> p : paperWinners) {
+            long sid = num(p.get("sessionId"));
+            for (Map<String, Object> r : bySession.getOrDefault(sid, List.of())) {
+                Object qidObj = r.get("qid");
+                Object itemGot = r.get("itemGot");
+                if (qidObj == null || itemGot == null) continue;
+                paperSnapByQid.putIfAbsent(num(qidObj),
+                        new BigDecimal[]{ dec(itemGot), r.get("itemMax") == null ? null : dec(r.get("itemMax")) });
+            }
+        }
+
+        // 2.2 题目来源年份掌握度：首刷整卷快照优先，零散来源题回退当前判分投影；每题一行不重复计数。
+        for (Map<String, Object> r : pastRows) {
+            CleanExam ce = readCleanExam(r.get("examJson"));
+            if (ce == null || !"PAST".equals(ce.kind())) continue;
+            String sc = str(r.get("subjectCode"));
+            if (sc.isEmpty()) continue;
+            SourceAgg agg = sourceBySubject.computeIfAbsent(sc, k -> new LinkedHashMap<>())
+                    .computeIfAbsent(ce.year(), k -> new SourceAgg());
+            agg.questions++;
+            BigDecimal[] snap = paperSnapByQid.get(num(r.get("id")));
+            if (snap != null && snap[0] != null) {
+                // 封存后在其它局部会话（错题/研习/小卷）重判只会覆盖全局 answer_record 投影，
+                // 不得让「来源年份掌握度」与「真题整卷首刷」分叉。
+                agg.graded++;
+                agg.snapshot++;
+                agg.got = agg.got.add(snap[0]);
+                agg.full = agg.full.add(snap[1] != null ? snap[1] : dec(r.get("qMax")));
+            } else if (r.get("recQid") != null && r.get("got") != null) {
+                // 未进入任何真题整卷首刷会话的来源题：回退当前判分投影，保留零散来源题覆盖。
+                agg.graded++;
+                agg.got = agg.got.add(dec(r.get("got")));
+                agg.full = agg.full.add(r.get("recMax") != null ? dec(r.get("recMax")) : dec(r.get("qMax")));
+            }
+        }
+
         // 组装 tracks（科目按「我的科目」排序，再补上字典外科目）
         Map<String, String> subjectNames = new LinkedHashMap<>();
         Map<String, Integer> subjectOrder = new HashMap<>();
@@ -221,6 +256,8 @@ public class ExamPastPaperStatsService {
                 row.put("year", y);
                 row.put("questionCount", a.questions);
                 row.put("gradedCount", a.graded);
+                row.put("snapshotCount", a.snapshot);
+                row.put("projectionCount", a.graded - a.snapshot);
                 row.put("got", a.got);
                 row.put("full", a.full);
                 row.put("scoreRate", rate(a.got, a.full));

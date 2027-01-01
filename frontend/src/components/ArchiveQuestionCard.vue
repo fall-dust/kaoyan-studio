@@ -955,8 +955,11 @@ function onHeaderClick() { emit('toggle') }
 @media (max-width: 1180px) { .aq-split { grid-template-columns: minmax(0, 1fr); } .aq-mod-col { border-left: none !important; border-top: 1px solid var(--border-soft); } .aq-stem-col, .aq-mod-col { height: auto; max-height: var(--aq-col-h); } }
 .aq-stem-col { box-sizing: border-box; display: flex; flex-direction: column; height: auto; max-height: var(--aq-col-h); min-height: 0; padding: 14px 18px; border-right: 1px dashed var(--border-soft); min-width: 0; }
 .aq-stem-col > .aq-col-title { flex-shrink: 0; }
-.aq-stem-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior-y: auto; padding-right: 4px; }
-.aq-answer-foot { flex-shrink: 0; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--border-soft); }
+/* 题干区始终保留可用视口：flex 基线 0 但给最小高度，长作答不得把题干容器压成一条缝 */
+.aq-stem-scroll { flex: 1 1 0; min-height: clamp(132px, 22vh, 260px); overflow-y: auto; overscroll-behavior-y: auto; padding-right: 4px; }
+/* 作答脚区可收缩，内部长作答块自行限高滚动，避免 flex-shrink:0 时把题干区吃光 */
+.aq-answer-foot { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--border-soft); }
+.aq-answer-foot > div:first-child { min-height: 0; }
 .aq-col-title { font-size: 12.5px; font-weight: 700; color: var(--brand); margin-bottom: 10px; display: flex; justify-content: space-between; }
 .aq-stem-md { padding-bottom: 8px; }
 
@@ -980,14 +983,15 @@ function onHeaderClick() { emit('toggle') }
 .opt-tag.mine { background: var(--st-mine-bg); color: var(--st-mine-text); border: 1px solid var(--st-mine-border); }
 .opt-tag.right { background: var(--st-right-bg); color: var(--st-right-text); border: 1px solid var(--st-right-border); }
 
-.my-ans-box { margin-top: 12px; background: var(--paper-bg); border-radius: 8px; padding: 9px 12px; font-size: 13px; }
+/* 只读作答原文可能极长（AI 还原/多小问解答）：只设 max-height 随内容自适应，超高后在块内滚动，不挤压题干 */
+.my-ans-box { margin-top: 12px; background: var(--paper-bg); border-radius: 8px; padding: 9px 12px; font-size: 13px; max-height: clamp(96px, 26vh, 240px); overflow-y: auto; overscroll-behavior: contain; }
 .aq-reanswer-bar { margin: 6px 0 8px; padding: 6px 10px; border-radius: 8px; font-size: 12px; line-height: 1.5; color: var(--brand); background: var(--brand-soft); border: 1px solid var(--brand-border); }
 .my-ans-label { font-weight: 600; color: var(--ink-secondary); font-size: 12px; margin-bottom: 2px; }
 .drill-box { margin-top: 14px; padding: 12px; border-radius: 10px; background: var(--brand-soft); border: 1px dashed var(--brand); }
 .drill-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .drill-res { margin-top: 8px; font-size: 13px; font-weight: 600; }
 .drill-res.ok { color: var(--st-right-text); } .drill-res.no { color: var(--st-wrong-text); }
-.aq-stem-ops { display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.aq-stem-ops { display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; flex-shrink: 0; }
 
 /* 右列双区胶囊标签 */
 .aq-mod-col { box-sizing: border-box; display: flex; flex-direction: column; height: auto; max-height: var(--aq-col-h); min-height: 0; min-width: 0; border-left: 0; }
