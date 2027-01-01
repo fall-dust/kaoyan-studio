@@ -120,14 +120,15 @@ Docker 不可用时可直接跑 jar + systemd + 系统 Nginx：
 
 ## 7. 验证状态（哪些实测过，哪些没有）
 
-真机验证靠 `.github/workflows/deploy-build.yml` 这条 CI 闸门：每次 push 到 `main`，GitHub 托管 runner（带 Docker 的真实 Linux）把整套东西从零跑一遍，分两个 job——
+真机验证靠 `.github/workflows/deploy-build.yml` 这条 CI 闸门：每次 push 到 `main`，GitHub 托管 runner（带 Docker 的真实 Linux）把整套东西从零跑一遍，分三个 job——
 
 - `build-and-smoke`：两个镜像真构建、`compose up` 真拉起、`db` 容器 entrypoint 真导入 `db/init`，再逐项断言库结构/健康检查/经 Nginx 的登录链路；
-- `bootstrap-smoke`：直接跑用户会执行的 `bash deploy/docker/bootstrap.sh`，验证「脚本自己生成密钥 + 一条命令拉起 + 幂等重跑不换密码」。
+- `bootstrap-smoke`：直接跑用户会执行的 `bash deploy/docker/bootstrap.sh`，验证「脚本自己生成密钥 + 一条命令拉起 + 幂等重跑不换密码」；
+- `nginx-tls-smoke`：用自签证书起一个 `nginx:1.27-alpine`，验证 HTTPS 变体配置的语法与握手（`nginx -t`、HTTP/2、HSTS、80→https 301）。
 
 run 记录：`https://github.com/fall-dust/kaoyan-studio/actions/workflows/deploy-build.yml`。
 
-最近一次全绿：run `53121411450`（commit `ecb24df`），`build-and-smoke` 169s、`bootstrap-smoke` 129s，两个 job 里除 `if: failure()` 的诊断步骤外全部执行成功。
+最近一次全绿：run `53124232214`（commit `df30dcc`），`build-and-smoke` 135s、`bootstrap-smoke` 123s、`nginx-tls-smoke` 14s，除 `if: failure()` 的诊断步骤外全部执行成功。
 
 | 项 | 状态 | 依据 |
 | --- | --- | --- |
