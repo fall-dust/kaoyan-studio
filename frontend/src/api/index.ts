@@ -494,6 +494,79 @@ export const aiActionV2Api = {
   inspect: (intentId: number) => apiGet<Record<string, any>>(`/api/ai/v2/actions/intents/${intentId}`),
 }
 
+// AI 运行 V2：持久化受控 DAG、事件游标恢复、确认令牌写步骤（切片 3）
+export type AiRunState =
+  | 'DRAFT' | 'PLANNING' | 'WAITING_CONFIRM' | 'WAITING_INPUT' | 'RUNNING'
+  | 'SUCCESS' | 'FAILED' | 'PARTIAL' | 'CANCELLED'
+
+export interface AiRunHandle {
+  runId: number
+  kind: string
+  uid: string
+  state: AiRunState
+  projection?: 'RUNNING' | 'SUCCESS' | 'FAILED' | 'PARTIAL'
+  progress: number
+  currentStep?: string
+  resultRef?: string
+  error?: string
+  version: number
+  partial: boolean
+}
+
+export interface AiRunStepView {
+  ord: number
+  key: string
+  capabilityKey: string | null
+  state: 'PENDING' | 'RUNNING' | 'WAITING_CONFIRM' | 'SUCCESS' | 'FAILED' | 'SKIPPED'
+  intentId: number | null
+  argsHash: string
+  attempts: number
+  error: string | null
+  output: Record<string, any> | null
+}
+
+export interface AiRunDetail extends AiRunHandle {
+  title: string
+  context: Record<string, any>
+  traceId?: string
+  retrievalId?: string | null
+  createdAt?: string
+  finishedAt?: string
+  steps: AiRunStepView[]
+}
+
+export interface AiRunEventItem {
+  id: number
+  type: string
+  payload: Record<string, any>
+  createdAt?: string
+}
+
+export interface AiRunEventsPage {
+  events: AiRunEventItem[]
+  nextSince: number
+  state: AiRunState
+  progress: number
+}
+
+export const aiRunV2Api = {
+  create: (data: {
+    kind?: string
+    intent?: string
+    title?: string
+    context?: Record<string, any>
+    idempotencyKey?: string
+  }) => apiPost<AiRunHandle>('/api/ai/v2/runs', data),
+  detail: (id: number) => apiGet<AiRunDetail>(`/api/ai/v2/runs/${id}`),
+  // since 为上一批最后一条事件 id（全局自增游标），断线后从 nextSince 继续
+  events: (id: number, since = 0) => apiGet<AiRunEventsPage>(`/api/ai/v2/runs/${id}/events`, { since }),
+  confirm: (id: number, argsHash: string) =>
+    apiPost<AiRunDetail>(`/api/ai/v2/runs/${id}/confirm`, { argsHash }),
+  cancel: (id: number) => apiPost<AiRunHandle>(`/api/ai/v2/runs/${id}/cancel`),
+  retry: (id: number, allowUnknownRetry = false) =>
+    apiPost<AiRunHandle>(`/api/ai/v2/runs/${id}/retry`, allowUnknownRetry ? { allowUnknownRetry: true } : {}),
+}
+
 // 知识库 V2：混合检索、异步同步任务与引用重新鉴权（切片 2）
 export type KnowledgeStatus =
   | 'READY' | 'NO_EVIDENCE' | 'DEGRADED_LEXICAL' | 'UNAVAILABLE' | 'NO_PERMISSION' | 'DISABLED'

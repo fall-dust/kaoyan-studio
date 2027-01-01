@@ -1,10 +1,10 @@
 -- 考研书斋（kaoyan-studio）数据库基线结构快照  [01-schema.sql]
 -- ----------------------------------------------------------------------------
--- 对应 Flyway 版本：V86（由生产库 69 张 studio_* 业务表 + V85 新增 2 张 + V86 新增 6 张 + studio_flyway_schema_history 导出）
+-- 对应 Flyway 版本：V87（69 张基线业务表 + V85 新增 2 张 + V86 新增 6 张 + V87 新增 3 张 = 80 张业务表，外加 studio_flyway_schema_history）
 -- 用途：全新空库首次建表（一键导入），替代从 V1 起逐版执行历史迁移脚本。
 -- 说明：
---   1. 本文件末尾写入 Flyway baseline 记录（version = 86），
---      后端启动时 Flyway 会跳过 V1..V86，后续新增的 V87+ 迁移仍会正常执行。
+--   1. 本文件末尾写入 Flyway baseline 记录（version = 87），
+--      后端启动时 Flyway 会跳过 V1..V87，后续新增的 V88+ 迁移仍会正常执行。
 --   2. 仅包含表结构，不包含任何业务数据、账号、密钥或上传文件；
 --      自增计数器（AUTO_INCREMENT=n）已剔除，避免空库带上生产库的行数痕迹；
 --      系统角色/权限种子见同目录 02-seed.sql；owner 账号由后端首次启动按
@@ -1981,9 +1981,77 @@ CREATE TABLE `studio_kb_retrieval_item` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------
--- Flyway 基线记录（对应 V86 快照；后续 V87+ 迁移会在此之后继续执行）
+-- V87（切片 3）：持久化 AI 运行时 —— 运行主表、步骤表与事件流
+-- ----------------------------
+CREATE TABLE `studio_ai_run` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `uid` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `kind` varchar(48) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '注册场景键：copilot_note_draft 等（模型不能自造 kind）',
+  `purpose` varchar(24) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'COPILOT' COMMENT '模型网关用途（AiModelGateway PURPOSES）',
+  `title` varchar(200) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `state` varchar(24) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'DRAFT' COMMENT 'DRAFT/PLANNING/WAITING_CONFIRM/RUNNING/SUCCESS/FAILED/PARTIAL/CANCELLED',
+  `plan_json` json DEFAULT NULL COMMENT 'PlanValidator 校验后的受控计划（步骤/能力/参数契约）',
+  `context_json` json DEFAULT NULL COMMENT 'resourceRefs 与页面上下文（经允许清单与脱敏）',
+  `progress` int NOT NULL DEFAULT '0',
+  `current_step` varchar(60) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `error_msg` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `cancel_requested` tinyint(1) NOT NULL DEFAULT '0',
+  `partial` tinyint(1) NOT NULL DEFAULT '0',
+  `result_ref` varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '结果定位（如 note:id），不复制正文',
+  `trace_id` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `retrieval_id` char(32) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '知识检索台账（引用重新鉴权）',
+  `worker_id` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `lease_until` datetime(3) DEFAULT NULL,
+  `heartbeat_at` datetime(3) DEFAULT NULL,
+  `attempts` int NOT NULL DEFAULT '0',
+  `schema_version` int NOT NULL DEFAULT '1' COMMENT 'Worker 不认识的版本不执行',
+  `idempotency_key` varchar(128) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  `finished_at` datetime(3) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_air_uid_idem` (`uid`,`idempotency_key`),
+  KEY `idx_air_uid_state` (`uid`,`state`,`created_at`),
+  KEY `idx_air_lease` (`state`,`lease_until`),
+  KEY `idx_air_trace` (`trace_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI 持久化运行（全站 Copilot 的运行事实源）';
+
+CREATE TABLE `studio_ai_run_step` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `run_id` bigint NOT NULL,
+  `ord` int NOT NULL DEFAULT '0',
+  `step_key` varchar(48) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '注册场景内的步骤键（evidence/draft/save 等）',
+  `capability_key` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '经 CapabilityRegistry 执行时的能力键（只读步骤可为空）',
+  `args_hash` char(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '规范化参数 SHA-256（与 ActionIntent.args_hash 对齐）',
+  `state` varchar(24) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING/RUNNING/WAITING_CONFIRM/SUCCESS/FAILED/SKIPPED',
+  `intent_id` bigint DEFAULT NULL COMMENT '写入类步骤冻结的 ActionIntent（确认令牌与幂等回放）',
+  `input_ref` varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '输入引用（上游步骤输出或资源 ref）',
+  `output_json` json DEFAULT NULL COMMENT '输出摘要（草稿正文等大对象不落审计，只落引用与统计）',
+  `attempts` int NOT NULL DEFAULT '0',
+  `error_msg` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `started_at` datetime(3) DEFAULT NULL,
+  `finished_at` datetime(3) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_airs_run_ord` (`run_id`,`ord`),
+  KEY `idx_airs_run_state` (`run_id`,`state`),
+  KEY `idx_airs_intent` (`intent_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI 运行步骤（受控 DAG 的逐步事实）';
+
+CREATE TABLE `studio_ai_run_event` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `run_id` bigint NOT NULL,
+  `type` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'STATE/STEP/ERROR/RESULT/LOG',
+  `payload_json` json DEFAULT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  KEY `idx_aire_run` (`run_id`,`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI 运行事件流（GET /events?since=事件id 断线恢复）';
+
+-- ----------------------------
+-- Flyway 基线记录（对应 V87 快照；后续 V88+ 迁移会在此之后继续执行）
 -- ----------------------------
 INSERT INTO `studio_flyway_schema_history`
   (`installed_rank`, `version`, `description`, `type`, `script`, `checksum`, `installed_by`, `installed_on`, `execution_time`, `success`)
 VALUES
-  (1, '86', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);
+  (1, '87', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);

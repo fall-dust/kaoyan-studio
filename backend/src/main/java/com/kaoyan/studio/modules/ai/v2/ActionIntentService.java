@@ -99,11 +99,18 @@ public class ActionIntentService {
         // 同一幂等键：已执行直接回放结果（响应丢失后重试也能确认真实状态），未执行复用同一意图
         Map<String, Object> existing = one(SEL + "uid=? AND idempotency_key=?", uid, idem);
         if (existing != null) {
-            if (existing.get("exec_status") != null) {
+            if ("EXECUTED".equals(str(existing.get("exec_status")))) {
                 return new Outcome(ExecStatus.ALREADY_EXECUTED, longVal(existing.get("id")),
                         str(existing.get("args_hash")), idem, intVal(existing.get("risk")), false,
                         jsonMap(existing.get("preview_json")), jsonMap(existing.get("exec_result_json")),
                         null, null, timeVal(existing.get("expires_at")), str(existing.get("undo_batch_code")));
+            }
+            if (existing.get("exec_status") != null) {
+                return new Outcome(ExecStatus.FAILED, longVal(existing.get("id")),
+                        str(existing.get("args_hash")), idem, intVal(existing.get("risk")), false,
+                        jsonMap(existing.get("preview_json")), jsonMap(existing.get("exec_result_json")),
+                        "该幂等键对应的意图此前执行失败，请使用新幂等键重新预演", null,
+                        timeVal(existing.get("expires_at")), null);
             }
             return intentView(existing, cap);
         }
@@ -184,12 +191,22 @@ public class ActionIntentService {
         long id = longVal(row.get("id"));
         String key = str(row.get("capability_key"));
 
-        // 幂等：已执行直接回放，绝不重跑业务写入
+        // 幂等：已成功执行直接回放结果，绝不重跑业务写入；
+        // 若历史尝试已失败（exec_status=FAILED），如实返回 FAILED，绝不谎报 ALREADY_EXECUTED 成功。
         String execStatus = str(row.get("exec_status"));
-        if (execStatus != null) {
+        if ("EXECUTED".equals(execStatus)) {
             return new Outcome(ExecStatus.ALREADY_EXECUTED, id, str(row.get("args_hash")),
                     str(row.get("idempotency_key")), intVal(row.get("risk")), false,
                     jsonMap(row.get("preview_json")), jsonMap(row.get("exec_result_json")), null, null,
+                    timeVal(row.get("expires_at")), str(row.get("undo_batch_code")));
+        }
+        if (execStatus != null) {
+            Map<String, Object> prevResult = jsonMap(row.get("exec_result_json"));
+            Object err = prevResult == null ? null : prevResult.get("error");
+            return new Outcome(ExecStatus.FAILED, id, str(row.get("args_hash")),
+                    str(row.get("idempotency_key")), intVal(row.get("risk")), false,
+                    jsonMap(row.get("preview_json")), prevResult,
+                    err == null ? "该意图此前的执行已失败，请重新预演" : String.valueOf(err), null,
                     timeVal(row.get("expires_at")), str(row.get("undo_batch_code")));
         }
 

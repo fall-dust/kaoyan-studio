@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { NBadge, NButton, NCheckbox, NPopconfirm, NPopover, NProgress, NSelect, NSpace, NTag, useMessage } from 'naive-ui'
+import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { backgroundTaskApi } from '@/api'
 import AppIcon from '@/components/AppIcon.vue'
 
+const router = useRouter()
 const appStore = useAppStore()
 const message = useMessage()
 const cancellingKey = ref('')
@@ -20,6 +22,7 @@ const kindOptions = [
   { label: '自动核对', value: 'daily_auto_check' },
   { label: '单题精讲', value: 'tutor_run' },
   { label: '批量精讲', value: 'tutor_batch' },
+  { label: 'AI 运行', value: 'ai_run' },
 ]
 
 // 面板列表按「类型/状态」向服务端拉取：筛选在 SQL 内完成，不会受全局最近 20 条窗口影响
@@ -88,6 +91,10 @@ function openResult(task: any) {
     task.seen = true
     backgroundTaskApi.markSeen({ kind: task.kind, taskId: String(task.taskId) }).catch(() => { task.seen = false })
   }
+  if (task.kind === 'ai_run') {
+    router.push({ path: '/ai/chat', query: { mode: 'draft', runId: String(task.taskId) } })
+    return
+  }
   appStore.openTaskResult(task)
 }
 
@@ -106,6 +113,9 @@ async function retryTask(task: any) {
       appStore.openTaskResult({ ...task, seen: true })
     } else if (task.kind === 'tutor_batch') {
       message.success(`已重新提交 ${res?.retriedCount || ''} 道失败题目`)
+    } else if (task.kind === 'ai_run') {
+      message.success('已重试 AI 运行（已成功的步骤不会重跑）')
+      router.push({ path: '/ai/chat', query: { mode: 'draft', runId: String(task.taskId) } })
     } else {
       message.success('已重新提交自动核对任务')
     }
@@ -270,7 +280,7 @@ async function clearRecent() {
           </div>
         </div>
       </div>
-      <div v-else class="bg-empty-sm">{{ recentLoading ? '加载中…' : ((kindFilter || failedOnly) ? '当前筛选条件下没有记录' : '暂无最近完成的四类任务记录') }}</div>
+      <div v-else class="bg-empty-sm">{{ recentLoading ? '加载中…' : ((kindFilter || failedOnly) ? '当前筛选条件下没有记录' : '暂无最近完成的后台任务记录') }}</div>
       <div v-if="hasMoreRecent" class="bg-more-recent">
         <NButton size="tiny" quaternary :loading="recentLoading" @click="loadMore">加载更多（最多 50 条）</NButton>
       </div>

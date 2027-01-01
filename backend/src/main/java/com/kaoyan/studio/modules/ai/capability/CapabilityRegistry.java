@@ -138,6 +138,24 @@ public class CapabilityRegistry {
                         "questionIds", args.get("questionIds")))),
                 null));
 
+        // 切片 3：AI 运行保存笔记草稿必须走显式确认卡。note.create 是 L1（preview 即签发令牌、
+        // 状态直接 CONFIRMED），若被 AI 运行复用，用户确认时 confirm 会因非 PENDING 被拒。
+        // 故注册 L2 包装能力：executor 复用同一个 NoteService.save，仅风险口径不同、强制走确认卡。
+        reg(new Capability("note.create.confirmed", "保存 AI 笔记草稿（需确认）",
+                "将 AI 生成的笔记草稿保存为本人笔记，必须关联至少一道题目；保存前需用户确认",
+                List.of(PermissionCatalog.STUDY_SELF), 2,
+                params("title", "string", "contentMd", "string!", "questionIds", "array!"),
+                args -> noteService.save(new LinkedHashMap<>(Map.of(
+                        "title", str(args, "title") == null ? "" : str(args, "title"),
+                        "contentMd", str(args, "contentMd") == null ? "" : str(args, "contentMd"),
+                        "questionIds", args.get("questionIds")))),
+                args -> {
+                    int n = args.get("questionIds") instanceof List<?> l ? l.size() : 0;
+                    String title = str(args, "title");
+                    return Map.of("summary", "新建 1 篇本人笔记，关联 " + n + " 道题目",
+                            "title", title == null ? "" : title);
+                }));
+
         reg(new Capability("note.update", "修改笔记",
                 "修改本人已有笔记的标题、正文或关联题目",
                 List.of(PermissionCatalog.STUDY_SELF), 1,

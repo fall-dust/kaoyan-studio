@@ -204,6 +204,10 @@ public class AccountCancelService {
         // V85（切片 1）：冻结意图与模型调用台账同属本人私有派生数据，注销时一并清理
         del(counts, "studio_ai_action_intent", "uid=?", uid);
         del(counts, "studio_ai_model_call_ledger", "uid=?", uid);
+        // V87（切片 3）：持久化 AI 运行及其步骤/事件同属本人私有派生数据，按依赖顺序先清子表再清主表
+        del(counts, "studio_ai_run_event", "run_id IN (SELECT id FROM studio_ai_run WHERE uid=?)", uid);
+        del(counts, "studio_ai_run_step", "run_id IN (SELECT id FROM studio_ai_run WHERE uid=?)", uid);
+        del(counts, "studio_ai_run", "uid=?", uid);
         del(counts, "studio_question", "uid=?", uid);
         del(counts, "studio_bank", "uid=?", uid);
         del(counts, "studio_bank_group", "uid=?", uid);

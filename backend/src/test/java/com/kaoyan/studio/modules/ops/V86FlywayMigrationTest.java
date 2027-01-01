@@ -83,10 +83,10 @@ class V86FlywayMigrationTest {
                 while (rs.next()) {
                     rows++;
                     assertEquals(1, rs.getInt("success"));
-                    assertEquals("86", rs.getString("version"));
+                    assertEquals("87", rs.getString("version"));
                     assertEquals("BASELINE", rs.getString("type"));
                 }
-                assertEquals(1, rows, "BASELINE 86 之上不应再执行任何历史迁移");
+                assertEquals(1, rows, "当前基线之上不应再执行任何历史迁移");
                 assertEquals("3", scalar(c, "SELECT setting_value FROM studio_sys_setting WHERE setting_key='account.cancel.cooling-days'"));
                 // V85 的两张表仍在；V86 新增 6 张表
                 assertEquals("2", scalar(c, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='" + db
@@ -117,8 +117,9 @@ class V86FlywayMigrationTest {
             try (Connection c = conn(db)) {
                 expected = structure(c, db);
             }
-            // 模拟停在 V85 的存量库：移除 V86 的 6 张新表、两组 ALTER 列/索引并把 BASELINE 回拨
+            // 模拟停在 V85 的存量库：移除 V86 与后续 V87 的结构变更并把 BASELINE 回拨；migrate 应依次补齐 V86、V87
             try (Connection c = conn(db); Statement st = c.createStatement()) {
+                st.execute("DROP TABLE IF EXISTS studio_ai_run_event, studio_ai_run_step, studio_ai_run");
                 st.execute("DROP TABLE IF EXISTS studio_kb_retrieval_item, studio_kb_retrieval, studio_kb_index_job, "
                         + "studio_kb_outbox, studio_kb_vector, studio_kb_document_revision");
                 st.execute("ALTER TABLE studio_kb_document DROP INDEX idx_kb_doc_delete, "
@@ -131,7 +132,8 @@ class V86FlywayMigrationTest {
             flyway(db).migrate();
             try (Connection c = conn(db); Statement st = c.createStatement()) {
                 assertEquals("1", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history WHERE version='86' AND type='SQL' AND success=1"));
-                assertEquals("2", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history"), "重复 migrate 不得产生第二条 V86 记录");
+                assertEquals("1", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history WHERE version='87' AND type='SQL' AND success=1"));
+                assertEquals("3", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history"), "重复 migrate 不得产生重复迁移记录（85基线+86+87）");
                 assertEquals(expected, structure(c, db), "升级后 V86 结构必须与 V86 空库快照逐列逐索引一致");
             }
         } finally {

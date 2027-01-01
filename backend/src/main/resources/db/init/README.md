@@ -1,16 +1,16 @@
 # 数据库初始化脚本（db/init）
 
-面向**全新空库**的一键初始化文件。`../migration/` 下的 75 个 `V*.sql` 是项目演进历史（含依赖旧系统遗留数据的语句），空库请勿直接让 Flyway 从 V1 开始跑。
+面向**全新空库**的一键初始化文件。`../migration/` 下的 76 个 `V*.sql` 是项目演进历史（含依赖旧系统遗留数据的语句），空库请勿直接让 Flyway 从 V1 开始跑。
 
 | 文件 | 内容 | 是否可重复执行 |
 | --- | --- | --- |
-| `01-schema.sql` | **V86 基线结构快照**：77 张 `studio_*` 业务表 + `studio_flyway_schema_history`（含 `BASELINE 86` 记录）。不含任何业务数据、账号、密钥；`AUTO_INCREMENT` 计数器已剔除 | 否（仅用于空库） |
+| `01-schema.sql` | **V87 基线结构快照**：80 张 `studio_*` 业务表 + `studio_flyway_schema_history`（含 `BASELINE 87` 记录）。不含任何业务数据、账号、密钥；`AUTO_INCREMENT` 计数器已剔除 | 否（仅用于空库） |
 | `02-seed.sql` | 4 个角色（ADMIN / LEARNER / OWNER 三个业务内置角色 + 受保护的系统角色 GATE）、15 项权限（`code/grp/label/descr/detail` 五列，含 Markdown 能力说明）、39 条角色-权限关系、1 条系统参数默认值（`account.cancel.cooling-days=3`，与 V76 历史升级路径一致） | 是（`INSERT IGNORE`） |
 
 ## 与迁移链的关系
 
-- `01-schema.sql` 末尾写入 `studio_flyway_schema_history` 的 `BASELINE 86` 记录，后端启动时 Flyway 只继续执行 **V87 及以后**的迁移，不会重跑 V1..V86。
-- 迁移文件共 75 个（V1..V86），其中 V10–V20 是历史上合并后删除的空号，不影响基线跳过逻辑。
+- `01-schema.sql` 末尾写入 `studio_flyway_schema_history` 的 `BASELINE 87` 记录，后端启动时 Flyway 只继续执行 **V88 及以后**的迁移，不会重跑 V1..V87。
+- 迁移文件共 76 个（V1..V87），其中 V10–V20 是历史上合并后删除的空号，不影响基线跳过逻辑。
 - 基线版本号必须与「已应用的最新迁移版本」一致；两者不一致时，空库会重复执行已有迁移或漏掉结构。
 
 ## 初始化步骤
@@ -29,7 +29,7 @@ SOURCE backend/src/main/resources/db/init/02-seed.sql;
 
 3. 设置环境变量 `KAOYAN_OWNER_PASSWORD`（8–64 位且同时包含字母与数字）后启动后端。首次启动会自动：
 
-- 识别基线 86，跳过 V1..V86，仅执行未来新增的 V87+；
+- 识别基线 87，跳过 V1..V87，仅执行未来新增的 V88+；
 - 用 `KAOYAN_OWNER_PASSWORD` 创建 `owner` 账号并绑定 `OWNER` 角色（已存在 `owner` 时不覆盖既有密码）；
 - 播种默认子系统/菜单、AI 提示词模板、每日一句真实语录库等运行期基础数据。
 
@@ -42,7 +42,15 @@ SOURCE backend/src/main/resources/db/init/02-seed.sql;
 3. **种子保持幂等**：`02-seed.sql` 全部用 `INSERT IGNORE`，重复执行不报错；权限字典文案的唯一权威是迁移（V66 起）+ 本种子双写，由 `PermissionSemanticCatalogTest` 锁定一致。
 4. **改了初始化文件要实测**：空库导入 → 结构与生产库逐表逐列逐索引对比 → 启动后端 → `/api/health` 与 owner 登录通过。
 
-## 最近一次同步（2027-01-01，V85 → V86）
+## 最近一次同步（2027-01-01，V86 → V87）
+
+- 切片 3 新增 `V87__ai_run_runtime.sql`：`studio_ai_run`（运行状态机、`schema_version` 门禁、`uk_air_uid_idem` 创建幂等、`worker_id`/`lease_until`/`heartbeat_at` 数据库租约、`result_ref` 结果定位）、`studio_ai_run_step`（受控步骤、`uk_airs_run_ord`、`intent_id` 关联 ActionIntent、`args_hash` 参数哈希）、`studio_ai_run_event`（全局自增 `id` 作 `GET /events?since` 断线恢复游标，`idx_aire_run(run_id, id)`）。`01-schema.sql` 加入同构三张表并把 baseline 推进到 `BASELINE 87`，业务表 77→80。
+- 双路径对账：13307 独立沙箱重建 **V87 空库**（`01-schema.sql`+`02-seed.sql`）与 **V86 存量升级库**（移除 V87 三表、BASELINE 回拨 86 后执行 V87），全库逐表、列、索引、外键零差异，均为 **80 张业务表 / 891 列 / 379 个索引字段项 / 41 个外键**。`V87FlywayMigrationTest` 覆盖空库不重跑历史迁移、V86→V87 只执行一次且结构逐列逐索引一致；`V64FlywayMigrationTest` / `V70MigrationSandboxTest` / `V86FlywayMigrationTest` 基线断言同步到 87；`AccountCancelService` 与 `AccountCancelUnitTest` 注销清理合同同步纳入三张新表（先删子表后删主表）。
+- 完成标准由 `AiRunRuntimeContractMySqlTest`（真实 MySQL 沙箱 + 真实 `CapabilityExecutor` / `ActionIntentService` / `NoteService` / `AiModelGateway` 台账）锁定：「查依据 → 生成笔记草稿 → 确认保存 → 查看结果」全链路、确认前 0 写入、越权 run/伪造题目引用拦截、无副作用取消完全回退且不进入最近完成、已有写入取消明确 `PARTIAL` 不假报撤回、模型失败/写失败重试不重复写、`OUTCOME_UNKNOWN` 默认禁盲放、Worker 崩溃租约接管与不认识的 `schema_version` 不执行、`PlanValidator`/`IntentRouter` 非法计划拒绝、V1/V2 共存与任务中心 `ai_run` 投影。
+- 顺带修复切片 1 遗留缺陷：`ActionIntentService` 的 `preview`/`execute` 此前把 `exec_status='FAILED'` 一律当作 `ALREADY_EXECUTED` 回放；现已只对 `EXECUTED` 回放成功，对 `FAILED` 如实返回失败，杜绝「失败写步骤被报为成功」。
+- 全量回归与真实启动冒烟：后端 `mvn package -Dspring-boot.repackage.skip=true -Dkaoyan.bg.sandbox.port=13307` 通过（**373 项测试 0 失败 0 错误**，47 项条件跳过；因本机正在运行的 8788 服务锁定 `build/*-exec.jar`，为不影响既有服务跳过 exec 重打包、普通 jar 正常产出）；前端 `npm run typecheck` 与 `npm run build` 均通过。另在 13307 沙箱独立端口 18788 启动真实 Spring Boot（验完已停止并删沙箱库），确认全容器 Bean 装配正常、登录态下 `POST /api/ai/v2/runs` 返回 202 并由异步线程推进（未配模型密钥时 draft 明确失败且文案脱敏，不泄露密钥）、`GET /{id}` / `GET /{id}/events` 正常返回、非法场景 400、他人 run 404、任务中心 `/api/background-tasks` 与 `/api/background-tasks/recent?kind=ai_run` 200。
+
+## 上一次同步（2027-01-01，V85 → V86）
 
 - 切片 2 新增 `V86__kb_revision_outbox_and_hybrid.sql`：`studio_kb_document_revision`（不可变版本 + 版本幂等键 `uk_kbrev_build`）、`studio_kb_vector`（本地向量派生存储）、`studio_kb_outbox`、`studio_kb_index_job`（租约/心跳/进度/`uk_kbij_build`）、`studio_kb_retrieval` / `studio_kb_retrieval_item`（retrievalId 与引用台账）；`studio_kb_document` 增加 `active_revision_id` / `delete_state` / `deleted_at` / `purge_at`，`studio_kb_chunk` 增加版本归属、稳定 `chunk_key` 与文本哈希。baseline 推进到 `BASELINE 86`，业务表 71→77。
 - 实测：13307 独立沙箱重建 **V86 空库** 与 **V85→V86 历史升级库**，逐表、列、索引、外键、CHECK 零差异，均为 **77 张业务表 / 856 列 / 363 个索引字段项 / 41 个外键**；`V86FlywayMigrationTest` 覆盖空库不重跑历史迁移、V85 存量库只执行 V86 一次且 8 张表结构逐列逐索引一致。

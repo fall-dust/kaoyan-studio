@@ -36,7 +36,7 @@ public class AiModelGateway {
         public boolean ok() { return "OK".equals(outcome); }
     }
 
-    private static final Set<String> PURPOSES = Set.of("CHAT", "TUTOR", "GRADE", "DAILY", "EMBEDDING", "RERANK");
+    private static final Set<String> PURPOSES = Set.of("CHAT", "TUTOR", "GRADE", "DAILY", "EMBEDDING", "RERANK", "COPILOT");
 
     private final AiService aiService;
     private final AiEngine engine;

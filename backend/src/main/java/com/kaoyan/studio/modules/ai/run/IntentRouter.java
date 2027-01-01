@@ -1,0 +1,54 @@
+package com.kaoyan.studio.modules.ai.run;
+
+import com.kaoyan.studio.common.BizException;
+import org.springframework.stereotype.Component;
+
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+/**
+ * 意图路由：把「用户想做什么」映射到**已注册**的场景键。
+ *
+ * <p>路由结果只能来自注册表，模型或客户端都不能自造 kind；
+ * 无法识别时明确拒绝并给出可选场景，不猜测、不降级为自由 ReAct。</p>
+ */
+@Component
+public class IntentRouter {
+
+    /** 用户可读意图别名 → 注册场景键。 */
+    private static final Map<String, String> ALIASES = Map.of(
+            "note_draft", "copilot_note_draft",
+            "note", "copilot_note_draft",
+            "草稿", "copilot_note_draft",
+            "笔记草稿", "copilot_note_draft");
+
+    private final Map<String, AiRunScenario> scenarios;
+
+    public IntentRouter(List<AiRunScenario> scenarios) {
+        this.scenarios = scenarios.stream().collect(Collectors.toUnmodifiableMap(AiRunScenario::kind, Function.identity()));
+    }
+
+    public Map<String, AiRunScenario> scenarios() {
+        return scenarios;
+    }
+
+    public AiRunScenario require(String kind) {
+        AiRunScenario s = kind == null ? null : scenarios.get(kind);
+        if (s == null) throw new BizException(400, "未注册的 AI 场景：" + kind + "；可选：" + String.join(" / ", scenarios.keySet()));
+        return s;
+    }
+
+    /** 显式 kind 优先；否则按意图别名路由；都无法识别则拒绝。 */
+    public AiRunScenario route(String kind, String intentHint) {
+        if (kind != null && !kind.isBlank()) return require(kind);
+        String hint = intentHint == null ? "" : intentHint.trim().toLowerCase(Locale.ROOT);
+        String mapped = ALIASES.get(hint);
+        if (mapped == null) {
+            throw new BizException(400, "无法识别的意图，请显式选择场景：" + String.join(" / ", scenarios.keySet()));
+        }
+        return require(mapped);
+    }
+}

@@ -31,7 +31,8 @@ class BackgroundTaskServiceTest {
     private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
     private final DailyService dailyService = mock(DailyService.class);
     private final TutorService tutorService = mock(TutorService.class);
-    private final BackgroundTaskService service = new BackgroundTaskService(jdbc, new ObjectMapper(), dailyService, tutorService);
+    private final com.kaoyan.studio.modules.ai.run.AiRunService aiRunService = mock(com.kaoyan.studio.modules.ai.run.AiRunService.class);
+    private final BackgroundTaskService service = new BackgroundTaskService(jdbc, new ObjectMapper(), dailyService, tutorService, aiRunService);
 
     @AfterEach
     void clearContext() { SecurityContextHolder.clearContext(); }

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NDrawer, NDrawerContent, NEmpty, NSpin, NTag, useNotification } from 'naive-ui'
+import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { tutorApi } from '@/api'
 import DailyLibraryPanel from '@/components/DailyLibraryPanel.vue'
@@ -12,6 +13,7 @@ import TutorPanel from '@/components/TutorPanel.vue'
  * 2. 通过 BroadcastChannel + localStorage 去重，避免同时打开多个标签页时同一条完成通知重复弹窗；
  * 3. 托管全局唯一 DailyLibraryPanel、单题精讲 NDrawer（内嵌 TutorPanel，不跳研习卷故不影响浏览位置）与批量详情 NDrawer。
  */
+const router = useRouter()
 const appStore = useAppStore()
 const notification = useNotification()
 
@@ -49,6 +51,11 @@ function markNotified(key: string) {
 
 function openTaskResult(task: any, bar: any) {
   bar?.destroy()
+  if (String(task?.kind || '') === 'ai_run') {
+    appStore.markTaskSeen(task).catch(() => {})
+    router.push({ path: '/ai/chat', query: { mode: 'draft', runId: String(task.taskId) } })
+    return
+  }
   appStore.openTaskResult(task)
 }
 
@@ -62,6 +69,7 @@ const KIND_LABEL: Record<string, string> = {
   daily_auto_check: '每日一句自动核对',
   tutor_run: '题目 AI 精讲',
   tutor_batch: '批量 AI 精讲',
+  ai_run: 'AI 学习助手运行',
 }
 const ACTION_LABEL: Record<string, { ok: string; fail: string }> = {
   daily_gen_preview: { ok: '查看结果', fail: '查看详情 / 重试' },
@@ -105,6 +113,7 @@ function onTaskFinished(e: Event) {
       daily_auto_check: '专属句库核对完成，可查看各句核对状态',
       tutor_run: '精讲讲义已生成，点击查看讲义详情',
       tutor_batch: '批量精讲全部完成，点击查看批次详情',
+      ai_run: '笔记草稿已保存，点击查看结果',
     }
     const bar = notification.success({
       title: `${kindLabel}${kind === 'daily_gen_preview' ? '已生成' : '已完成'}`,

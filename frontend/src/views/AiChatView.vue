@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
-import { NAlert, NButton, NInput, NSpace, NSpin, NModal, NList, NListItem, NSelect, NSwitch, NTag, useMessage } from 'naive-ui'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { NAlert, NButton, NInput, NProgress, NSpace, NSpin, NModal, NList, NListItem, NSelect, NSwitch, NTag, useMessage } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
-import { aiApi, aiActionApi, undoApi, viewApi } from '@/api'
+import { aiApi, aiActionApi, aiRunV2Api, kbV2Api, undoApi, viewApi, type AiRunDetail } from '@/api'
+import { useAppStore } from '@/stores/app'
 import { buildViewGroupOptions } from '@/utils/viewScope'
 import MarkdownView from '@/components/MarkdownView.vue'
 import AppIcon from '@/components/AppIcon.vue'
@@ -315,6 +316,234 @@ function scrollBottom() {
     if (scrollRef.value) scrollRef.value.scrollTop = scrollRef.value.scrollHeight
   })
 }
+
+// ==================== 笔记草稿 Copilot（切片 3：持久化 AI 运行 V2） ====================
+// 同一 AI 工作台承接页面上下文与统一计划 / 引用 / 确认 / 结果卡；写操作只在后端 ActionIntent 确认后发生。
+const route = useRoute()
+const appStore = useAppStore()
+const workMode = ref<'chat' | 'draft'>(route.query.mode === 'draft' || route.query.runId ? 'draft' : 'chat')
+
+const draftTitle = ref('')
+const draftQuestion = ref('')
+const draftQuestionIdsText = ref('')
+const draftQuestionIds = computed<number[]>(() => {
+  const seen = new Set<number>()
+  for (const part of draftQuestionIdsText.value.split(/[,\s，、]+/)) {
+    const n = Number(part.trim())
+    if (part.trim() && Number.isInteger(n) && n > 0 && !seen.has(n)) seen.add(n)
+  }
+  return [...seen]
+})
+
+const activeRun = ref<AiRunDetail | null>(null)
+const runSince = ref(0)
+const runBusy = ref(false)
+const allowUnknownRetry = ref(false)
+let runTimer: ReturnType<typeof setTimeout> | null = null
+
+const isRunTerminal = (s?: string) => !!s && ['SUCCESS', 'FAILED', 'PARTIAL', 'CANCELLED'].includes(s)
+const runRunning = computed(() => !!activeRun.value && !isRunTerminal(activeRun.value.state) && activeRun.value.state !== 'WAITING_CONFIRM')
+
+function stepByKey(key: string) {
+  return activeRun.value?.steps?.find(s => s.key === key) || null
+}
+const evidenceOut = computed<Record<string, any>>(() => stepByKey('evidence')?.output || {})
+const draftOut = computed<Record<string, any>>(() => stepByKey('draft')?.output || {})
+const saveStep = computed(() => stepByKey('save'))
+const waitConfirmStep = computed(() => activeRun.value?.steps?.find(s => s.state === 'WAITING_CONFIRM') || null)
+
+function removeQuestionChip(id: number) {
+  const rest = draftQuestionIds.value.filter(x => x !== id)
+  draftQuestionIdsText.value = rest.join(', ')
+}
+
+function openDraftMode() {
+  workMode.value = 'draft'
+  if (activeRun.value && !isRunTerminal(activeRun.value.state) && activeRun.value.state !== 'WAITING_CONFIRM') {
+    scheduleRunPoll()
+  }
+}
+
+function initDraftContextFromRoute() {
+  const q = route.query
+  const question = q.question || q.query
+  if (question) draftQuestion.value = String(question)
+  const qid = q.questionId || q.qid
+  if (qid && Number(qid) > 0) {
+    const ids = new Set(draftQuestionIds.value)
+    ids.add(Number(qid))
+    draftQuestionIdsText.value = [...ids].join(', ')
+  } else if (currentContextVal.value.startsWith('q:')) {
+    const n = Number(currentContextVal.value.slice(2))
+    if (n > 0) draftQuestionIdsText.value = String(n)
+  }
+}
+
+function importContextIntoDraft() {
+  const cur = currentContextVal.value
+  if (cur.startsWith('q:')) {
+    const n = Number(cur.slice(2))
+    if (n > 0 && !draftQuestionIds.value.includes(n)) {
+      draftQuestionIdsText.value = [...draftQuestionIds.value, n].join(', ')
+      message.success(`已注入题目上下文 q:${n}`)
+    }
+  } else {
+    message.info('可在上方对话上下文选择题目（q:题目ID），或直接输入题目 ID')
+  }
+}
+
+function stopRunPoll() {
+  if (runTimer !== null) {
+    clearTimeout(runTimer)
+    runTimer = null
+  }
+}
+
+function scheduleRunPoll() {
+  stopRunPoll()
+  if (!activeRun.value || isRunTerminal(activeRun.value.state) || activeRun.value.state === 'WAITING_CONFIRM') return
+  runTimer = setTimeout(() => loadRun(activeRun.value!.runId, true), 1500)
+}
+
+async function loadRun(id: number, quiet = false) {
+  try {
+    const page = await aiRunV2Api.events(id, runSince.value)
+    if (page.nextSince) runSince.value = page.nextSince
+    const detail = await aiRunV2Api.detail(id)
+    activeRun.value = detail
+    if (isRunTerminal(detail.state) || detail.state === 'WAITING_CONFIRM') {
+      stopRunPoll()
+      appStore.refreshBackgroundTasks().catch(() => {})
+    } else {
+      scheduleRunPoll()
+    }
+  } catch (e: any) {
+    stopRunPoll()
+    if (!quiet) message.error(e?.message || '加载 AI 运行失败')
+  }
+}
+
+async function startDraftRun() {
+  if (!draftQuestion.value.trim()) { message.warning('请填写题目或主题内容'); return }
+  if (!draftQuestionIds.value.length) { message.warning('生成笔记草稿需至少关联一道本人题目 ID'); return }
+  runBusy.value = true
+  try {
+    stopRunPoll()
+    runSince.value = 0
+    allowUnknownRetry.value = false
+    const idem = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : `draft-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    const h = await aiRunV2Api.create({
+      kind: 'copilot_note_draft',
+      title: draftTitle.value.trim() || undefined,
+      idempotencyKey: idem,
+      context: {
+        question: draftQuestion.value.trim(),
+        questionIds: draftQuestionIds.value,
+        scope: 'all',
+        knowledgeEnabled: useKnowledge.value,
+      },
+    })
+    activeRun.value = await aiRunV2Api.detail(h.runId)
+    router.replace({ query: { ...route.query, mode: 'draft', runId: String(h.runId) } })
+    appStore.refreshBackgroundTasks().catch(() => {})
+    if (activeRun.value.state === 'FAILED') message.error(activeRun.value.error || '运行失败，可重试')
+    else if (activeRun.value.state === 'WAITING_CONFIRM') message.info('草稿已生成，请确认后保存')
+    else scheduleRunPoll()
+  } catch (e: any) {
+    message.error(e?.message || '创建笔记草稿运行失败')
+  } finally {
+    runBusy.value = false
+  }
+}
+
+async function confirmDraftRun() {
+  if (!activeRun.value || !waitConfirmStep.value) return
+  runBusy.value = true
+  try {
+    const d = await aiRunV2Api.confirm(activeRun.value.runId, String(waitConfirmStep.value.argsHash || ''))
+    activeRun.value = d
+    if (d.state === 'SUCCESS') message.success('笔记已保存，可在结果卡查看')
+    else if (d.state === 'FAILED') message.error(d.error || '保存失败，可重试')
+    else scheduleRunPoll()
+  } catch (e: any) {
+    message.error(e?.message || '确认执行失败')
+    await loadRun(activeRun.value.runId, true)
+  } finally {
+    runBusy.value = false
+  }
+}
+
+async function cancelDraftRun() {
+  if (!activeRun.value) return
+  runBusy.value = true
+  try {
+    await aiRunV2Api.cancel(activeRun.value.runId)
+    stopRunPoll()
+    await loadRun(activeRun.value.runId, true)
+    message.info('已取消后续步骤（已保存的结果不会被自动撤销）')
+  } catch (e: any) {
+    message.error(e?.message || '取消失败')
+  } finally {
+    runBusy.value = false
+  }
+}
+
+async function retryDraftRun() {
+  if (!activeRun.value) return
+  runBusy.value = true
+  try {
+    await aiRunV2Api.retry(activeRun.value.runId, allowUnknownRetry.value)
+    await loadRun(activeRun.value.runId, true)
+  } catch (e: any) {
+    message.error(e?.message || '重试失败')
+  } finally {
+    runBusy.value = false
+  }
+}
+
+function resetDraftForNew() {
+  stopRunPoll()
+  activeRun.value = null
+  runSince.value = 0
+  allowUnknownRetry.value = false
+  router.replace({ query: { mode: 'draft' } })
+}
+
+async function openRunCitation(c: any) {
+  const rid = activeRun.value?.retrievalId
+  const no = Number(String(c.no || '').replace(/^K/i, ''))
+  if (!rid || !no) { openCitation(c); return }
+  try {
+    const ref: any = await kbV2Api.reference(rid, no)
+    if (c.refType === 'QUESTION' && c.refId) router.push({ path: '/bank-admin', query: { qid: c.refId } })
+    else if (ref?.docId) router.push(`/kb/docs/${ref.docId}`)
+  } catch (e: any) {
+    message.error(e?.message || '引用鉴权未通过或已过期')
+  }
+}
+
+function stateTagType(st: string): 'success' | 'error' | 'warning' | 'info' | 'default' {
+  if (st === 'SUCCESS') return 'success'
+  if (st === 'FAILED') return 'error'
+  if (st === 'WAITING_CONFIRM') return 'warning'
+  if (st === 'RUNNING') return 'info'
+  return 'default'
+}
+
+onMounted(() => {
+  initDraftContextFromRoute()
+  const rid = Number(route.query.runId)
+  if (rid > 0) loadRun(rid, true)
+})
+watch(() => route.query.runId, val => {
+  const rid = Number(val)
+  if (rid > 0 && (!activeRun.value || activeRun.value.runId !== rid)) {
+    workMode.value = 'draft'
+    runSince.value = 0
+    loadRun(rid, true)
+  }
+})
+onUnmounted(stopRunPoll)
 </script>
 
 <template>
@@ -349,24 +578,151 @@ function scrollBottom() {
           </div>
         </NAlert>
         <div class="chat-context-bar">
-          <span class="muted-sm" style="white-space:nowrap">对话上下文：</span>
-          <NSelect
-            :value="currentContextVal"
-            size="small"
-            filterable
-            tag
-            :options="contextOptions"
-            style="flex:1; min-width:0"
-            placeholder="选择关联视图，或输入 q:题目ID（如 q:283）"
-            @update:value="changeContext"
-          />
-          <NTag v-if="currentContextVal !== NONE_CTX" size="tiny" type="success" :bordered="false">已注入题目/视图上下文</NTag>
+          <NSpace size="small" style="margin-right:6px;flex-shrink:0">
+            <NButton size="tiny" :type="workMode === 'chat' ? 'primary' : 'default'" secondary @click="workMode = 'chat'">对话</NButton>
+            <NButton size="tiny" :type="workMode === 'draft' ? 'primary' : 'default'" secondary @click="openDraftMode">笔记草稿 Copilot</NButton>
+          </NSpace>
+          <template v-if="workMode === 'chat'">
+            <span class="muted-sm" style="white-space:nowrap">对话上下文：</span>
+            <NSelect
+              :value="currentContextVal"
+              size="small"
+              filterable
+              tag
+              :options="contextOptions"
+              style="flex:1; min-width:0"
+              placeholder="选择关联视图，或输入 q:题目ID（如 q:283）"
+              @update:value="changeContext"
+            />
+            <NTag v-if="currentContextVal !== NONE_CTX" size="tiny" type="success" :bordered="false">已注入题目/视图上下文</NTag>
+          </template>
+          <span v-else class="muted-sm" style="flex:1">受控链路：查依据 → 生成草稿 → 确认保存 → 查看结果（写操作必经确认卡）</span>
           <label class="kb-toggle" title="关闭后回答不再检索知识库，也不带引用来源">
             <NSwitch size="small" :value="useKnowledge" @update:value="persistUseKnowledge" />
             <span>知识库</span>
           </label>
         </div>
-        <div ref="scrollRef" class="msg-scroll">
+
+        <!-- 笔记草稿 Copilot：统一计划 / 引用 / 确认 / 结果卡 -->
+        <div v-if="workMode === 'draft'" class="draft-copilot">
+          <div class="dc-form paper-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
+              <strong>生成笔记草稿</strong>
+              <NSpace size="small">
+                <NButton v-if="activeRun" size="tiny" quaternary @click="resetDraftForNew">新建草稿任务</NButton>
+                <NButton size="tiny" secondary @click="importContextIntoDraft">带入当前上下文题目</NButton>
+              </NSpace>
+            </div>
+            <NSpace vertical size="small">
+              <NInput v-model:value="draftTitle" size="small" placeholder="笔记标题（可选，留空由 AI 生成）" />
+              <NInput v-model:value="draftQuestion" size="small" placeholder="题目内容 / 检索主题（如：FCFS 与 RR 进程调度的区别）" />
+              <div>
+                <NInput v-model:value="draftQuestionIdsText" size="small" placeholder="关联本人题目 ID（必填，逗号分隔，如 283, 291）" />
+                <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">
+                  <NTag v-for="id in draftQuestionIds" :key="id" size="tiny" closable type="success" :bordered="false" @close="removeQuestionChip(id)">
+                    题目 #{{ id }}
+                  </NTag>
+                  <span v-if="!draftQuestionIds.length" class="muted-sm">尚未关联题目 · 关联题目只取页面上下文，不采信模型生成的 ID</span>
+                </div>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+                <span class="muted-sm">保存使用 L2 能力 note.create.confirmed，确认前不落库</span>
+                <NButton type="primary" size="small" :loading="runBusy" :disabled="runRunning" @click="startDraftRun">查依据并生成草稿</NButton>
+              </div>
+            </NSpace>
+          </div>
+
+          <template v-if="activeRun">
+            <!-- 进度与计划卡 -->
+            <div class="dc-card paper-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+                <strong>运行 #{{ activeRun.runId }} · 计划进度</strong>
+                <NTag size="tiny" :type="stateTagType(activeRun.state)" :bordered="false">{{ activeRun.state }}</NTag>
+              </div>
+              <NProgress type="line" :percentage="activeRun.progress || 0" :height="6" style="margin-bottom:10px" />
+              <div class="dc-steps">
+                <div v-for="s in activeRun.steps" :key="s.key" class="dc-step">
+                  <span class="dc-step-name">{{ s.key === 'evidence' ? '1. 查依据' : s.key === 'draft' ? '2. 生成笔记草稿' : '3. 确认保存' }}</span>
+                  <NTag size="tiny" :type="stateTagType(s.state)" :bordered="false">{{ s.state }}</NTag>
+                  <span v-if="s.error" class="dc-err">{{ s.error }}</span>
+                </div>
+              </div>
+              <div v-if="activeRun.error" style="margin-top:8px">
+                <NAlert :type="activeRun.partial ? 'warning' : 'error'" :bordered="false">{{ activeRun.error }}</NAlert>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center">
+                <NButton v-if="activeRun.state === 'RUNNING' || activeRun.state === 'DRAFT' || activeRun.state === 'PLANNING'" size="tiny" secondary @click="loadRun(activeRun.runId)">刷新状态</NButton>
+                <NButton v-if="!isRunTerminal(activeRun.state)" size="tiny" type="error" quaternary :loading="runBusy" @click="cancelDraftRun">取消运行</NButton>
+                <template v-if="activeRun.state === 'FAILED' || activeRun.state === 'PARTIAL'">
+                  <NButton size="tiny" type="primary" secondary :loading="runBusy" @click="retryDraftRun">重试（不重跑已成功步骤）</NButton>
+                  <label v-if="activeRun.error && activeRun.error.includes('OUTCOME_UNKNOWN')" class="kb-toggle">
+                    <input v-model="allowUnknownRetry" type="checkbox" /> 已知晓上次模型结果未知，仍允许重试
+                  </label>
+                </template>
+              </div>
+            </div>
+
+            <!-- 引用卡（点击重新鉴权） -->
+            <div v-if="evidenceOut.knowledgeStatus" class="dc-card paper-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                <strong>检索依据</strong>
+                <NTag size="tiny" :type="evidenceOut.degraded ? 'warning' : 'success'" :bordered="false">
+                  {{ evidenceOut.knowledgeStatus }}{{ evidenceOut.degraded ? ' · 非完整混合检索' : '' }}
+                </NTag>
+              </div>
+              <p v-if="!evidenceOut.hasEvidence" class="muted-sm" style="margin:4px 0 8px">
+                未检索到完整依据（{{ evidenceOut.knowledgeStatus }}），草稿不会声称引用了知识库内容。
+              </p>
+              <div class="ai-cites">
+                <button v-for="c in evidenceOut.citations || []" :key="c.no" class="ai-cite" :title="c.snippet" @click="openRunCitation(c)">
+                  <span class="ai-cite-no">{{ c.no }}</span>{{ citeLabel(c) }}
+                </button>
+              </div>
+            </div>
+
+            <!-- 草稿预览 -->
+            <div v-if="draftOut.contentMd" class="dc-card paper-card">
+              <strong>笔记草稿预览</strong>
+              <div style="margin-top:8px;border:1px solid var(--border-soft);border-radius:8px;padding:10px 12px">
+                <div style="font-weight:600;margin-bottom:6px">{{ draftOut.title }}</div>
+                <MarkdownView :text="draftOut.contentMd" />
+              </div>
+            </div>
+
+            <!-- 统一确认卡 -->
+            <div v-if="activeRun.state === 'WAITING_CONFIRM' && saveStep" class="dc-card paper-card dc-confirm">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                <strong>保存确认卡（需你确认才会写入）</strong>
+                <NTag size="tiny" type="warning" :bordered="false">L2 风险</NTag>
+              </div>
+              <p style="margin:8px 0 4px;font-size:13px">
+                {{ saveStep.output?.preview?.summary || '将 AI 生成的笔记草稿保存为本人笔记' }}
+              </p>
+              <p class="muted-sm" style="margin:0 0 10px">
+                关联题目：{{ draftQuestionIds.length ? draftQuestionIds.join(', ') : String(activeRun.context?.questionIds || '') }}（仅取页面上下文）
+              </p>
+              <NSpace size="small">
+                <NButton type="primary" size="small" :loading="runBusy" @click="confirmDraftRun">确认保存笔记</NButton>
+                <NButton size="small" quaternary :loading="runBusy" @click="cancelDraftRun">取消</NButton>
+              </NSpace>
+            </div>
+
+            <!-- 结果卡 -->
+            <div v-if="activeRun.resultRef && (activeRun.state === 'SUCCESS' || activeRun.state === 'PARTIAL')" class="dc-card paper-card">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <div>
+                  <strong>{{ activeRun.state === 'PARTIAL' ? '部分完成（存在未撤销影响）' : '笔记已保存' }}</strong>
+                  <span class="muted-sm" style="margin-left:8px">结果引用 {{ activeRun.resultRef }}</span>
+                </div>
+                <NButton size="small" type="primary" @click="router.push('/notes')">查看结果</NButton>
+              </div>
+            </div>
+            <div v-else-if="activeRun.state === 'CANCELLED'" class="muted-sm" style="font-size:12px">
+              本次运行已取消（内部审计保留，不进入「最近完成」）。
+            </div>
+          </template>
+        </div>
+        <div v-show="workMode === 'chat'" ref="scrollRef" class="msg-scroll">
           <NSpin :show="loadingMsg">
             <div v-if="messages.length" class="msg-flow">
               <div v-for="m in messages" :key="m.id" class="msg-row" :class="m.role">
@@ -408,7 +764,7 @@ function scrollBottom() {
           </NSpin>
         </div>
 
-        <div class="input-bar">
+        <div v-show="workMode === 'chat'" class="input-bar">
           <NInput
             v-model:value="input"
             type="textarea"
@@ -485,5 +841,12 @@ function scrollBottom() {
 .ai-cite:hover { transform: translateY(-1px); }
 .ai-cite-no { font-family: var(--font-serif); font-size: 11px; opacity: .85; }
 .input-bar { border-top: 1px solid var(--border-soft); padding: 14px 20px; }
+.draft-copilot { flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; background: var(--paper-bg-soft); }
+.dc-form, .dc-card { padding: 14px 16px; }
+.dc-steps { display: flex; flex-direction: column; gap: 6px; }
+.dc-step { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
+.dc-step-name { font-weight: 500; color: var(--ink-primary); }
+.dc-err { color: var(--accent); font-size: 12px; }
+.dc-confirm { border-color: var(--brand-border); background: var(--brand-soft); }
 @media (max-width: 900px) { .chat-layout { grid-template-columns: 1fr; } .session-col { display: none; } }
 </style>

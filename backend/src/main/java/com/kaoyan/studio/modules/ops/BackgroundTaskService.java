@@ -27,7 +27,7 @@ import java.util.Set;
  */
 @Service
 public class BackgroundTaskService {
-    private static final Set<String> KINDS = Set.of("daily_gen_preview", "daily_auto_check", "tutor_run", "tutor_batch");
+    private static final Set<String> KINDS = Set.of("daily_gen_preview", "daily_auto_check", "tutor_run", "tutor_batch", "ai_run");
     private static final TypeReference<List<Map<String, Object>>> LIST_MAP = new TypeReference<>() {};
 
     private final JdbcTemplate jdbc;
@@ -35,7 +35,11 @@ public class BackgroundTaskService {
     private final DailyService dailyService;
     private final TutorService tutorService;
 
-    public BackgroundTaskService(JdbcTemplate jdbc, ObjectMapper om, DailyService dailyService, TutorService tutorService) {
+    private final com.kaoyan.studio.modules.ai.run.AiRunService aiRunService;
+
+    public BackgroundTaskService(JdbcTemplate jdbc, ObjectMapper om, DailyService dailyService, TutorService tutorService,
+                                 com.kaoyan.studio.modules.ai.run.AiRunService aiRunService) {
+        this.aiRunService = aiRunService;
         this.jdbc = jdbc;
         this.om = om;
         this.dailyService = dailyService;
@@ -48,6 +52,34 @@ public class BackgroundTaskService {
         List<Map<String, Object>> merged = new ArrayList<>();
         for (Map<String, Object> raw : dailyService.activeBackgroundTasks()) merged.add(normalizeActive(raw));
         for (Map<String, Object> raw : tutorService.activeBackgroundTasks()) merged.add(normalizeActive(raw));
+        // 切片 3：通用 AI 运行接入同一任务中心投影（不另做任务中心）
+        String uid = CurrentUser.uid();
+        for (Map<String, Object> r : jdbc.queryForList(
+                "SELECT id, kind, title, state, progress, current_step, created_at FROM studio_ai_run "
+                        + "WHERE uid=? AND state IN ('DRAFT','PLANNING','RUNNING','WAITING_CONFIRM','WAITING_INPUT') "
+                        + "ORDER BY id DESC LIMIT 20", uid)) {
+            Map<String, Object> t = new LinkedHashMap<>();
+            long id = lnum(r.get("id"));
+            String st = str(r.get("state"));
+            t.put("key", "ai-run-" + id);
+            t.put("kind", "ai_run");
+            t.put("taskId", String.valueOf(id));
+            t.put("status", "RUNNING");
+            t.put("partial", false);
+            t.put("seen", true);
+            t.put("title", str(r.get("title")).isEmpty() ? "AI 学习助手 · " + str(r.get("kind")) : str(r.get("title")));
+            t.put("subtitle", "WAITING_CONFIRM".equals(st) ? "等待你确认写入操作" : "正在执行：" + str(r.get("current_step")));
+            t.put("detail", "");
+            t.put("notice", "WAITING_CONFIRM".equals(st) ? "需要确认后继续" : "");
+            t.put("error", "");
+            t.put("percent", inum(r.get("progress")));
+            t.put("done", 0);
+            t.put("total", 0);
+            t.put("startedAt", fmtTime(r.get("created_at")));
+            t.put("finishedAt", "");
+            t.put("canCancel", true);
+            merged.add(t);
+        }
         merged.sort((a, b) -> str(b.get("startedAt")).compareTo(str(a.get("startedAt"))));
         return merged;
     }
@@ -99,6 +131,7 @@ public class BackgroundTaskService {
         boolean wantRun = kf.isEmpty() || "tutor_run".equals(kf);
         boolean wantBatch = kf.isEmpty() || "tutor_batch".equals(kf);
         boolean wantCheck = kf.isEmpty() || "daily_auto_check".equals(kf);
+        boolean wantAiRun = kf.isEmpty() || "ai_run".equals(kf);
         String runStateSql = sf.isEmpty() ? "state IN ('SUCCESS','FAILED')" : "state=?";
         String batchStateSql = "SUCCESS".equals(sf) ? "state='SUCCESS'"
                 : "FAILED".equals(sf) ? "state IN ('FAILED','PARTIAL')"
@@ -242,6 +275,38 @@ public class BackgroundTaskService {
             merged.add(t);
         }
 
+        // 通用 AI 运行：CANCELLED 只留内部审计，不进入用户最近完成列表；PARTIAL 归并到失败筛选
+        String aiStateSql = sf.isEmpty() ? "state IN ('SUCCESS','FAILED','PARTIAL')"
+                : "SUCCESS".equals(sf) ? "state='SUCCESS'" : "state IN ('FAILED','PARTIAL')";
+        List<Map<String, Object>> aiRows = wantAiRun ? jdbc.queryForList(
+                "SELECT id, uid, kind, title, state, progress, result_ref, error_msg, created_at, finished_at "
+                        + "FROM studio_ai_run WHERE uid=? AND " + aiStateSql + " ORDER BY id DESC LIMIT ?", uid, fetch)
+                : List.of();
+        for (Map<String, Object> r : aiRows) {
+            long id = lnum(r.get("id"));
+            String st = str(r.get("state"));
+            boolean ok = "SUCCESS".equals(st);
+            Map<String, Object> t = new LinkedHashMap<>();
+            t.put("key", "ai-run-" + id);
+            t.put("kind", "ai_run");
+            t.put("taskId", String.valueOf(id));
+            t.put("status", ok ? "SUCCESS" : "FAILED");
+            t.put("partial", "PARTIAL".equals(st));
+            t.put("seen", false);
+            t.put("title", str(r.get("title")).isEmpty() ? "AI 学习助手 · " + str(r.get("kind")) : str(r.get("title")));
+            t.put("subtitle", str(r.get("result_ref")).isEmpty() ? "" : "结果：" + str(r.get("result_ref")));
+            t.put("detail", "");
+            t.put("notice", "");
+            t.put("error", ok ? "" : str(r.get("error_msg")));
+            t.put("percent", ok ? 100 : inum(r.get("progress")));
+            t.put("done", 0);
+            t.put("total", 0);
+            t.put("startedAt", fmtTime(r.get("created_at")));
+            t.put("finishedAt", fmtTime(r.get("finished_at")));
+            t.put("canCancel", false);
+            merged.add(t);
+        }
+
         for (Map<String, Object> t : merged) {
             if (str(t.get("finishedAt")).isEmpty()) t.put("finishedAt", str(t.get("startedAt")));
         }
@@ -301,6 +366,14 @@ public class BackgroundTaskService {
                 tutorService.cancelBatch(batchId);
                 return Map.of("status", "CANCELLED");
             }
+            case "ai_run" -> {
+                var handle = aiRunService.cancel(CurrentUser.uid(), parseLongId(taskId, "AI 运行"));
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("status", handle.state().name());
+                out.put("partial", handle.partial());
+                out.put("idempotent", handle.state().terminal());
+                return out;
+            }
             default -> throw new BizException(400, "不支持的任务类型");
         }
     }
@@ -352,8 +425,22 @@ public class BackgroundTaskService {
                 out.put("batch", created);
                 return out;
             }
+            case "ai_run" -> {
+                var handle = aiRunService.retry(CurrentUser.uid(), authoritiesOfCurrentUser(),
+                        parseLongId(taskId, "AI 运行"), true);
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("retried", true);
+                out.put("status", handle.state().name());
+                return out;
+            }
             default -> throw new BizException(400, "不支持的任务类型");
         }
+    }
+
+    private java.util.Collection<String> authoritiesOfCurrentUser() {
+        var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null) return List.of();
+        return auth.getAuthorities().stream().map(a -> a.getAuthority()).toList();
     }
 
     public void markSeen(String kind, String taskId) {
@@ -400,6 +487,7 @@ public class BackgroundTaskService {
             case "daily_auto_check" -> { return "daily-check-" + id; }
             case "tutor_run" -> { return "tutor-run-" + id; }
             case "tutor_batch" -> { return "tutor-batch-" + id; }
+            case "ai_run" -> { return "ai-run-" + id; }
             default -> throw new BizException(400, "不支持的任务类型");
         }
     }
