@@ -84,6 +84,10 @@ services:
         condition: service_healthy
     ports:
       - "${WEB_PORT:-8080}:80"
+    # 对外开 HTTPS（README §8）：把证书放到 deploy/docker/certs/，然后启用下面两行挂载、并把 ports 换成 80:80 + 443:443
+    # volumes:
+    #   - ./nginx.tls.conf:/etc/nginx/conf.d/default.conf:ro
+    #   - ./certs:/etc/nginx/certs:ro
 
   # 可选：外部 Qdrant（本项目的默认向量路径是共享 MySQL local-mysql，不启用也能跑）
   # 启用后在「系统治理 · 知识库」里配置 Qdrant 地址 http://qdrant:6333

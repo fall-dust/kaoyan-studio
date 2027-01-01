@@ -71,14 +71,17 @@ docker compose -f deploy/docker/docker-compose.yml logs -f backend
 | `kaoyan-studio_appdata` | `/data`：题图上传、批改报告 PDF、后端日志 | 报告与题图丢了业务还能跑，但用户上传资产会失效，建议一并备份 |
 
 ```bash
+# 先把 .env 里的变量加载到当前 shell（备份命令要用 DB_ROOT_PASSWORD）
+set -a; . deploy/docker/.env; set +a
+
 # 逻辑备份（与仓库内 tools/backup-mysql.ps1 同口径：单事务一致性快照）
 docker compose -f deploy/docker/docker-compose.yml exec -T db \
   mysqldump --single-transaction --quick --no-tablespaces --skip-triggers \
-  -uroot -p"$DB_ROOT_PASSWORD" kaoyan > kaoyan-$(date +%F-%H%M).sql
+  -uroot -p"$DB_ROOT_PASSWORD" "$DB_NAME" > kaoyan-$(date +%F-%H%M).sql
 
-# 恢复
+# 恢复（备份文件名换成实际那个）
 docker compose -f deploy/docker/docker-compose.yml exec -T db \
-  mysql -uroot -p"$DB_ROOT_PASSWORD" kaoyan < kaoyan-2027-01-01-1637.sql
+  mysql -uroot -p"$DB_ROOT_PASSWORD" "$DB_NAME" < kaoyan-2027-01-01-1637.sql
 ```
 
 备份文件请落到宿主机并异地留存（对象存储/另一台机器），仅留在同一块盘上等于没有备份。
@@ -87,17 +90,23 @@ docker compose -f deploy/docker/docker-compose.yml exec -T db \
 
 ```bash
 git pull
-# 1) 预演：只读导出生产库 -> 沙箱跑待执行迁移 -> 与 db/init 快照逐表逐列对账（零差异返回 0）
+# 1) 预演（前置见下方说明；只在能跑 MySQL 8 二进制的机器上做）
 KAOYAN_DB_HOST=127.0.0.1 KAOYAN_DB_PORT=3306 KAOYAN_DB_NAME=kaoyan KAOYAN_DB_USER=kaoyan \
-KAOYAN_DB_PASSWORD=*** python3 tools/db/rehearse-upgrade.py --out /tmp/rehearse.json
+KAOYAN_DB_PASSWORD=*** python tools/db/rehearse-upgrade.py --out /tmp/rehearse.json
 # 2) 备份（见上一节）
-# 3) 构建新镜像并只重启后端；Flyway 在启动时落库
-TAG=v90 docker compose -f deploy/docker/docker-compose.yml --env-file deploy/docker/.env up -d --build backend
-docker compose -f deploy/docker/docker-compose.yml logs backend | grep -i flyway
+# 3) 改 .env 的 TAG（如 TAG=v90），再只重建后端；Flyway 在启动时落库
+#    TAG 必须写进 .env 而不是只在命令行给：否则下次不带 TAG 的 up -d 会把后端换回旧镜像
+docker compose -f deploy/docker/docker-compose.yml --env-file deploy/docker/.env up -d --build backend
+docker compose -f deploy/docker/docker-compose.yml --env-file deploy/docker/.env logs backend | grep -i flyway
 ```
 
+**预演闸门的前置条件（别在 Docker 主机上直接跑）**：`tools/db/rehearse-upgrade.py` 会用 `mysqld` 起一个全新 datadir 的临时沙箱（默认 13307）来跑迁移，靠 `MYSQL_HOME` 定位 MySQL 8 二进制，当前默认值是按 Windows 安装布局写的（`C:\Program Files\MySQL\MySQL Server 8.0`）。所以在「只有 Docker、没装 MySQL」的服务器上它跑不起来，正确做法是：
+
+- 在本地开发机（有 MySQL 8）上跑，先把容器库临时暴露到本机：`docker compose ... ` 里给 `db` 临时加 `ports: ["127.0.0.1:3306:3306"]`（或直接在服务器上 `docker compose exec -T db mysqldump ...` 导出一份传回本地恢复）；
+- 或者用上一步的全量备份在本地库恢复后再预演——两者都是「拿真实存量数据试迁移」，效果等价。
+
 - 预演闸门必须跑：它会在临时 MySQL 上真实执行迁移，并与 `backend/src/main/resources/db/init/01-schema.sql` 对账，抓的是「迁移链能跑但快照没同步」这类只在空库部署时才炸的问题。
-- 回滚：把 `TAG` 改回上一个镜像标签重启 `backend`；若迁移含破坏性 DDL，则用备份恢复数据库后再回退镜像。
+- 回滚：把 `.env` 的 `TAG` 改回上一个镜像标签，只重建后端重启；若迁移含破坏性 DDL，则用备份恢复数据库后再回退镜像。
 - 新迁移落地后必须同批重导 `db/init` 快照并推 baseline 版本号（见 `backend/src/main/resources/db/init/README.md`），否则下一次空库部署会漏结构。
 
 ## 5. 多节点 / 高可用
@@ -117,6 +126,8 @@ Docker 不可用时可直接跑 jar + systemd + 系统 Nginx：
 2. `mvn -DskipTests package` 产出 `backend/build/kaoyan-studio-backend-exec.jar`，`npm ci && npm run build` 产出 `frontend/dist`；
 3. jar 放 `/opt/kaoyan-studio/app.jar`，环境变量放 `/etc/kaoyan-studio/backend.env`（权限 600），unit 用 `deploy/systemd/kaoyan-studio-backend.service`；
 4. `deploy/docker/nginx.site.conf` 可直接落到 `/etc/nginx/conf.d/default.conf`，只需把 `upstream` 的 `backend:8788` 改成 `127.0.0.1:8788`、`root` 指向 `dist` 目录。
+
+这条路径目前只到「配置层核对」：`nginx.site.conf` 的语法在 nginx 1.18 实测过，systemd unit 按 systemd 单元规范编写但**没有在真实 systemd 主机上起过一次服务**（CI 环境是 Docker，无 systemd）。首次使用请先 `systemd-analyze verify deploy/systemd/kaoyan-studio-backend.service`，再手动 `java -jar` 跑一次确认环境变量与路径对得上，最后才交给 systemd 托管。
 
 ## 7. 验证状态（哪些实测过，哪些没有）
 
@@ -158,16 +169,23 @@ CI 失败时会把两次构建日志末尾、`compose ps` 与容器日志投递�
 默认站点配置只监听 80，够内网/试跑用。要对外正式开站，换成带 443 的变体 `nginx.tls.conf`（内容与 `nginx.site.conf` 的 location 规则一致，另加 443 server、80→https 301、HSTS）：
 
 1. 把证书放成 `deploy/docker/certs/fullchain.pem` 与 `privkey.pem`（Let's Encrypt / 云厂商签发都行；自签也能跑，但浏览器会告警）；
-2. 在 `docker-compose.yml` 的 `web` 服务里加两处挂载，并把端口改成 80/443：
+2. 在 `docker-compose.yml` 的 `web` 服务里加两处挂载，并把端口换成 80/443——**挂载路径是相对 compose 文件所在目录**，所以写成 `./nginx.tls.conf`、`./certs`，不要写 `./deploy/docker/...`：
 
 ```yaml
     ports: ["80:80", "443:443"]
     volumes:
-      - ./deploy/docker/nginx.tls.conf:/etc/nginx/conf.d/default.conf:ro
-      - ./deploy/docker/certs:/etc/nginx/certs:ro
+      - ./nginx.tls.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./certs:/etc/nginx/certs:ro
 ```
 
-3. `bash deploy/docker/bootstrap.sh --no-build`（只重启），然后 `curl -I https://<域名>/healthz` 应返回 200。
+3. 重启并验证：
+
+```bash
+bash deploy/docker/bootstrap.sh --no-build     # 脚本看到 certs/fullchain.pem 会自动改用 https 轮询 /api/health
+curl -I https://<域名>/healthz                 # 200，且响应带 Strict-Transport-Security
+```
+
+启用后 `.env` 里的 `WEB_PORT` 不再被使用（端口由上面的 `ports` 决定），`bootstrap.sh --port` 也随之失效；要保留自定义端口就把 `ports` 写成 `"8080:80", "8443:443"`，再用 `--tls --tls-port 8443` 校验。
 
 注意两点：**证书与私钥绝不入库**（`.gitignore` 已忽略 `deploy/docker/certs/`）；80 端口仍保留 `/healthz` 返回 200，供容器健康检查与 LB 探活，其余路径一律 301 到 https。HSTS 一旦生效浏览器会记住一年，回滚纯 HTTP 前先确认能接受。
 

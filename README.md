@@ -457,7 +457,7 @@ kaoyan-studio/
 ├── frontend/   Vue 3 + TypeScript + Vite 前端源码、dist 与依赖
 ├── docs/       架构与设计文档；introduction.md 为介绍入口，diagrams/ 为图源 HTML，images/ 为插图 PNG
 ├── tools/      启动、构建、回滚、备份、升级预演等运维脚本
-├── deploy/     对外部署资产：docker/（Dockerfile、compose、nginx 站点配置、.env 模板）、systemd/（后端 unit）、nginx-multi-node.conf.example
+├── deploy/     对外部署资产：docker/（bootstrap.sh 一条命令部署、Dockerfile×2、compose、nginx.site.conf 与 HTTPS 变体 nginx.tls.conf、.env 模板）、systemd/（后端 unit）、nginx-multi-node.conf.example
 ├── .gitignore
 └── README.md
 ```
