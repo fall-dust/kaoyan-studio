@@ -99,14 +99,29 @@ Docker 不可用时可直接跑 jar + systemd + 系统 Nginx：
 
 ## 7. 验证状态（哪些实测过，哪些没有）
 
+真机验证靠 `.github/workflows/deploy-build.yml` 这条 CI 闸门：每次 push 到 `main`，GitHub 托管 runner（带 Docker 的真实 Linux）把整套东西从零跑一遍——两个镜像真构建、`compose up` 真拉起、`db` 容器 entrypoint 真导入 `db/init`、再断言库结构/健康检查/经 Nginx 的登录链路，最后 `down -v`。run 记录：`https://github.com/fall-dust/kaoyan-studio/actions/workflows/deploy-build.yml`。
+
+最近一次全绿：run `53120697113`（commit `d681247`，job 152s），12 个步骤里 10 个执行成功、2 个 `if: failure()` 的诊断步骤按预期跳过。
+
 | 项 | 状态 | 依据 |
 | --- | --- | --- |
-| `docker-compose.yml` 结构与变量解析 | 已校验 | PyYAML 解析通过：3 服务、2 卷、环境键齐全、init 目录挂载路径相对 compose 文件正确 |
-| `nginx.site.conf` 语法 | 已实测通过 | Ubuntu 22.04 / nginx 1.18.0 上 `nginx -t` 报 `test is successful`（仅把 upstream 指向 127.0.0.1、listen 临时改 18080 以避开权限干扰，其余原文未改） |
-| 前端镜像构建链路（`npm ci` + `npm run build`） | 已实测通过 | Linux + node 22.24.0：`npm ci` 2m14s、`npm run build` 36.7s，产出 `dist` 7.9 MB |
-| `docker build` / `compose up` 全链路 | **未实测** | 本机 Windows 与临时 Linux 环境均无 Docker，镜像构建与容器首启未跑过 |
-| 后端镜像 Maven 阶段 | **未实测** | 环境只有 JDK 11，无法执行 JDK 21 打包；仓库内 `mvn -DskipTests package` 在 Windows 上已长期可用 |
-| MySQL 容器首启导入 `db/init` | **未实测** | 初始化脚本本身已在独立 MySQL 8 沙箱实测（V89 空库 85 表 / 976 列，Flyway 仅 1 行 BASELINE 89），但「容器 entrypoint 自动执行」这一层未跑 |
+| `docker-compose.yml` 结构与变量解析 | 已实测通过 | CI 里 `docker compose config` 通过后再拉起；服务名/健康依赖/卷/挂载都被真实解析执行 |
+| `nginx.site.conf` 语法与运行时转发 | 已实测通过 | nginx 1.18.0 `nginx -t` 单机验证 + CI 里容器内 Nginx 实际反代 `/api` 并完成 CSRF 登录（`/healthz`、SPA 入口、`/api/health` 均断言） |
+| `docker build` 后端镜像 | 已实测通过 | CI 步骤「构建后端镜像」：容器内 `mvn dependency:go-offline` + `mvn package`，产出 `build/kaoyan-studio-backend-exec.jar` |
+| `docker build` 前端镜像 | 已实测通过 | CI 步骤「构建前端镜像」：容器内 `npm ci` + `npm run build`（走 `tools/build-frontend.mjs`），`dist` 拷进 nginx |
+| `compose up` 全栈 | 已实测通过 | CI 步骤「拉起整套栈」「等待并断言服务就绪」：db→backend→web 健康串联、`/api/health` 返回 `"status":"UP"` |
+| MySQL 容器首启导入 `db/init` | 已实测通过 | CI 断言首启后库内有 86 张 `studio_` 表、Flyway 历史仅 1 行 `89:1`、4 角色 / 15 权限 / 1 个 owner 种子 |
+| 登录链路（CSRF + `/api/auth/me`） | 已实测通过 | CI 经 Nginx 拿 `/api/auth/csrf`、带 `X-XSRF-TOKEN` 登录、再读 `/api/auth/me` 校验 owner 身份 |
+| 真实公网服务器上的首次部署 | **未实测** | CI 只覆盖单机容器内闭环；域名、证书、防火墙、备份盘、系统参数仍要按上文 §2 逐项确认 |
 | TLS 段 | 未启用 | 配置中为注释模板，需自备证书后放开 |
+| 多节点 / 高可用 | 未做 | 见 `docs/ha-production.md` §6 的 NOT_MEASURED 清单 |
 
 首次在任何真实服务器上部署时，建议按「`db` → `backend` → `web`」分步 `up`，每步都用上文的 `curl` 验一遍再继续，避免一次性排查三处问题。
+
+### 7.1 已踩过的两个镜像坑（改 Dockerfile 前先看）
+
+1. **后端产物不在 `target/`**：`backend/pom.xml` 把 `<build><directory>` 指向 `${project.basedir}/build`，jar 是 `build/kaoyan-studio-backend-exec.jar`。写成 `target/...` 会在 `ls`/`COPY --from` 处报「No such file or directory」。
+2. **前端构建脚本在 `frontend/` 之外**：`package.json` 的 `build` 是 `node ../tools/build-frontend.mjs`，该脚本按 `../tools` 的相对位置定位 `frontend/` 与构建临时目录。所以镜像里必须保持「`/src/frontend` + `/src/tools/build-frontend.mjs`」这套目录关系，且 `.dockerignore` 不能把 `tools` 整体排除（已用 `tools/*` + `!tools/build-frontend.mjs` 放行单个文件）。
+
+CI 失败时会把两次构建日志末尾、`compose ps` 与容器日志投递成 GitHub issue（标题 `deploy-build 失败诊断 <sha>`），不需要登录也能读；诊断完记得把 issue 关掉。
+

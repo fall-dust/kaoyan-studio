@@ -421,6 +421,11 @@ curl -fsS http://127.0.0.1:8080/api/health          # 200 即后端 + 数据库�
 
 编排包含 `db`（MySQL 8，首启直接导入 `db/init` 的 V89 基线快照与权限种子）、`backend`（多阶段 Maven + JDK 21，数据挂 `/data`）、`web`（Nginx 托管 `dist` 并反代 `/api` `/uploads` `/reports`，SSE 不缓冲）。备份、升级（先跑 `rehearse-upgrade.py` 预演）、回滚、多节点注意项与「哪些环节已实测/未实测」见 [`deploy/docker/README.md`](deploy/docker/README.md)；裸机 systemd 部署模板在 `deploy/systemd/`。
 
+![deploy-build](https://github.com/fall-dust/kaoyan-studio/actions/workflows/deploy-build.yml/badge.svg?branch=main)
+
+上面的徽章是这套编排的验收闸门（`.github/workflows/deploy-build.yml`）：每次 push 到 `main`，就在 GitHub 托管的带 Docker 的 Linux 上从零构建两个镜像、`compose up` 拉起整套栈、断言首启库结构（86 张 `studio_` 表 / Flyway 仅 `89:1` / 4 角色 15 权限 1 owner）、再经 Nginx 走 CSRF 登录读 `/api/auth/me`，最后 `down -v` 收尾。也就是说「干净机器 clone 即可跑起来」这条路径是被 CI 持续验证的，而不是只在开发机上凑巧能跑。
+
+
 ---
 
 ## 10. 质量保障与工程约定
