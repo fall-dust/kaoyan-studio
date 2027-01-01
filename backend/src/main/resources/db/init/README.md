@@ -47,6 +47,8 @@ SOURCE backend/src/main/resources/db/init/02-seed.sql;
 - 切片 5 新增 `V89__multinode_coordination.sql`：零新增表，给 `studio_ai_chat_session` 增加 4 个流租约列与 1 个索引、给 `studio_tutor_run` / `studio_tutor_batch` 各增加 3 个租约列与 1 个复合索引，共 **10 个普通租约列 + 3 个二级索引**。同步 `01-schema.sql` 全部列、索引与 `BASELINE 89` 记录。
 - 方案修正留痕：最初设计的 `studio_tutor_run.active_run_key` STORED 生成列唯一键在 `01-schema.sql` 导入时触发 MySQL `1215 Cannot add foreign key constraint`。经二分实验确认根因是**生成列表达式引用了带 `ON DELETE CASCADE` 的外键列 `question_id`**（去掉生成列或去掉 CASCADE 均立即成功）。为保留原级联删除与外键语义，移除生成列与 `uk_tutor_run_active_q`，同题同用户单 RUNNING 约束改由服务层事务内题目父行 `FOR UPDATE` 行锁实现，V89 迁移库与快照库列顺序通过 `AFTER` 严格对齐。
 - 实测留痕（2027-01-01，切片 5 演练 `main-run-13`）：在空库 `kaoyan_ha_drill` 依次导入 `01-schema.sql` + `02-seed.sql` 后用 V89 jar 启动双节点，Flyway 最高成功版本 89（BASELINE 89 不重放 V1..V88，两节点健康检查 200、用户注册/登录成功）。`V89FlywayMigrationTest` 在 13307 沙箱双路径实测：空库只留 `BASELINE 89` 一条记录且 10 个租约列、3 个租约索引、`fk_trun_question` 级联删除保留、无 `uk_tutor_run_active_q`；V88 存量库重复 migrate 只执行一次 V89，升级后三张租约表逐列逐索引与 V89 空库快照一致。
+- 快照自校验实测（2027-01-01，独立沙箱 MySQL `127.0.0.1:13307` 全新 datadir，导入 5.673 s）：`01-schema.sql` + `02-seed.sql` 空库导入后端（V89 快照，`kaoyan`）为 **85 张业务表 / 976 列 / 407 个索引字段项（263 个索引）/ 42 个外键 / 8 个 CHECK**，`studio_flyway_schema_history` 仅 1 行 `('89','BASELINE',success=1)`，业务表除种子四表外全空、无 `AUTO_INCREMENT=n` 残留；种子侧 4 角色 / 15 权限 / 39 条角色-权限 / 1 条系统参数（`account.cancel.cooling-days=3`）。
+- 快照版本间对账（同一实例导入 `HEAD^` 的 V88 快照为 `kaoyan_v88` 逐表逐列逐索引对比）：表集合完全相同（均 85 张，无增删表），结构差异**恰好**是 V89 的 10 个租约列（`studio_ai_chat_session` 4 列、`studio_tutor_run` 3 列、`studio_tutor_batch` 3 列，零删除列）与 3 个索引（5 个索引字段项：`idx_acs_stream_lease` 1 项、`idx_tutor_run_lease` / `idx_tutor_batch_lease` 各 2 项），列类型/可空/默认值/字符集逐列一致；V88 侧实测 966 列 / 402 个索引字段项，与上一段记录口径吻合。
 
 ## 最近一次同步（2027-01-01，V87 → V88）
 

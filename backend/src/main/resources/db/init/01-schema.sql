@@ -1,9 +1,9 @@
 -- 考研书斋（kaoyan-studio）数据库基线结构快照  [01-schema.sql]
 -- ----------------------------------------------------------------------------
--- 对应 Flyway 版本：V87（69 张基线业务表 + V85 新增 2 张 + V86 新增 6 张 + V87 新增 3 张 = 80 张业务表，外加 studio_flyway_schema_history）
+-- 对应 Flyway 版本：V89（85 张 studio_* 业务表 + studio_flyway_schema_history）
 -- 用途：全新空库首次建表（一键导入），替代从 V1 起逐版执行历史迁移脚本。
 -- 说明：
---   1. 本文件末尾写入 Flyway baseline 记录（version = 88），
+--   1. 本文件末尾写入 Flyway baseline 记录（version = 89），
 --      后端启动时 Flyway 会跳过 V1..V89，后续新增的 V90+ 迁移仍会正常执行。
 --   2. 仅包含表结构，不包含任何业务数据、账号、密钥或上传文件；
 --      自增计数器（AUTO_INCREMENT=n）已剔除，避免空库带上生产库的行数痕迹；
