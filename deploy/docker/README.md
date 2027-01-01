@@ -4,6 +4,7 @@
 
 | 文件 | 作用 |
 | --- | --- |
+| `bootstrap.sh` | **一条命令部署**：检测 Docker、生成 `.env`（随机密钥、权限 600）、构建镜像、拉起整套栈、等健康并打印访问信息 |
 | `Dockerfile.backend` | 多阶段：`maven:3.9-eclipse-temurin-21` 打包 → `eclipse-temurin:21-jre-jammy` 运行；运行数据全挂 `/data` |
 | `Dockerfile.frontend` | 多阶段：`node:22` 执行 `npm ci && npm run build` → `nginx:1.27-alpine` 托管 `dist` 并反代 `/api` `/uploads` `/reports` |
 | `nginx.site.conf` | 站点配置：SPA 回退、SSE 不缓冲、上传 120MB、安全响应头、静态长缓存 |
@@ -19,10 +20,29 @@
 
 ## 2. 首次部署
 
+### 2.1 一条命令（推荐）
+
+```bash
+git clone https://github.com/fall-dust/kaoyan-studio.git && cd kaoyan-studio
+bash deploy/docker/bootstrap.sh                 # 没装 Docker 就加 --install-docker
+```
+
+脚本做的事：检查 Docker/compose v2 → 没有 `.env` 就用 `.env.example` 生成一份（四个密钥全部随机、权限 600）→ `docker compose up -d --build` → 轮询 `/api/health` 直到就绪 → 打印站点地址、`owner` 初始密码、后续常用命令。**幂等**：重复执行等于重新构建并重启，已有 `.env` 绝不覆盖，数据卷不动。常用参数：
+
+| 参数 | 用途 |
+| --- | --- |
+| `--port 80` | 改对外端口（同时改写 `.env` 的 `WEB_PORT`） |
+| `--tag <标签>` | 指定镜像标签（默认取 git 短 SHA，便于回滚） |
+| `--no-build` | 复用现有镜像只重启 |
+| `--down` | 停栈（保留数据卷） |
+| `--install-docker` | 用官方脚本安装 Docker（需 root/sudo） |
+
+### 2.2 手动分步（等价，便于排查）
+
 ```bash
 git clone https://github.com/fall-dust/kaoyan-studio.git && cd kaoyan-studio
 cp deploy/docker/.env.example deploy/docker/.env
-# 编辑 .env：填 DB_PASSWORD、DB_ROOT_PASSWORD、OWNER_PASSWORD、AI_SECRET（openssl rand -base64 32）
+# 编辑 .env：填 DB_PASSWORD、DB_ROOT_PASSWORD、OWNER_PASSWORD、AI_SECRET（openssl rand -hex 16）
 docker compose -f deploy/docker/docker-compose.yml --env-file deploy/docker/.env up -d --build
 docker compose -f deploy/docker/docker-compose.yml ps
 ```
@@ -99,12 +119,18 @@ Docker 不可用时可直接跑 jar + systemd + 系统 Nginx：
 
 ## 7. 验证状态（哪些实测过，哪些没有）
 
-真机验证靠 `.github/workflows/deploy-build.yml` 这条 CI 闸门：每次 push 到 `main`，GitHub 托管 runner（带 Docker 的真实 Linux）把整套东西从零跑一遍——两个镜像真构建、`compose up` 真拉起、`db` 容器 entrypoint 真导入 `db/init`、再断言库结构/健康检查/经 Nginx 的登录链路，最后 `down -v`。run 记录：`https://github.com/fall-dust/kaoyan-studio/actions/workflows/deploy-build.yml`。
+真机验证靠 `.github/workflows/deploy-build.yml` 这条 CI 闸门：每次 push 到 `main`，GitHub 托管 runner（带 Docker 的真实 Linux）把整套东西从零跑一遍，分两个 job——
+
+- `build-and-smoke`：两个镜像真构建、`compose up` 真拉起、`db` 容器 entrypoint 真导入 `db/init`，再逐项断言库结构/健康检查/经 Nginx 的登录链路；
+- `bootstrap-smoke`：直接跑用户会执行的 `bash deploy/docker/bootstrap.sh`，验证「脚本自己生成密钥 + 一条命令拉起 + 幂等重跑不换密码」。
+
+run 记录：`https://github.com/fall-dust/kaoyan-studio/actions/workflows/deploy-build.yml`。
 
 最近一次全绿：run `53120697113`（commit `d681247`，job 152s），12 个步骤里 10 个执行成功、2 个 `if: failure()` 的诊断步骤按预期跳过。
 
 | 项 | 状态 | 依据 |
 | --- | --- | --- |
+| `bootstrap.sh` 一条命令部署 | 已实测通过 | CI job `bootstrap-smoke`：脚本自造 `.env`（随机密钥）→ 构建 → 拉起 → 等健康 → 经 Nginx 用生成的 owner 密码登录成功；另断言 `.env` 权限 600、`--no-build` 重跑后密码未被改写 |
 | `docker-compose.yml` 结构与变量解析 | 已实测通过 | CI 里 `docker compose config` 通过后再拉起；服务名/健康依赖/卷/挂载都被真实解析执行 |
 | `nginx.site.conf` 语法与运行时转发 | 已实测通过 | nginx 1.18.0 `nginx -t` 单机验证 + CI 里容器内 Nginx 实际反代 `/api` 并完成 CSRF 登录（`/healthz`、SPA 入口、`/api/health` 均断言） |
 | `docker build` 后端镜像 | 已实测通过 | CI 步骤「构建后端镜像」：容器内 `mvn dependency:go-offline` + `mvn package`，产出 `build/kaoyan-studio-backend-exec.jar` |

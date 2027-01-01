@@ -411,7 +411,14 @@ python db/rehearse-upgrade.py --out ../运行数据/kaoyan-studio/报告/rehears
 
 ### 9.6 对外部署（Docker 单机一键）
 
-仓库自带一套编排，让一台干净的 Linux 机器不必预装 JDK / Maven / Node / MySQL 就能对外跑起来：
+仓库自带一套编排，让一台干净的 Linux 机器不必预装 JDK / Maven / Node / MySQL 就能对外跑起来——一条命令：
+
+```bash
+git clone https://github.com/fall-dust/kaoyan-studio.git && cd kaoyan-studio
+bash deploy/docker/bootstrap.sh          # 没装 Docker 就加 --install-docker
+```
+
+脚本会生成 `.env`（四个密钥全部随机、权限 600）、构建两个镜像、拉起 `db → backend → web`、轮询 `/api/health` 直到就绪，然后打印访问地址与 `owner` 初始密码；重复执行等于重新构建重启，密钥与数据卷都不动。等价的手动分步：
 
 ```bash
 cp deploy/docker/.env.example deploy/docker/.env   # 填 DB_PASSWORD / DB_ROOT_PASSWORD / OWNER_PASSWORD / AI_SECRET
@@ -423,7 +430,7 @@ curl -fsS http://127.0.0.1:8080/api/health          # 200 即后端 + 数据库�
 
 ![deploy-build](https://github.com/fall-dust/kaoyan-studio/actions/workflows/deploy-build.yml/badge.svg?branch=main)
 
-上面的徽章是这套编排的验收闸门（`.github/workflows/deploy-build.yml`）：每次 push 到 `main`，就在 GitHub 托管的带 Docker 的 Linux 上从零构建两个镜像、`compose up` 拉起整套栈、断言首启库结构（86 张 `studio_` 表 / Flyway 仅 `89:1` / 4 角色 15 权限 1 owner）、再经 Nginx 走 CSRF 登录读 `/api/auth/me`，最后 `down -v` 收尾。也就是说「干净机器 clone 即可跑起来」这条路径是被 CI 持续验证的，而不是只在开发机上凑巧能跑。
+上面的徽章是这套编排的验收闸门（`.github/workflows/deploy-build.yml`）：每次 push 到 `main`，就在 GitHub 托管的带 Docker 的 Linux 上跑两个 job——`build-and-smoke` 从零构建两个镜像、`compose up` 拉起整套栈、断言首启库结构（86 张 `studio_` 表 / Flyway 仅 `89:1` / 4 角色 15 权限 1 owner）、再经 Nginx 走 CSRF 登录读 `/api/auth/me`；`bootstrap-smoke` 直接跑上面那条 `bootstrap.sh`，验证脚本自造密钥、一条命令拉起、重跑幂等。也就是说「干净机器 clone 即可跑起来」这条路径是被 CI 持续验证的，而不是只在开发机上凑巧能跑。
 
 
 ---

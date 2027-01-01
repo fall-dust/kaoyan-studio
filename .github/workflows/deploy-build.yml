@@ -142,3 +142,71 @@ jobs:
       - name: 收尾
         if: always()
         run: docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" down -v --remove-orphans || true
+
+  # 这一 job 验的是「用户真会执行的那一条命令」：bootstrap.sh 自己生成 .env（随机密钥）、
+  # 构建镜像、拉起整套栈、等健康，然后再断言站点与登录，以及重跑时密钥不被动过。
+  bootstrap-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 一条命令部署（脚本自造 .env 与随机密钥）
+        run: bash deploy/docker/bootstrap.sh --port 8081 --tag ci-bootstrap --wait 900
+
+      - name: 断言脚本部署结果（健康检查 + 经 Nginx 登录）
+        run: |
+          set -u
+          body=$(curl -fsS http://127.0.0.1:8081/api/health); echo "health: $body"
+          echo "$body" | grep -q '"status":"UP"'
+          curl -fsS http://127.0.0.1:8081/healthz
+          curl -fsS http://127.0.0.1:8081/ | grep -q '<div id="app">'
+          owner_pw=$(grep -E '^OWNER_PASSWORD=' deploy/docker/.env | cut -d= -f2-)
+          test -n "$owner_pw"
+          jar=$(mktemp)
+          token=$(curl -fsS -c "$jar" http://127.0.0.1:8081/api/auth/csrf | python3 -c 'import json,sys;print(json.load(sys.stdin)["data"]["token"])')
+          test -n "$token"
+          code=$(curl -sS -o /tmp/login-bootstrap.json -w '%{http_code}' -b "$jar" -c "$jar" \
+                -H "Content-Type: application/json" -H "X-XSRF-TOKEN: $token" \
+                -d "{\"username\":\"owner\",\"password\":\"$owner_pw\"}" \
+                http://127.0.0.1:8081/api/auth/login)
+          echo "login http=$code"; cat /tmp/login-bootstrap.json
+          test "$code" = "200"
+          curl -fsS -b "$jar" http://127.0.0.1:8081/api/auth/me | grep -q '"owner"'
+
+      - name: 断言 .env 权限 600 且重跑不换密钥（幂等）
+        run: |
+          set -u
+          mode=$(stat -c '%a' deploy/docker/.env); echo ".env 权限：$mode"; test "$mode" = "600"
+          pw_before=$(grep -E '^OWNER_PASSWORD=' deploy/docker/.env | cut -d= -f2-)
+          bash deploy/docker/bootstrap.sh --port 8081 --no-build --wait 300
+          pw_after=$(grep -E '^OWNER_PASSWORD=' deploy/docker/.env | cut -d= -f2-)
+          test "$pw_before" = "$pw_after"
+          echo "重跑后 owner 密码未变 ✅"
+
+      - name: 失败时把诊断日志投递到 issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "运行：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID（bootstrap-smoke）"
+            echo "提交：$GITHUB_SHA"
+            echo
+            echo "===== deploy/docker/.env（密钥已打码）====="
+            sed -E 's/(PASSWORD|SECRET)=.*/\1=***/' deploy/docker/.env 2>/dev/null || echo "(没有 .env)"
+            echo
+            echo "===== docker compose ps ====="
+            docker compose -f deploy/docker/docker-compose.yml --env-file deploy/docker/.env ps || true
+            echo
+            echo "===== docker compose logs 末尾 300 行 ====="
+            docker compose -f deploy/docker/docker-compose.yml --env-file deploy/docker/.env logs --no-color --tail 300 || true
+          } > /tmp/diag-bootstrap.md
+          gh issue create --title "bootstrap.sh 失败诊断 ${GITHUB_SHA:0:7}" --body-file /tmp/diag-bootstrap.md || true
+
+      - name: 收尾
+        if: always()
+        run: |
+          docker compose -f deploy/docker/docker-compose.yml --env-file deploy/docker/.env down -v --remove-orphans || true
+          rm -f deploy/docker/.env
+
