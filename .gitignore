@@ -39,3 +39,5 @@ __pycache__/
 # 部署用真实变量文件（只提交 .env.example）
 deploy/docker/.env
 deploy/**/*.env.local
+# 真实证书绝不入库（CI 用自签证书临时生成，用完即删）
+deploy/docker/certs/

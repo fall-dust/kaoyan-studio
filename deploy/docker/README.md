@@ -8,6 +8,7 @@
 | `Dockerfile.backend` | 多阶段：`maven:3.9-eclipse-temurin-21` 打包 → `eclipse-temurin:21-jre-jammy` 运行；运行数据全挂 `/data` |
 | `Dockerfile.frontend` | 多阶段：`node:22` 执行 `npm ci && npm run build` → `nginx:1.27-alpine` 托管 `dist` 并反代 `/api` `/uploads` `/reports` |
 | `nginx.site.conf` | 站点配置：SPA 回退、SSE 不缓冲、上传 120MB、安全响应头、静态长缓存 |
+| `nginx.tls.conf` | HTTPS 变体：443 + HTTP/2、80→https 301（保留 `/healthz` 探活）、HSTS；用法见 §8 |
 | `docker-compose.yml` | 三服务编排 + 健康检查 + 数据卷；`db` 首启直接导入 `db/init` 的 V89 基线快照 |
 | `.env.example` | 变量模板（数据库密码、owner 初始密码、AI 主密钥等），复制为 `.env` 使用 |
 | 仓库根 `.dockerignore` | 裁剪构建上下文（node_modules、target、.git、运行数据等） |
@@ -139,7 +140,7 @@ run 记录：`https://github.com/fall-dust/kaoyan-studio/actions/workflows/deplo
 | MySQL 容器首启导入 `db/init` | 已实测通过 | CI 断言首启后库内有 86 张 `studio_` 表、Flyway 历史仅 1 行 `89:1`、4 角色 / 15 权限 / 1 个 owner 种子 |
 | 登录链路（CSRF + `/api/auth/me`） | 已实测通过 | CI 经 Nginx 拿 `/api/auth/csrf`、带 `X-XSRF-TOKEN` 登录、再读 `/api/auth/me` 校验 owner 身份 |
 | 真实公网服务器上的首次部署 | **未实测** | CI 只覆盖单机容器内闭环；域名、证书、防火墙、备份盘、系统参数仍要按上文 §2 逐项确认 |
-| TLS 段 | 未启用 | 配置中为注释模板，需自备证书后放开 |
+| HTTPS 变体 `nginx.tls.conf` | 已实测（语法与握手） | CI job `nginx-tls-smoke`：自签证书下 `nginx -t` 通过、`https /healthz` 200 + HTTP/2 协商、HSTS 头存在、80→https 301、80 上 `/healthz` 仍 200 |
 | 多节点 / 高可用 | 未做 | 见 `docs/ha-production.md` §6 的 NOT_MEASURED 清单 |
 
 首次在任何真实服务器上部署时，建议按「`db` → `backend` → `web`」分步 `up`，每步都用上文的 `curl` 验一遍再继续，避免一次性排查三处问题。
@@ -150,4 +151,25 @@ run 记录：`https://github.com/fall-dust/kaoyan-studio/actions/workflows/deplo
 2. **前端构建脚本在 `frontend/` 之外**：`package.json` 的 `build` 是 `node ../tools/build-frontend.mjs`，该脚本按 `../tools` 的相对位置定位 `frontend/` 与构建临时目录。所以镜像里必须保持「`/src/frontend` + `/src/tools/build-frontend.mjs`」这套目录关系，且 `.dockerignore` 不能把 `tools` 整体排除（已用 `tools/*` + `!tools/build-frontend.mjs` 放行单个文件）。
 
 CI 失败时会把两次构建日志末尾、`compose ps` 与容器日志投递成 GitHub issue（标题 `deploy-build 失败诊断 <sha>`），不需要登录也能读；诊断完记得把 issue 关掉。
+
+## 8. 启用 HTTPS
+
+默认站点配置只监听 80，够内网/试跑用。要对外正式开站，换成带 443 的变体 `nginx.tls.conf`（内容与 `nginx.site.conf` 的 location 规则一致，另加 443 server、80→https 301、HSTS）：
+
+1. 把证书放成 `deploy/docker/certs/fullchain.pem` 与 `privkey.pem`（Let's Encrypt / 云厂商签发都行；自签也能跑，但浏览器会告警）；
+2. 在 `docker-compose.yml` 的 `web` 服务里加两处挂载，并把端口改成 80/443：
+
+```yaml
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./deploy/docker/nginx.tls.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./deploy/docker/certs:/etc/nginx/certs:ro
+```
+
+3. `bash deploy/docker/bootstrap.sh --no-build`（只重启），然后 `curl -I https://<域名>/healthz` 应返回 200。
+
+注意两点：**证书与私钥绝不入库**（`.gitignore` 已忽略 `deploy/docker/certs/`）；80 端口仍保留 `/healthz` 返回 200，供容器健康检查与 LB 探活，其余路径一律 301 到 https。HSTS 一旦生效浏览器会记住一年，回滚纯 HTTP 前先确认能接受。
+
+该配置的语法与握手已由 CI job `nginx-tls-smoke` 实测：自签证书 → 起 `nginx:1.27-alpine` → `nginx -t` 通过、`https /healthz` 200 且协商到 HTTP/2、HSTS 头存在、`http /` 301 到 https、80 上 `/healthz` 仍 200。
+
 
