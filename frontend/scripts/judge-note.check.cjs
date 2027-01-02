@@ -35,7 +35,7 @@ try {
 } finally {
   try { fs.unlinkSync(tmpFile) } catch { /* ignore */ }
 }
-const { mergeJudgeNote, composeJudgeNoteMarkdown } = J
+const { mergeJudgeNote, composeJudgeNoteMarkdown, stripAnswerTranscription, balanceBoldMarkers } = J
 
 let passed = 0
 let failed = 0
@@ -139,11 +139,15 @@ console.log('\n[E] 具体失分点 lostPoints：未覆盖才追加，已覆盖�
   check('已在正文的失分点不重复追加', !t2.includes('### 具体失分点'), t2)
 }
 
-console.log('\n[F] 用户已编辑（noteEditedByUser）：短路返回 note，绝不拼接旧 answer')
+console.log('\n[F] 用户已编辑（review.noteEditedByUser）：短路返回 note，绝不拼接旧 answer')
 {
-  const rev = { noteMd: '我手动修订后的整块讲评', noteEditedByUser: true, answer: '① 作答与判定：很长的旧详情，不应出现。'.repeat(5) }
+  const rev = {
+    noteMd: '我手动修订后的整块讲评',
+    review: { noteEditedByUser: true, answer: '① 作答与判定：很长的旧详情，不应出现。'.repeat(5) },
+  }
   const t = composeJudgeNoteMarkdown(rev)
   check('原样返回编辑稿', t === '我手动修订后的整块讲评', t)
+  check('不拼接旧 answer', !t.includes('不应出现'), t)
 }
 
 console.log('\n[G] note 为空时直接采用旧 answer；note 与 answer 都为空时返回空串')
@@ -208,6 +212,238 @@ console.log('\n[I] 全库导出等价性（可选，存在 tmp 审计产物时�
   } else {
     console.log('  - 跳过（未找到 tmp 全库导出）')
   }
+}
+
+console.log('\n[J] 开头「我的作答（原卷转录）」回声剥离：只删作答回声，保留同段得分/标准答案/扣分理由')
+{
+  const strip = stripAnswerTranscription
+  // J1 选择题 note_md：回声与得分/理由挤在同一段（真实样本 565）
+  const j1 = '我的作答（原卷转录）：D。本题真实得分：2/2（满分，无扣分）。判分理由：手写 D ✓。四步齐全，尾指针特判是关键。'
+  const o1 = strip(j1)
+  check('J1 删去转录标签与回声字母', !o1.includes('原卷转录') && !/我的作答/.test(o1) && !/^D[。，]/.test(o1), o1)
+  check('J1 保留得分与判分理由', o1.includes('本题真实得分：2/2') && o1.includes('判分理由') && o1.includes('手写 D'), o1)
+  check('J1 以得分为开头', o1.startsWith('本题真实得分'), o1)
+
+  // J2 回声与标准答案/得分同段，多个边界标签（真实样本 A；标准答案：A；本题真实得分…）
+  const j2 = '你的作答：A；标准答案：A；本题真实得分：2/2。'
+  const o2 = strip(j2)
+  check('J2 删去「你的作答：A；」回声', !/你的作答/.test(o2) && !o2.startsWith('A'), o2)
+  check('J2 保留标准答案与得分', o2.includes('标准答案：A') && o2.includes('本题真实得分：2/2'), o2)
+
+  // J3 加粗标签 + 转录标记在答案之后（真实变体：你的作答：B（原卷转录，未改写）。）
+  const j3 = '**你的作答：**B（原卷转录，未改写）。本题真实得分：0/2。扣分理由：第一项错误。'
+  const o3 = strip(j3)
+  check('J3 删去加粗回声与后置转录标记', !o3.includes('你的作答') && !o3.includes('原卷转录') && !o3.includes('未改写'), o3)
+  check('J3 保留得分与扣分理由', o3.startsWith('本题真实得分') && o3.includes('扣分理由：第一项错误'), o3)
+  check('J3 加粗标记配平（无孤立 **）', (o3.match(/\*\*/g) || []).length % 2 === 0, o3)
+
+  // J4 主观题：转录独占一个块，其后是得分块与扣分块（真实样本 417 形态，GFM 化后）
+  const j4 = [
+    '**我的作答（原卷转录）：**(1)中序遍历二叉树，输出左括号并递归。(2) `void f(BTree &cur){ if(!cur) return; }`',
+    '',
+    '**真实得分：**11/15，禁止改动。',
+    '',
+    '**扣分理由：**设计思想 3/5；实现 8/10，递归参数不符。合计 11。',
+  ].join('\n')
+  const o4 = strip(j4)
+  check('J4 独占转录块整体删除（含代码）', !o4.includes('原卷转录') && !o4.includes('expressionTree') && !o4.includes('中序遍历二叉树'), o4)
+  check('J4 保留独立得分块与扣分块', o4.includes('11/15') && o4.includes('禁止改动') && o4.includes('扣分理由') && o4.includes('递归参数不符'), o4)
+
+  // J5 回声跨多行（<br> 转换为单换行），边界标签在后续行
+  const j5 = [
+    '**我的作答（原卷转录）：**(1) 步骤一：取高 10 位。',
+    '(2) 步骤二：左补两个 0 后分组。',
+    '**真实得分：**5/7。',
+  ].join('\n')
+  const o5 = strip(j5)
+  check('J5 多行回声全部删除', !o5.includes('步骤一') && !o5.includes('步骤二') && !o5.includes('原卷转录'), o5)
+  check('J5 保留后续真实得分', o5.includes('真实得分：**5/7'), o5)
+
+  // J6 无冒号的正文提及不得误删
+  const j6 = '你的作答与标准答案一致，继续保持当前的书写规范。'
+  check('J6 「你的作答与…」无冒号正文原样保留', strip(j6) === j6, strip(j6))
+
+  // J7 正常四要素讲评不含回声：幂等且原样
+  const j7 = '① 作答与判定：7/9。\n\n② 思路断点：掩码是匹配宽度。\n\n③ 正确路径：见条件表。\n\n④ 易错提醒：/32 锁定一台主机。'
+  check('J7 正常讲评原样返回', strip(j7) === j7, strip(j7))
+
+  // J8 幂等：对所有样例再剥一次结果不变
+  for (const [i, x] of [j1, j2, j3, j4, j5].entries()) {
+    const once = strip(x)
+    check(`J8-${i + 1} 幂等`, strip(once) === once, strip(once))
+  }
+
+  // J9 compose 收口：note 与 review.answer 两路回声都被剥离，且评分信息保留
+  const rec = {
+    noteMd: '我的作答（原卷转录）：D。本题真实得分：2/2。判分理由：手写 D ✓。',
+    review: { answer: '**我的作答（原卷转录）：**D\n\n**真实得分：**2/2。\n\n**扣分理由：**无。' },
+  }
+  const c9 = composeJudgeNoteMarkdown(rec)
+  check('J9 compose 无转录标签/回声', !c9.includes('原卷转录') && !/我的作答/.test(c9), c9)
+  check('J9 compose 保留得分与理由', c9.includes('2/2') && c9.includes('判分理由'), c9)
+
+  // J10 已编辑短路分支同样剥离开头回声（clean 编辑稿保持逐字不变，见 [F]）
+  const c10 = composeJudgeNoteMarkdown({
+    noteMd: '我的作答（原卷转录）：A。本题真实得分：1/2。',
+    review: { noteEditedByUser: true, answer: '应被短路忽略的旧详情'.repeat(8) },
+  })
+  check('J10 编辑短路稿也剥回声且不拼 answer', !c10.includes('原卷转录') && !c10.includes('应被短路忽略'), c10)
+}
+
+console.log('\n[K] 全库清洗新增变体：原作答/按原卷转录/判卷结论同段从句/作答列表格列/引导句')
+{
+  const strip = stripAnswerTranscription
+
+  // K1 真实 item421：「你的原作答（原卷转录）：」独占块，其后是独立得分块
+  const k1 = [
+    '**你的原作答（原卷转录）：占1页。',
+    '即000000100000000000000001，需要访问页目录号表项',
+    '（3）执行 scanf()时，P进入阻塞态。',
+    '',
+    '**本题真实得分：**6/7（已判定，不改分）。',
+  ].join('\n')
+  const o1 = strip(k1)
+  check('K1 「你的原作答」回声块整体删除', !o1.includes('原卷转录') && !o1.includes('页目录号表项') && !o1.includes('scanf'), o1)
+  check('K1 保留独立得分块', o1.includes('本题真实得分') && o1.includes('6/7'), o1)
+
+  // K2 真实 item833：「你的作答（按原卷转录）：D。」块首 + 同段得分
+  const k2 = '你的作答（按原卷转录）：D。本题真实得分：2/2，即满分2分，无扣分。'
+  const o2 = strip(k2)
+  check('K2 「按原卷转录」变体删除回声', !o2.includes('原卷转录') && !/你的作答/.test(o2), o2)
+  check('K2 保留得分', o2.startsWith('本题真实得分') && o2.includes('2/2'), o2)
+
+  // K3 真实 item838：前面有正常导语，回声在句中，括号含「不作改写」
+  const k3 = '本题为单选题，满分2分。我的作答（原卷转录，不作改写）：C。标准答案：C。判定：正确。本题真实得分：2/2，得满分2分。'
+  const o3 = strip(k3)
+  check('K3 删除句中回声（含不作改写括号）', !o3.includes('我的作答') && !o3.includes('不作改写') && !o3.includes('原卷转录'), o3)
+  check('K3 保留导语/标准答案/判定/得分', o3.startsWith('本题为单选题') && o3.includes('标准答案：C') && o3.includes('判定：正确') && o3.includes('2/2'), o3)
+
+  // K4 真实 item550：判卷结论标签与回声同一行，分号后是得分
+  const k4 = '**判卷结论：**你的作答按原卷转录为 **C**；本题真实得分为 **2/2**，满分2分，扣0分。\n已有判卷记录为“手写 C ✓”。'
+  const o4 = strip(k4)
+  check('K4 删除「按原卷转录为 C」回声从句', !o4.includes('原卷转录') && !/转录为/.test(o4), o4)
+  check('K4 保留判卷结论标签与得分', o4.includes('判卷结论') && o4.includes('本题真实得分') && o4.includes('2/2'), o4)
+
+  // K5 真实 item650（answer 段）：判卷结果 + 「我的作答（原卷转录）为 D」
+  const k5 = '**判卷结果：**我的作答（原卷转录）为 D；本题真实得分 $2/2$，满分，无扣分。判分理由：手写 D ✓。'
+  const o5 = strip(k5)
+  check('K5 删除「为 D」回声从句', !o5.includes('原卷转录') && !/我的作答/.test(o5), o5)
+  check('K5 保留标签/得分/理由', o5.includes('判卷结果') && o5.includes('2/2') && o5.includes('判分理由'), o5)
+
+  // K6 真实 item813：回声是逗号从句，前缀是判卷结论标签，后面紧跟标准答案
+  const k6 = '**判卷结论：**我的作答记录为 B（原卷转录），标准答案为 B，二者选项字母一致。按本题2分分值，本题真实得分为2/2。'
+  const o6 = strip(k6)
+  check('K6 删除「记录为 B（原卷转录）」逗号从句', !o6.includes('原卷转录') && !/我的作答记录/.test(o6), o6)
+  check('K6 保留标签前缀与标准答案/得分', o6.includes('判卷结论') && o6.includes('标准答案为 B') && o6.includes('2/2'), o6)
+
+  // K7 真实 item831：导语后回声从句，分号串联标准答案/得分，其后是大段选项分析
+  const k7 = '**判卷结果：**本题为2026年第32题，考查鼠标中断处理程序完成的操作。你的作答（原卷转录）：D；标准答案：D；本题真实得分：2/2，判定正确，不扣分。扣分理由：无。评阅只看原卷作答：选项D表示将数据传送到内核数据区。'
+  const o7 = strip(k7)
+  check('K7 删除回声从句', !o7.includes('你的作答（原卷转录）'), o7)
+  check('K7 保留导语/标准答案/得分/扣分/分析', o7.includes('鼠标中断处理程序') && o7.includes('标准答案：D') && o7.includes('2/2') && o7.includes('扣分理由：无') && o7.includes('选项D表示'), o7)
+
+  // K8 真实 item423：纯引导句「你的作答按原卷转录，扣分理由如下。」
+  const k8 = '**本题真实得分：6/9（已判定，不改分）。**你的作答按原卷转录，扣分理由如下。'
+  const o8 = strip(k8)
+  check('K8 删除转录引导句', !o8.includes('按原卷转录') && !o8.includes('扣分理由如下'), o8)
+  check('K8 保留得分句', o8.includes('6/9'), o8)
+
+  // K9 真实 item467/423 型 GFM 表格：删除「我的/你的作答（原卷转录/原卷）」列，保留其余列与行
+  const k9 = [
+    '| 小题 | 我的作答（原卷转录） | 得分 | 扣分理由 |',
+    '| --- | --- | --- | --- |',
+    '| (1) | 物理地址28位。 | 2/2 | 28位正确。 |',
+    '| (2) | 全相联映射；TLB采用 DRAM。 | 1/3 | TLB写 DRAM错。 |',
+  ].join('\n')
+  const o9 = strip(k9)
+  check('K9 表头作答列被删', !/我的作答/.test(o9) && o9.includes('| 小题 | 得分 | 扣分理由 |'), o9)
+  check('K9 分隔行同步为 3 列', /^\| --- \| --- \| --- \|$/m.test(o9), o9)
+  check('K9 作答单元格文本删除', !o9.includes('物理地址28位') && !o9.includes('TLB采用 DRAM'), o9)
+  check('K9 得分与扣分理由保留', o9.includes('2/2') && o9.includes('28位正确') && o9.includes('1/3') && o9.includes('TLB写 DRAM错'), o9)
+
+  // K10 纯过程说明句（无得分/标准答案值/技术分析）整句清理，避免展示层残留「原卷转录」字样
+  const k10a = '判卷只核对选项字母，不改变原卷转录，也不把解析文字当成作答。'
+  check('K10a 纯元说明句整句删除', strip(k10a) === '', JSON.stringify(strip(k10a)))
+  const k10b = '原卷转录只记录我的选择 A，不改写、不替换为其他答案；已判定分数保持2/2，不另设扣分。'
+  const o10b = strip(k10b)
+  check('K10b 元说明分号段删除', !o10b.includes('原卷转录') && !o10b.includes('我的选择'), o10b)
+  check('K10b 保留同句得分事实', o10b.includes('已判定分数保持2/2'), o10b)
+
+  // K14 全库 6 道真实元说明题：纯元说明删除，评分/标准答案/技术分析保留
+  const k14 = [
+    ['该记录只校准表述，不改分，也不把原卷转录改写成标准答案。', '', 'K14-644 整句删除'],
+    ['判卷只核对选项字母，不改变原卷转录，也不把解析文字当成作答。', '', 'K14-759 整句删除'],
+    ['原卷转录只记录我的选择 A，不改写、不替换为其他答案；已判定分数保持2/2，不另设扣分。', '已判定分数保持2/2', 'K14-771 删段留分'],
+    ['说明：本题按原卷转录，作答与得分均未改动；判卷结论与官方答案、推演结论保持一致。', '判卷结论与官方答案', 'K14-801 删段留结论'],
+    ['说明：本题为单选题，选对即得2分；作答记录按原卷转录，未作改写。', '选对即得2分', 'K14-804 删段留评分规则'],
+    ['阅卷以原卷转录的作答 A为准，不因解析写法改变结果；判卷结论与官方答案、推演结论一致：基准地址与 A的低3位相同。', '基准地址', 'K14-814 删段留技术分析'],
+  ]
+  for (const [input, keep, name] of k14) {
+    const o = strip(input)
+    check(`${name}：无「原卷转录」`, !o.includes('原卷转录'), o)
+    if (keep) check(`${name}：保留「${keep}」`, o.includes(keep), o)
+  }
+  // 含真实技术分析/得分的句子不得被元说明规则误删
+  const k14safe = '本题真实得分：2/2。标准答案：C。扣分理由：无。复核时，设块长为 $s$，块数 $b=\\frac{400}{s}$。'
+  check('K14 评分+技术分析句原样保留', strip(k14safe) === k14safe, strip(k14safe))
+
+  // K11 幂等
+  for (const [i, x] of [k1, k2, k3, k4, k5, k6, k7, k8, k9].entries()) {
+    const once = strip(x)
+    check(`K11-${i + 1} 幂等`, strip(once) === once, strip(once))
+  }
+
+  // K12 compose 收口字符串型 review 中的 MD 表格作答列
+  const c12 = composeJudgeNoteMarkdown({
+    noteMd: '',
+    review: '| 小问 | 你的作答（原卷） | 得分 |\n| --- | --- | --- |\n| (1) | 可断定3个帧。 | 2/2 |',
+  })
+  check('K12 compose 删除表格作答列且保留得分', !c12.includes('可断定3个帧') && c12.includes('| 小问 | 得分 |') && c12.includes('2/2'), c12)
+
+  // K13 合并器不得把结构化表格切碎：表格经合并后仍保持 GFM 行结构与竖线
+  const c13 = composeJudgeNoteMarkdown({
+    noteMd: '本题得分 7/15。',
+    review: {
+      answer: [
+        '**本题真实得分：7/15。**',
+        '',
+        '| 小题 | 得分 | 扣分理由 |',
+        '| --- | --- | --- |',
+        '| (1) | 2/2 | 28位正确。 |',
+        '| (2) | 1/3 | TLB写 DRAM错。 |',
+      ].join('\n'),
+    },
+  })
+  check('K13 表格表头与两行完整保留', c13.includes('| 小题 | 得分 | 扣分理由 |') && c13.includes('| (1) | 2/2 | 28位正确。 |') && c13.includes('| (2) | 1/3 | TLB写 DRAM错。 |'), c13)
+  check('K13 表格分隔行保留', /\| --- \| --- \| --- \|/.test(c13), c13)
+
+  // L 加粗配平：句子切分甩落闭合 ** 后，逐行补全，且不破坏正常行/代码/围栏
+  const l1 = balanceBoldMarkers('**本题真实得分：6/9（已判定，不改分）。')
+  check('L1 孤立开标记行尾补闭合', l1 === '**本题真实得分：6/9（已判定，不改分）。**', l1)
+  const l2 = balanceBoldMarkers('**正常加粗**与普通文本。')
+  check('L2 已配平行不改动', l2 === '**正常加粗**与普通文本。', l2)
+  const l3 = balanceBoldMarkers('| (1) | **2/2** | 正确。 |\n| (2) | 1/3 | 错。 |')
+  check('L3 表格行不被误补', l3 === '| (1) | **2/2** | 正确。 |\n| (2) | 1/3 | 错。 |', l3)
+  const l4 = balanceBoldMarkers('```\n** 代码里的星号不计数\n```\n正文 **未闭合')
+  check('L4 围栏代码内跳过、正文仍配平', l4 === '```\n** 代码里的星号不计数\n```\n正文 **未闭合**', l4)
+  check('L5 幂等', balanceBoldMarkers(l1) === l1, balanceBoldMarkers(l1))
+
+  // L6 compose 出口保证每行 ** 成对（423 型：加粗句被句号切分后孤立），且表格作答列仍删除
+  const c16 = composeJudgeNoteMarkdown({
+    noteMd: '6/9。(1) 2/2 ✓。',
+    review: {
+      answer: [
+        '**本题真实得分：6/9（已判定，不改分）。**你的作答按原卷转录，扣分理由如下。',
+        '',
+        '| 小问 | 你的作答（原卷） | 得分 | 扣分理由 |',
+        '| --- | --- | --- | --- |',
+        '| (1) | 可断定3个帧。 | 2/2 | 正确。 |',
+      ].join('\n'),
+    },
+  })
+  const oddLines = c16.split('\n').filter(l => (l.replace(/`[^`]*`/g, '').match(/\*\*/g) || []).length % 2 === 1)
+  check('L6 compose 无奇数 ** 行', oddLines.length === 0, JSON.stringify(oddLines))
+  check('L6 作答列仍删除且表格保留', !c16.includes('可断定3个帧') && c16.includes('| 小问 | 得分 | 扣分理由 |'), c16)
 }
 
 console.log(`\n结果：${passed} 通过，${failed} 失败\n`)
