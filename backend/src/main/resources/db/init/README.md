@@ -45,7 +45,7 @@ SOURCE backend/src/main/resources/db/init/02-seed.sql;
 ## 最近一次同步（2027-01-02，V91 → V92）
 - 切片 18 新增 `V92__session_epoch.sql`（方案 §13.2 会话外部化）：零新增表，给 `studio_sys_user` 增加 1 列 `session_epoch INT NOT NULL DEFAULT 0`（位于 `last_login_at` 之后）：踢下线/改密等操作 +1，旧会话下一次请求即被 `SessionEpochFilter` 判失效（401），跨实例生效。历史账号默认 0。`01-schema.sql` 同步该列并把 baseline 记录推进为 **BASELINE 92**（结构仍 85 张业务表）。
 - 双路径结构对账（13307 沙箱，`V92FlywayMigrationTest` 2 例）：**BASELINE 92 空库导入**不重放历史且含 `session_epoch`；**V91 存量库执行 V92**只执行一次，存量账号 `session_epoch` 默认 0，两路径结构逐列一致。受基线号影响的既有迁移测试（`V64` / `V70` / `V86`–`V91`）补齐 `MigrationBaselineSupport.stripV92` 并回归通过。
-- 边界：生产库当前已落 V91；**V92 尚未在生产 3306 落库**，待下次重启后端时由 Flyway 执行（纯加列、无 DDL 风险，MySQL 8 即时列）。本次未重启 8788、未 push（将在切片 16–19 合并提交后 push）。
+- 生产落库实测（2027-01-02）：切片 16–19 合并提交 `6b4e244` 已 push；备份生产库后重启 8788（新 jar，启动 15:52:06），Flyway 自动执行 V92（`studio_flyway_schema_history` 92 session epoch success=1），`studio_sys_user.session_epoch` 列就位（8 个存量账号默认 0），health UP。
 
 ## 上一次同步（2027-01-02，V90 → V91）
 

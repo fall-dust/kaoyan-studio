@@ -134,7 +134,7 @@
 - **重建接口**：`POST /api/kb/v2/reindex`（`kb:sync`，可带 `max` 默认 200）为未删除且有正文的文档按当前 Embedding 模型排 `REBUILD` 事件并触发一次 `worker.tick()`，用于切换 Embedding 模型/向量后端后的全量重建；旧版本在新版本激活前持续可查。
 - **配置与启停**：`application.yml` 新增 `kaoyan.kb.embedding.{provider,url,model,dim,timeout-ms}` 与 `kaoyan.kb.qdrant.{url,collection,api-key}`（均环境变量可覆盖）；`tools/start-backend.ps1` 默认注入本机 BGE-M3 与 Qdrant 地址（外部 env 可覆盖）；`tools/kb/start-kb-services.ps1` / `stop-kb-services.ps1` 启停 Qdrant（`E:\0\kaoyan-services\qdrant\vector-svc.exe`，因安全软件会拦截原名 `qdrant.exe` 写文件）与 BGE-M3 服务。
 - **完成标准实测**：`KbV2RealDepsUnitTest`（7 例：32 条分片批量与顺序、非 200/维度不符/不可达抛不可用、provider 别名、Qdrant 404 自建集合 + 缓存 + 检索带权限过滤 + upsert 维度前置拒绝、集合维度不一致明确报错、业务来源幂等/已删除跳过/异常吞掉）；`KbV2LiveStackMySqlTest`（门控 `-Dkaoyan.kb.live=true`，真实 MySQL 13307 + 真实 BGE-M3 8090 + 真实 Qdrant 6333：两个文档真实向量化写入 Qdrant 并激活、改述语义查询正确排序命中（命中带激活 revisionId）、Embedding 指向死端口时 DEGRADED 不激活且 attempts 归 0 旧索引可用、依赖恢复后同 worker 自动续建激活）。
-- **边界（未实现）**：生产 8788 是否已切到 `bge-m3`+Qdrant 取决于重启时的 env 注入与 `/reindex` 执行；未做跨机 Qdrant 集群/副本；BGE-M3 ONNX 单进程串行推理；笔记/题目删除后的自动索引剔除依赖下一次任一来源写入触发的重渲染（未接删除钩子）。
+- **边界（未实现）**：2027-01-02 生产 8788 已以新 jar 重启并注入 `bge-m3`+Qdrant+OCR 环境变量，存量文档（id=28）已按 `bge-m3` 重建为 ACTIVE 版本（17 chunks / 17 vectors，Qdrant 集合 `kaoyan_kb` 1024 维）；未做跨机 Qdrant 集群/副本；BGE-M3 ONNX 单进程串行推理；笔记/题目删除后的自动索引剔除依赖下一次任一来源写入触发的重渲染（未接删除钩子）。
 
 ## 11. 离线评测集与灰度回滚（切片 17）
 
