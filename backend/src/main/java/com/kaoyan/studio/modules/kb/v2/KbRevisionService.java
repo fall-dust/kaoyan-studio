@@ -125,9 +125,10 @@ public class KbRevisionService {
         }
         jdbc.update("UPDATE studio_kb_document_revision SET state='RETIRED', retired_at=NOW(3) "
                 + "WHERE doc_id=? AND state='ACTIVE'", rev.docId());
-        // 唯一用户可见提交点
-        jdbc.update("UPDATE studio_kb_document SET active_revision_id=?, status='READY', error_msg=NULL "
-                + "WHERE id=? AND (active_revision_id IS NULL OR active_revision_id<>?)", rev.id(), rev.docId(), rev.id());
+        // 唯一用户可见提交点（同步 chunk_count 为激活版本实际块数，避免列表/概览展示 V1 旧分块计数）
+        jdbc.update("UPDATE studio_kb_document SET active_revision_id=?, status='READY', chunk_count=?, error_msg=NULL "
+                + "WHERE id=? AND (active_revision_id IS NULL OR active_revision_id<>?)",
+                rev.id(), rev.chunkCount(), rev.docId(), rev.id());
         // 激活后不再需要 V1 写入路径的历史遗留块：同一事务内清掉，避免新旧两版内容重复出现在检索里
         jdbc.update("DELETE FROM studio_kb_chunk WHERE doc_id=? AND revision_id IS NULL", rev.docId());
         jdbc.update("UPDATE studio_kb_document_revision SET state='ACTIVE', activated_at=NOW(3) "

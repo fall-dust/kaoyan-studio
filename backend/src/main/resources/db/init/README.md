@@ -46,7 +46,7 @@ SOURCE backend/src/main/resources/db/init/02-seed.sql;
 - 切片 20（知识库大修 + 多用户协同）新增 `V93__kb_share_and_publish.sql`：新增 2 张表 `studio_kb_share`（文档级共享授权：grantee_type=USER/ROLE、grantee_id、permission=READ/WRITE，uk_kb_share(doc_id,grantee_type,grantee_id) 唯一，idx_kb_share_grantee）与 `studio_kb_publish_request`（公开申请：requested_by、note、state=PENDING/APPROVED/REJECTED、reviewed_by、review_note、reviewed_at，idx_kb_publish_doc/idx_kb_publish_state）。`01-schema.sql` 已同步建表并把 baseline 记录推进为 **BASELINE 93**（87 张业务表）。
 - 双路径结构对账（13307 沙箱，`V93FlywayMigrationTest` 2 例）：**BASELINE 93 空库导入**不重放历史且含两表与索引；**V92 存量库执行 V93**只执行一次，两路径结构逐列逐索引一致。受基线号影响的既有迁移测试 `V64`/`V70`/`V86`–`V92` 补齐 `MigrationBaselineSupport.stripV93` 并回归通过。
 - 行为验收（13307 沙箱，`KbShareVisibilityMySqlTest` 3 例）：USER/ROLE 共享授权 UPSERT 与撤销、仅所有者可管理共享；共享后列表「共享给我/全部」、混合检索、向量网关（Local/Qdrant filter）与引用打开全部放行，撤销后立即不可见且旧引用 403；公开申请经 content:write 审核通过后 scope→SYSTEM 并清旧版本/分块/向量、按文档所有者入队 UPSERT 重建；超过 1,500,000 字符的文档重新解析后文首标记「部分导入」并写明原文总数与缺失范围，不再静默截断。
-- 生产落库与验证：见 `.memory/log.md` 与仓库提交记录（V93 上线后补记）。
+- 生产落库与验证：2027-01-02 已备份生产库后重启 8788，Flyway V93 成功落库（`studio_flyway_schema_history` 最高版本 93）；状态与边界见 `.memory/log.md` 与仓库提交 `34be871`（V93 上线后已补记）。
 ## 上一次同步（2027-01-02，V91 → V92）
 - 切片 18 新增 `V92__session_epoch.sql`（方案 §13.2 会话外部化）：零新增表，给 `studio_sys_user` 增加 1 列 `session_epoch INT NOT NULL DEFAULT 0`（位于 `last_login_at` 之后）：踢下线/改密等操作 +1，旧会话下一次请求即被 `SessionEpochFilter` 判失效（401），跨实例生效。历史账号默认 0。`01-schema.sql` 同步该列并把 baseline 记录推进为 **BASELINE 92**（结构仍 85 张业务表）。
 - 双路径结构对账（13307 沙箱，`V92FlywayMigrationTest` 2 例）：**BASELINE 92 空库导入**不重放历史且含 `session_epoch`；**V91 存量库执行 V92**只执行一次，存量账号 `session_epoch` 默认 0，两路径结构逐列一致。受基线号影响的既有迁移测试（`V64` / `V70` / `V86`–`V91`）补齐 `MigrationBaselineSupport.stripV92` 并回归通过。
