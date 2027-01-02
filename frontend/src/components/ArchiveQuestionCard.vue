@@ -634,8 +634,10 @@ function onHeaderClick() { emit('toggle') }
           </div>
 
           <div class="aq-answer-foot">
-          <!-- 填空 / 解答题文本作答（选择题无选项时兜底填字母） -->
-          <div v-if="!drillIsChoice || !opts.length" style="margin-top:12px" @dragover.prevent @drop="onAnswerAreaDrop" @paste="onAnswerAreaPaste">
+          <!-- 填空 / 解答题作答区：仅「可编辑作答」与「复现跳过提示」留在左列题干下方；
+               只读回看的「本批次作答」已统一移到右列判卷依据顶部，左列只保留题目（2027-01-02）。
+               有选项选择题走选项点选，整个文本作答区不渲染。 -->
+          <div v-if="(!drillIsChoice || !opts.length) && (canAnswer || (!currentDraft && drillContext))" style="margin-top:12px" @dragover.prevent @drop="onAnswerAreaDrop" @paste="onAnswerAreaPaste">
             <NInput
               v-if="canAnswer"
               :value="textDraftInput"
@@ -652,10 +654,6 @@ function onHeaderClick() { emit('toggle') }
               :model-value="answerImages"
               @update:model-value="onAnswerImagesChange"
             />
-            <div v-if="!canAnswer && currentDraft" class="my-ans-box">
-              <div class="my-ans-label">{{ drillContext && drillLocked ? '本次作答（只读）：' : '本批次作答：' }}</div>
-              <MarkdownView :text="currentDraft" compact />
-            </div>
             <div v-if="!canAnswer && !currentDraft && drillContext" class="muted-sm" style="margin-top:12px">{{ drillStateIsSkip ? '本题已跳过（跳过不算作答、不写作答历史）；点上方「撤回跳过」可回到未复现继续作答' : '（本次提交未填写文字作答）' }}</div>
           </div>
 
@@ -743,12 +741,13 @@ function onHeaderClick() { emit('toggle') }
                 已手动核定 {{ latestScoreText }}（原四要素讲评已保留），<a :href="latestPdfUrl" target="_blank" rel="noopener" style="color:var(--brand); font-weight:600; text-decoration:underline">打开本次批改 PDF 报告 ↗</a>
               </NAlert>
 
-              <div v-if="drillContext && canAnswer && sessionItem && sessionItem.userAnswer" class="my-answer-strip">
+              <div v-if="drillContext && canAnswer && sessionItem && sessionItem.userAnswer" class="my-answer-strip is-full">
                 <b>已提交存档（只读）：</b>
                 <MarkdownView :text="String(sessionItem.userAnswer)" compact />
               </div>
-              <!-- 文本/填空/无选项选择：左列作答框（可编辑输入或只读框）已展示同一份作答，右列不再重复；
-                   仅「有选项选择题」左列只渲染选项标签，这里保留一行字母回显与对错结论。 -->
+              <!-- 作答统一在右列展示（2027-01-02 起左列只放题干/选项）：
+                   有选项选择题保留一行字母+对错结论；主观/填空等无选项题在只读回看态展示完整作答。
+                   可编辑作答态的输入框仍在左列题干下方（盲答面板右列另有实时回显条）。 -->
               <div v-if="currentDraft && drillIsChoice && opts.length" class="my-answer-strip">
                 <b>{{ drillContext ? (canAnswer ? '正在重答的草稿：' : '本次作答：') : '本批次作答：' }}</b>
                 <template v-if="drillIsChoice && myLetters">
@@ -756,6 +755,14 @@ function onHeaderClick() { emit('toggle') }
                   <span v-else :class="myLetters === correctLetters ? 'c-green' : 'c-red'">{{ myLetters }}{{ myLetters === correctLetters ? '（正确）' : `（正确答案 ${correctLetters || '—'}）` }}</span>
                 </template>
                 <MarkdownView v-else :text="String(currentDraft)" compact />
+              </div>
+              <!-- 主观题/填空等：只读回看（封存批次、复现锁定）时完整作答移到右列，左列不再渲染作答框 -->
+              <div
+                v-if="!canAnswer && currentDraft && !(drillIsChoice && opts.length)"
+                class="my-answer-strip is-full"
+              >
+                <b>{{ drillContext && drillLocked ? '本次作答（只读）：' : '本批次作答：' }}</b>
+                <MarkdownView :text="String(currentDraft)" compact />
               </div>
 
               <!-- 所有试卷统一按整块 Markdown 原样渲染（不再拆分四要素彩色卡片，也不显示「📝 判卷诊断与讲评」等固定区域标题） -->
@@ -987,11 +994,7 @@ function onHeaderClick() { emit('toggle') }
 .opt-tag.mine { background: var(--st-mine-bg); color: var(--st-mine-text); border: 1px solid var(--st-mine-border); }
 .opt-tag.right { background: var(--st-right-bg); color: var(--st-right-text); border: 1px solid var(--st-right-border); }
 
-/* 只读作答原文可能极长（AI 还原/多小问解答）：只设 max-height 随内容自适应，超高后在块内滚动；
-   作答是辅助参考，限高收紧（约 15vh/156px 上限），把纵向空间让给题干，避免长作答喧宾夺主 */
-.my-ans-box { margin-top: 12px; background: var(--paper-bg); border-radius: 8px; padding: 9px 12px; font-size: 13px; max-height: clamp(84px, 15vh, 156px); overflow-y: auto; overscroll-behavior: contain; }
 .aq-reanswer-bar { margin: 6px 0 8px; padding: 6px 10px; border-radius: 8px; font-size: 12px; line-height: 1.5; color: var(--brand); background: var(--brand-soft); border: 1px solid var(--brand-border); }
-.my-ans-label { font-weight: 600; color: var(--ink-secondary); font-size: 12px; margin-bottom: 2px; }
 .drill-box { margin-top: 14px; padding: 12px; border-radius: 10px; background: var(--brand-soft); border: 1px dashed var(--brand); }
 .drill-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .drill-res { margin-top: 8px; font-size: 13px; font-weight: 600; }
@@ -1040,6 +1043,11 @@ function onHeaderClick() { emit('toggle') }
 .jt-ops { display: flex; align-items: center; gap: 10px; }
 
 .my-answer-strip { margin-bottom: 10px; font-size: 13px; padding: 7px 12px; border-radius: 8px; background: var(--st-mine-bg); }
+/* 右列完整作答块（主观题/填空只读回看）：标签独占一行，长文随右栏 .aq-pane-body 整体滚动，不做内嵌滚动条 */
+.my-answer-strip.is-full { padding: 10px 14px; }
+.my-answer-strip.is-full > b { display: block; margin-bottom: 4px; font-size: 12.5px; color: var(--ink-secondary); }
+.my-answer-strip.is-full :deep(.q-md > :first-child) { margin-top: 0; }
+.my-answer-strip.is-full :deep(.q-md > :last-child) { margin-bottom: 0; }
 .c-green { color: var(--st-right-text); font-weight: 700; } .c-red { color: var(--st-wrong-text); font-weight: 700; } .c-mine { color: var(--st-mine-text); font-weight: 700; }
 
 .judge-note-plain { padding: 2px 1px; }
