@@ -84,8 +84,8 @@ class V70MigrationSandboxTest {
             try (Connection c = conn(db); Statement st = c.createStatement()) {
                 ResultSet hist = st.executeQuery("SELECT COUNT(*), MAX(version) FROM studio_flyway_schema_history");
                 assertTrue(hist.next());
-                assertEquals(1, hist.getInt(1), "V86 基线之上不应再追加任何历史迁移记录");
-                assertEquals("89", hist.getString(2), "基线记录版本必须等于最新迁移版本 89");
+                assertEquals(1, hist.getInt(1), "终态基线之上不应再追加任何历史迁移记录");
+                assertEquals("90", hist.getString(2), "基线记录版本必须等于最新迁移版本 90");
 
                 assertEquals("2013/PAST", examOf(st, "2013-1"), "408 真题回填 exam.year/kind，原有 bookName 保留");
                 assertEquals("2015/PAST", examOf(st, "M-2015-1"), "数二真题按 qid 年份回填 PAST");

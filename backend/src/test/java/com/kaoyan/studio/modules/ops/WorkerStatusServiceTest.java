@@ -124,6 +124,14 @@ class WorkerStatusServiceTest {
         assertFalse(err.contains("\n"));
         assertTrue(err.contains("password=***"));
 
+        // 心跳时间取 LocalDateTime.now()，同一毫秒内连发两次会让「上次成功时间必须刷新」断言抖红；
+        // 这里显式推进时钟，保证断言检验的是刷新行为而不是机器速度。
+        try {
+            Thread.sleep(5);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            fail("测试线程被中断");
+        }
         svc.heartbeat(WorkerStatusService.TYPE_AI_RUN, "ai-run-abcd1234", true, "SUCCESS", 8L,
                 Map.of("reclaimed", 0), null);
         Map<String, Object> recovered = json(jdbc.store.get(key));

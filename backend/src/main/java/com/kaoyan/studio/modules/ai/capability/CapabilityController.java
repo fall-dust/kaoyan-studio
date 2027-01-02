@@ -74,8 +74,8 @@ public class CapabilityController {
 
     @GetMapping("/memory")
     @PreAuthorize("hasAuthority('ai:memory')")
-    public ApiResult<?> memoryList() {
-        return ApiResult.ok(memoryService.list());
+    public ApiResult<?> memoryList(@RequestParam(defaultValue = "false") boolean includeInvalid) {
+        return ApiResult.ok(memoryService.list(includeInvalid));
     }
 
     @PostMapping("/memory")
@@ -103,6 +103,13 @@ public class CapabilityController {
     public ApiResult<?> memoryPause(@PathVariable long id, @RequestBody Map<String, Object> body) {
         memoryService.pause(id, Boolean.TRUE.equals(body.get("paused")) || "true".equalsIgnoreCase(String.valueOf(body.get("paused"))));
         return ApiResult.ok();
+    }
+
+    /** 确认候选记忆：AI 受控提取的记忆必须本人确认后才进入模型上下文。 */
+    @PostMapping("/memory/{id}/confirm")
+    @PreAuthorize("hasAuthority('ai:memory')")
+    public ApiResult<?> memoryConfirm(@PathVariable long id) {
+        return ApiResult.ok(memoryService.confirm(id));
     }
 
     @SuppressWarnings("unchecked")

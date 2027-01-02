@@ -83,7 +83,7 @@ class V86FlywayMigrationTest {
                 while (rs.next()) {
                     rows++;
                     assertEquals(1, rs.getInt("success"));
-                    assertEquals("89", rs.getString("version"));
+                    assertEquals("90", rs.getString("version"));
                     assertEquals("BASELINE", rs.getString("type"));
                 }
                 assertEquals(1, rows, "当前基线之上不应再执行任何历史迁移");
@@ -130,6 +130,11 @@ class V86FlywayMigrationTest {
 st.execute("ALTER TABLE studio_ai_chat_session DROP INDEX idx_acs_stream_lease, DROP COLUMN stream_owner, DROP COLUMN stream_lease_until, DROP COLUMN stream_heartbeat_at, DROP COLUMN stream_cancel_requested");
                 st.execute("ALTER TABLE studio_tutor_run DROP INDEX idx_tutor_run_lease, DROP COLUMN lease_owner, DROP COLUMN lease_until, DROP COLUMN heartbeat_at");
                 st.execute("ALTER TABLE studio_tutor_batch DROP INDEX idx_tutor_batch_lease, DROP COLUMN lease_owner, DROP COLUMN lease_until, DROP COLUMN heartbeat_at");
+                st.execute("ALTER TABLE studio_ai_memory DROP INDEX idx_aim_uid_status, DROP INDEX idx_aim_uid_hash, DROP INDEX idx_aim_source, "
+                        + "DROP COLUMN memory_type, DROP COLUMN source_type, DROP COLUMN source_id, DROP COLUMN source_revision, "
+                        + "DROP COLUMN confidence, DROP COLUMN status, DROP COLUMN superseded_by, DROP COLUMN purpose_mask, "
+                        + "DROP COLUMN sensitivity, DROP COLUMN expires_at, DROP COLUMN content_hash, DROP COLUMN created_by, "
+                        + "DROP COLUMN invalidated_at, DROP COLUMN invalid_reason");
                                 st.execute("UPDATE studio_flyway_schema_history SET version='85' WHERE installed_rank=1");
             }
             flyway(db).migrate();
@@ -138,7 +143,8 @@ st.execute("ALTER TABLE studio_ai_chat_session DROP INDEX idx_acs_stream_lease, 
                 assertEquals("1", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history WHERE version='86' AND type='SQL' AND success=1"));
                 assertEquals("1", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history WHERE version='87' AND type='SQL' AND success=1"));
                 assertEquals("1", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history WHERE version='89' AND type='SQL' AND success=1"));
-                assertEquals("5", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history"), "重复 migrate 不得产生重复迁移记录（85基线+86+87+88+89）");
+                assertEquals("1", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history WHERE version='90' AND type='SQL' AND success=1"));
+                assertEquals("6", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history"), "重复 migrate 不得产生重复迁移记录（85基线+86+87+88+89+90）");
                 assertEquals(expected, structure(c, db), "升级后 V86 结构必须与 V86 空库快照逐列逐索引一致");
             }
         } finally {

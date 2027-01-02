@@ -451,12 +451,13 @@ export const aiActionApi = {
   execute: (key: string, args: any, confirmed = false, sessionId?: number) =>
     apiPost<any>('/api/ai/actions/execute', { key, args, confirmed, sessionId }),
   logs: (limit = 50) => apiGet<any[]>('/api/ai/actions/logs', { limit }),
-  memory: () => apiGet<any[]>('/api/ai/memory'),
-  remember: (data: { content: string; kind?: string; weight?: number; sessionId?: number }) =>
+  memory: (includeInvalid = false) => apiGet<any[]>('/api/ai/memory', { includeInvalid }),
+  remember: (data: { content: string; memoryType?: string; kind?: string; weight?: number; confidence?: number; purposeMask?: string; supersedes?: number; sessionId?: number }) =>
     apiPost<any>('/api/ai/memory', data),
-  updateMemory: (id: number, data: { content?: string; weight?: number }) => apiPut(`/api/ai/memory/${id}`, data),
+  updateMemory: (id: number, data: { content?: string; weight?: number; confidence?: number; memoryType?: string; purposeMask?: string }) => apiPut(`/api/ai/memory/${id}`, data),
   forgetMemory: (id: number) => apiDelete(`/api/ai/memory/${id}`),
   pauseMemory: (id: number, paused: boolean) => apiPost(`/api/ai/memory/${id}/pause`, { paused }),
+  confirmMemory: (id: number) => apiPost<any>(`/api/ai/memory/${id}/confirm`, {}),
 }
 
 // AI 行动 V2：冻结意图 + 用户确认令牌 + 幂等执行（替代 V1 的 confirmed 布尔量）

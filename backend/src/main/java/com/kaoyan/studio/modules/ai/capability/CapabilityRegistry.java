@@ -249,7 +249,7 @@ public class CapabilityRegistry {
                 null));
 
         reg(new Capability("memory.forget", "忘掉一条记忆",
-                "删除本人的一条长期记忆（按记忆 id）",
+                "让本人的一条长期记忆立即失效（保留谱系留痕，不再进入任何提示词；按记忆 id）",
                 List.of(PermissionCatalog.AI_MEMORY), 1,
                 params("id", "number!"),
                 args -> {
@@ -299,9 +299,11 @@ public class CapabilityRegistry {
                 null));
 
         reg(new Capability("memory.remember", "记住这件事",
-                "把用户明确要求长期记住的信息写入个人 AI 记忆",
+                "把用户明确要求长期记住的信息写入个人 AI 记忆（默认 PREF/PROFILE 等类型，立即生效；"
+                        + "replaceId 可指定被替代的旧记忆，旧条保留谱系但立即失效）",
                 List.of(PermissionCatalog.AI_MEMORY), 1,
-                params("content", "string!", "kind", "string"),
+                params("content", "string!", "memoryType", "string", "kind", "string", "confidence", "number",
+                        "purposeMask", "string", "supersedes", "number"),
                 args -> memoryService.remember(new LinkedHashMap<>(args)),
                 null));
 

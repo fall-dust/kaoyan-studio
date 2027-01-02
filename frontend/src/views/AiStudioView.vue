@@ -338,9 +338,9 @@ const memorySaving = ref(false)
 const canMemory = computed(() => (auth.user?.permissions || []).includes('ai:memory'))
 const memoryKindOptions = [
   { label: '偏好（回答风格 / 习惯）', value: 'PREF' },
-  { label: '事实（目标院校 / 科目）', value: 'FACT' },
-  { label: '薄弱点（易错章节）', value: 'MISTAKE' },
-  { label: '历史结论（阶段总结）', value: 'SUMMARY' },
+  { label: '个人情况（目标院校 / 科目 / 作息）', value: 'PROFILE' },
+  { label: '学习状态（薄弱章节 / 进度）', value: 'LEARNING_STATE' },
+  { label: '阶段结论（复盘 / 总结）', value: 'EPISODE_SUMMARY' },
 ]
 
 async function loadMemories() {
@@ -353,10 +353,10 @@ async function addMemory() {
   if (!content) { message.warning('请填写要记住的内容'); return }
   memorySaving.value = true
   try {
-    await aiActionApi.remember({ content, kind: memoryKind.value })
+    const saved: any = await aiActionApi.remember({ content, memoryType: memoryKind.value })
     memoryDraft.value = ''
     await loadMemories()
-    message.success('已记入长期记忆，之后的回答会参考它')
+    message.success(saved?.deduped ? '已有相同内容，已直接复用该条记忆' : '已记入长期记忆，之后的回答会参考它')
   } catch (e: any) {
     message.error(e?.message || '保存失败')
   } finally {
@@ -373,18 +373,38 @@ async function toggleMemory(m: any) {
   }
 }
 
+async function confirmMemory(m: any) {
+  try {
+    await aiActionApi.confirmMemory(m.id)
+    await loadMemories()
+    message.success('已确认，这条记忆会参与之后的回答')
+  } catch (e: any) {
+    message.error(e?.message || '确认失败')
+  }
+}
+
 async function removeMemory(m: any) {
   try {
     await aiActionApi.forgetMemory(m.id)
-    memories.value = memories.value.filter(x => x.id !== m.id)
-    message.success('已删除该条记忆')
+    await loadMemories()
+    message.success('已让该记忆失效，不再参与任何回答（可在失效谱系中留痕）')
   } catch (e: any) {
-    message.error(e?.message || '删除失败')
+    message.error(e?.message || '操作失败')
   }
 }
 
 function memoryKindLabel(k: string) {
-  return { PREF: '偏好', FACT: '事实', MISTAKE: '薄弱点', SUMMARY: '结论' }[k] || k
+  return {
+    PREF: '偏好', PROFILE: '个人情况', LEARNING_STATE: '学习状态', EPISODE_SUMMARY: '阶段结论',
+    // 兼容历史 kind 取值
+    FACT: '个人情况', MISTAKE: '学习状态', SUMMARY: '阶段结论',
+  }[k] || k || '记忆'
+}
+
+function memorySourceLabel(m: any) {
+  const by = m.createdBy === 'AUTO' ? 'AI 提取' : m.createdBy === 'IMPORTED' ? '历史导入' : '你本人写入'
+  const src = m.sourceType ? ` · 来源 ${m.sourceType}` : ''
+  return `${by}${src}`
 }
 
 // ---- AI 操作记录：能力调用审计（只读） ----
@@ -460,7 +480,7 @@ onMounted(() => { loadMemories(); loadActionLogs() })
       <div class="sec-head">
         <div>
           <h2 class="sec-title">我的记忆</h2>
-          <p class="sec-hint">AI 生成前会读取这些记忆做个性化；严格按账号隔离，可随时暂停或删除。</p>
+          <p class="sec-hint">AI 生成前只读取「已确认、未过期、且当前场景允许」的记忆做个性化；严格按账号隔离，可暂停或随时让它失效。</p>
         </div>
         <NButton text size="tiny" @click="loadMemories">刷新</NButton>
       </div>
@@ -471,11 +491,16 @@ onMounted(() => { loadMemories(); loadActionLogs() })
       </div>
       <ul v-if="memories.length" class="mem-list">
         <li v-for="m in memories" :key="m.id" :class="{ paused: m.paused }">
-          <NTag size="tiny" :bordered="false" type="info">{{ memoryKindLabel(m.kind) }}</NTag>
-          <span class="mem-text">{{ m.content }}</span>
-          <span class="mem-weight">权重 {{ m.weight }}</span>
+          <NTag size="tiny" :bordered="false" type="info">{{ memoryKindLabel(m.memoryType || m.kind) }}</NTag>
+          <span class="mem-text">
+            {{ m.content }}
+            <span class="mem-meta">{{ memorySourceLabel(m) }} · 置信度 {{ m.confidence ?? 50 }}<template v-if="m.expiresAt"> · 到期 {{ m.expiresAt }}</template></span>
+          </span>
+          <NTag v-if="m.status === 'CANDIDATE'" size="tiny" :bordered="false" type="warning">待你确认</NTag>
+          <NTag v-else size="tiny" :bordered="false" type="default">{{ m.paused ? '已暂停' : '生效中' }}</NTag>
+          <NButton v-if="m.status === 'CANDIDATE'" size="tiny" text type="primary" @click="confirmMemory(m)">确认</NButton>
           <NButton size="tiny" text @click="toggleMemory(m)">{{ m.paused ? '恢复' : '暂停' }}</NButton>
-          <NButton size="tiny" text type="error" @click="removeMemory(m)">删除</NButton>
+          <NButton size="tiny" text type="error" @click="removeMemory(m)">忘掉</NButton>
         </li>
       </ul>
       <AppEmpty v-else size="small" description="还没有长期记忆" hint="告诉 AI 一次「记住……」或在对话里让它记住你的偏好" />
@@ -602,6 +627,7 @@ onMounted(() => { loadMemories(); loadActionLogs() })
 .mem-list li.paused { opacity: .55; }
 .mem-text { flex: 1; min-width: 0; font-size: 12.5px; color: var(--ink-primary); line-height: 1.6; }
 .mem-weight { font-size: 11px; color: var(--ink-muted); }
+.mem-meta { display: block; font-size: 11px; color: var(--ink-muted); margin-top: 2px; }
 
 .log-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .log-table th {
