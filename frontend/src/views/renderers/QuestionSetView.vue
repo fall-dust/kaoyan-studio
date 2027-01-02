@@ -2048,11 +2048,16 @@ onBeforeUnmount(() => {
 .report-link { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px; background: var(--paper-bg); text-decoration: none; color: inherit; font-size: 12.5px; }
 .report-link:hover { background: var(--brand-soft); }
 .qs-cards.cols-1 { display: block; }
-.qs-cards.cols-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px; align-items: start; }
+.qs-cards.cols-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px; align-items: stretch; }
+/* 双列并排时同一行两张题卡等高：卡片根节点（子组件根元素带父级 scope id）拉满网格单元并纵向 flex，
+   经 .aq-body 把剩余高度传给 .aq-split，使两卡边框与分栏线对齐 */
+.qs-cards.cols-2 .aq-card { height: 100%; display: flex; flex-direction: column; }
+.qs-cards.cols-2 :deep(.aq-body) { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.qs-cards.cols-2 :deep(.aq-split) { flex: 1 1 auto; min-height: 0; }
 @media (max-width: 1520px) { .qs-cards.cols-2 { grid-template-columns: minmax(0, 1fr); } }
-/* 两列卡片较窄时上下排布题干与模块面板，避免左右栏挤压出现横向滚动条 */
+/* 两列卡片较窄时上下排布题干与模块面板，避免左右栏挤压出现横向滚动条；堆叠态不套用侧并排的列最小高度基线 */
 @media (min-width: 1520px) {
-  .qs-cards.cols-2 :deep(.aq-split) { grid-template-columns: minmax(0, 1fr); }
+  .qs-cards.cols-2 :deep(.aq-split) { grid-template-columns: minmax(0, 1fr); --aq-col-min: 0px; }
   .qs-cards.cols-2 :deep(.aq-stem-col) { border-right: none; border-bottom: 1px dashed var(--border-soft); }
   .qs-cards.cols-2 :deep(.aq-stem-col), .qs-cards.cols-2 :deep(.aq-mod-col) { height: auto; max-height: var(--aq-col-h); }
 }

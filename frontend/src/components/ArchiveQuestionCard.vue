@@ -952,13 +952,15 @@ function onHeaderClick() { emit('toggle') }
 .aq-head-ops { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 
 .aq-loading { padding: 24px; }
-/* 双列高度随内容自适应，只受统一上限约束：短题卡不撑满一屏，长题干/长解析到上限后在列内滚动；两列仍等高（stretch）不错位 */
-.aq-split { --aq-col-h: min(72vh, 680px); display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 0; align-items: stretch; }
-@media (max-width: 1180px) { .aq-split { grid-template-columns: minmax(0, 1fr); } .aq-mod-col { border-left: none !important; border-top: 1px solid var(--border-soft); } .aq-stem-col, .aq-mod-col { height: auto; max-height: var(--aq-col-h); } }
-.aq-stem-col { box-sizing: border-box; display: flex; flex-direction: column; height: auto; max-height: var(--aq-col-h); min-height: 0; padding: 14px 18px; border-right: 1px dashed var(--border-soft); min-width: 0; }
+/* 高度口径（2027-01-02 用户拍板「统一最小高度基线」）：列高随内容自适应，同时用 --aq-col-min 给统一下限收窄短卡方差；
+   上限 --aq-col-h 不变，超长到上限后在列内滚动；两列 stretch 等高不错位。下限始终不超过上限（矮视口按 72vh-24 收缩）。
+   上下堆叠态（≤1180px 窄屏、双列并排半宽卡）由媒体查询把 --aq-col-min 复位为 0，避免每个堆叠列再撑一个下限。 */
+.aq-split { --aq-col-h: min(72vh, 680px); --aq-col-min: min(clamp(400px, 46vh, 452px), calc(72vh - 24px)); display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 0; align-items: stretch; }
+@media (max-width: 1180px) { .aq-split { grid-template-columns: minmax(0, 1fr); --aq-col-min: 0px; } .aq-mod-col { border-left: none !important; border-top: 1px solid var(--border-soft); } .aq-stem-col, .aq-mod-col { height: auto; max-height: var(--aq-col-h); } }
+.aq-stem-col { box-sizing: border-box; display: flex; flex-direction: column; height: auto; max-height: var(--aq-col-h); min-height: var(--aq-col-min); padding: 14px 18px; border-right: 1px dashed var(--border-soft); min-width: 0; }
 .aq-stem-col > .aq-col-title { flex-shrink: 0; }
-/* 题干区始终保留可用视口：flex 基线 0 但给最小高度，长作答不得把题干容器压成一条缝 */
-.aq-stem-scroll { flex: 1 1 0; min-height: clamp(132px, 22vh, 260px); overflow-y: auto; overscroll-behavior-y: auto; padding-right: 4px; }
+/* 题干区为主区域：flex 基线 0 但给较大最小高度，长作答不得把题干容器压成一条缝；剩余空间也优先由题干滚动区吸收 */
+.aq-stem-scroll { flex: 1 1 0; min-height: clamp(200px, 30vh, 320px); overflow-y: auto; overscroll-behavior-y: auto; padding-right: 4px; }
 /* 作答脚区可收缩，内部长作答块自行限高滚动，避免 flex-shrink:0 时把题干区吃光 */
 .aq-answer-foot { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--border-soft); }
 .aq-answer-foot > div:first-child { min-height: 0; }
@@ -985,8 +987,9 @@ function onHeaderClick() { emit('toggle') }
 .opt-tag.mine { background: var(--st-mine-bg); color: var(--st-mine-text); border: 1px solid var(--st-mine-border); }
 .opt-tag.right { background: var(--st-right-bg); color: var(--st-right-text); border: 1px solid var(--st-right-border); }
 
-/* 只读作答原文可能极长（AI 还原/多小问解答）：只设 max-height 随内容自适应，超高后在块内滚动，不挤压题干 */
-.my-ans-box { margin-top: 12px; background: var(--paper-bg); border-radius: 8px; padding: 9px 12px; font-size: 13px; max-height: clamp(96px, 26vh, 240px); overflow-y: auto; overscroll-behavior: contain; }
+/* 只读作答原文可能极长（AI 还原/多小问解答）：只设 max-height 随内容自适应，超高后在块内滚动；
+   作答是辅助参考，限高收紧（约 15vh/156px 上限），把纵向空间让给题干，避免长作答喧宾夺主 */
+.my-ans-box { margin-top: 12px; background: var(--paper-bg); border-radius: 8px; padding: 9px 12px; font-size: 13px; max-height: clamp(84px, 15vh, 156px); overflow-y: auto; overscroll-behavior: contain; }
 .aq-reanswer-bar { margin: 6px 0 8px; padding: 6px 10px; border-radius: 8px; font-size: 12px; line-height: 1.5; color: var(--brand); background: var(--brand-soft); border: 1px solid var(--brand-border); }
 .my-ans-label { font-weight: 600; color: var(--ink-secondary); font-size: 12px; margin-bottom: 2px; }
 .drill-box { margin-top: 14px; padding: 12px; border-radius: 10px; background: var(--brand-soft); border: 1px dashed var(--brand); }
@@ -996,7 +999,7 @@ function onHeaderClick() { emit('toggle') }
 .aq-stem-ops { display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; flex-shrink: 0; }
 
 /* 右列双区胶囊标签 */
-.aq-mod-col { box-sizing: border-box; display: flex; flex-direction: column; height: auto; max-height: var(--aq-col-h); min-height: 0; min-width: 0; border-left: 0; }
+.aq-mod-col { box-sizing: border-box; display: flex; flex-direction: column; height: auto; max-height: var(--aq-col-h); min-height: var(--aq-col-min); min-width: 0; border-left: 0; }
 .qmodtabs-wrap { flex-shrink: 0; padding: 12px 18px 8px; background: var(--paper-card); border-bottom: 1px solid var(--border-soft); display: flex; flex-direction: column; gap: 6px; }
 .qmodtabs-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-bottom: 2px; }
 .mod-grp-lab { font-size: 10.5px; color: var(--ink-muted); background: var(--paper-bg-soft); padding: 2px 7px; border-radius: 4px; flex-shrink: 0; letter-spacing: .5px; }
