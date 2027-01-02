@@ -46,8 +46,23 @@ public class SecurityConfig {
         return new HttpSessionEventPublisher();
     }
 
+    /** 会话纪元校验（切片 18）：只挂在 Spring Security 过滤链里，关闭 Boot 对 Filter Bean 的自动注册避免重复执行。 */
     @Bean
-    public SecurityFilterChain filterChain(HttpSecurity http, SessionRegistry sessionRegistry) throws Exception {
+    public SessionEpochFilter sessionEpochFilter(org.springframework.jdbc.core.JdbcTemplate jdbc) {
+        return new SessionEpochFilter(jdbc);
+    }
+
+    @Bean
+    public org.springframework.boot.web.servlet.FilterRegistrationBean<SessionEpochFilter> sessionEpochFilterRegistration(
+            SessionEpochFilter filter) {
+        var reg = new org.springframework.boot.web.servlet.FilterRegistrationBean<>(filter);
+        reg.setEnabled(false);
+        return reg;
+    }
+
+    @Bean
+    public SecurityFilterChain filterChain(HttpSecurity http, SessionRegistry sessionRegistry,
+                                           SessionEpochFilter sessionEpochFilter) throws Exception {
         http
             .csrf(csrf -> csrf
                 .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
@@ -84,6 +99,10 @@ public class SecurityConfig {
             .formLogin(AbstractHttpConfigurer::disable)
             .httpBasic(AbstractHttpConfigurer::disable)
             .logout(AbstractHttpConfigurer::disable);
+
+        // 在 SecurityContextHolderFilter 之后执行：此时 SecurityContext 已从会话恢复，可拿到登录用户
+        http.addFilterAfter(sessionEpochFilter,
+                org.springframework.security.web.context.SecurityContextHolderFilter.class);
 
         return http.build();
     }

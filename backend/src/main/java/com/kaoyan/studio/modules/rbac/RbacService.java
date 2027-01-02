@@ -33,6 +33,14 @@ public class RbacService {
     private final com.kaoyan.studio.modules.bank.BankService bankService;
     private final com.kaoyan.studio.modules.bank.SubjectDictService subjectDictService;
 
+    /** 会话纪元（切片 18）：setter 注入保持构造器兼容；未注入（纯单测）时只做本机内存失效。 */
+    private org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setJdbc(org.springframework.jdbc.core.JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
     public RbacService(SysUserMapper userMapper, SysRoleMapper roleMapper, SysPermissionMapper permMapper,
                        PasswordEncoder passwordEncoder, SessionRegistry sessionRegistry,
                        com.kaoyan.studio.security.SessionTracker sessionTracker,
@@ -370,6 +378,14 @@ public class RbacService {
     public void kickUser(String id) {
         SysUser target = userMapper.selectById(id);
         String username = target != null ? target.getUsername() : null;
+        // 0) 会话纪元 +1（切片 18）：所有实例上的旧会话在下一次请求被 SessionEpochFilter 拒绝，不依赖本机内存
+        if (jdbc != null) {
+            try {
+                jdbc.update("UPDATE studio_sys_user SET session_epoch = session_epoch + 1 WHERE id=?", id);
+            } catch (Exception ignored) {
+                // 纪元 +1 失败仍走下面的本机内存失效兜底
+            }
+        }
         // 1) 直接遍历活动 HttpSession，使目标用户会话立即失效（对 REST 登录 100% 生效）
         for (jakarta.servlet.http.HttpSession session : new ArrayList<>(sessionTracker.getActiveSessions())) {
             try {

@@ -1,4 +1,4 @@
-﻿param(
+param(
     [int]$Port = 8788
 )
 $ErrorActionPreference = "Stop"
@@ -21,6 +21,7 @@ $env:KAOYAN_STUDIO_REPORT_ENG_DIR = "$dataRoot\报告\考研英语"
 if (-not $env:KAOYAN_KB_EMBEDDING_PROVIDER) { $env:KAOYAN_KB_EMBEDDING_PROVIDER = 'bge-m3' }
 if (-not $env:KAOYAN_KB_EMBEDDING_URL) { $env:KAOYAN_KB_EMBEDDING_URL = 'http://127.0.0.1:8090' }
 if (-not $env:KAOYAN_KB_QDRANT_URL) { $env:KAOYAN_KB_QDRANT_URL = 'http://127.0.0.1:6333' }
+if (-not $env:KAOYAN_KB_OCR_URL) { $env:KAOYAN_KB_OCR_URL = 'http://127.0.0.1:8091' }
 
 # 后端只提供 API 与上传/报告文件，不再托管前端静态页面（前端由 start-frontend.ps1 独立提供）
 # 只停本工程（kaoyan-studio-backend）的实例

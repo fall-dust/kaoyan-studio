@@ -30,6 +30,14 @@ public class PromptService implements ApplicationRunner {
         this.objectMapper = objectMapper;
     }
 
+    /** 灰度发布（切片 17）：setter 注入保持构造器兼容；未注入（纯单测）时始终使用当前激活版本。 */
+    private com.kaoyan.studio.modules.ai.v2.AiRolloutService rolloutService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setRolloutService(com.kaoyan.studio.modules.ai.v2.AiRolloutService rolloutService) {
+        this.rolloutService = rolloutService;
+    }
+
     /* ==================== 启动种子与元数据同步（DB 为准，不覆盖用户正文） ==================== */
 
     @Override
@@ -168,6 +176,23 @@ public class PromptService implements ApplicationRunner {
         String contextUid = applyPersonal
                 ? (learnerUid != null && !learnerUid.isBlank() ? learnerUid : CurrentUser.uidOrNull())
                 : null;
+        // 灰度发布（切片 17）：命中金丝雀的用户改用指定版本渲染（配置在系统参数，只切指针/清配置，不删历史版本）
+        if (rolloutService != null && vid != null) {
+            Long chosen = rolloutService.choosePromptVersion(slotKey, contextUid, vid);
+            if (chosen != null && !chosen.equals(vid)) {
+                List<Map<String, Object>> gv = jdbc.queryForList(
+                        "SELECT id, version_no, content, user_template, variables_json FROM studio_ai_prompt_version WHERE id=? AND prompt_id=?",
+                        chosen, lnum(r.get("pid")));
+                if (!gv.isEmpty()) {
+                    Map<String, Object> g = gv.get(0);
+                    vid = lnum(g.get("id"));
+                    vno = g.get("version_no") == null ? null : ((Number) g.get("version_no")).intValue();
+                    content = str(g.get("content"));
+                    if (g.get("user_template") != null) ut = str(g.get("user_template"));
+                    if (g.get("variables_json") != null) varJson = str(g.get("variables_json"));
+                }
+            }
+        }
         String extraInstruction = "";
         if (applyPersonal && contextUid != null && !contextUid.isBlank() && toBool(r.get("allow_personal"))) {
             List<Map<String, Object>> personal = jdbc.queryForList(

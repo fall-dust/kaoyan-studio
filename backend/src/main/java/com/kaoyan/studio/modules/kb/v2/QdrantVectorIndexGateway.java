@@ -48,8 +48,8 @@ public class QdrantVectorIndexGateway implements VectorIndexGateway {
         return "qdrant";
     }
 
-    /** 构造权限 filter：绝不接受「无 uid」「无激活版本」的查询。 */
-    static Map<String, Object> permissionFilter(VectorQuery q) {
+    /** 构造权限 filter：绝不接受「无 uid」「无激活版本」的查询（离线评测权限探针也直接复用本函数）。 */
+    public static Map<String, Object> permissionFilter(VectorQuery q) {
         Map<String, Object> filter = new LinkedHashMap<>();
         List<Object> should = new ArrayList<>();
         should.add(Map.of("key", "scopeType", "match", Map.of("value", "SYSTEM")));

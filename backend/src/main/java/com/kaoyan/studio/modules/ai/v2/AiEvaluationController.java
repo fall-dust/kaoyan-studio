@@ -24,14 +24,17 @@ import java.util.Map;
 public class AiEvaluationController {
 
     private final AiEvaluationService evals;
+    private final AiOfflineSuiteService suite;
 
-    public AiEvaluationController(AiEvaluationService evals) {
+    public AiEvaluationController(AiEvaluationService evals, AiOfflineSuiteService suite) {
         this.evals = evals;
+        this.suite = suite;
     }
 
     @PostMapping
     public ApiResult<?> run(@RequestBody(required = false) Map<String, Object> body) {
         String kind = body == null || body.get("kind") == null ? "OBJECTIVE_GRADING" : String.valueOf(body.get("kind")).trim();
+        if ("OFFLINE_SUITE".equals(kind)) return ApiResult.ok(suite.runAll(CurrentUser.uid()));
         if ("CAPABILITY_SAFETY".equals(kind)) return ApiResult.ok(evals.runCapabilitySafety(CurrentUser.uid()));
         if ("OBJECTIVE_GRADING".equals(kind)) {
             List<Map<String, Object>> cases = new ArrayList<>();
@@ -44,7 +47,7 @@ public class AiEvaluationController {
             }
             return ApiResult.ok(evals.runObjectiveGrading(CurrentUser.uid(), cases));
         }
-        throw new BizException(400, "未支持的评测类型：" + kind + "（支持 OBJECTIVE_GRADING / CAPABILITY_SAFETY）");
+        throw new BizException(400, "未支持的评测类型：" + kind + "（支持 OBJECTIVE_GRADING / CAPABILITY_SAFETY / OFFLINE_SUITE）");
     }
 
     @GetMapping

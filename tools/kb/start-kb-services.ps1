@@ -1,17 +1,20 @@
-# 启动知识库真实检索的独立依赖服务（本地、零外网）：
+# 启动知识库独立依赖服务（本地、零外网）：
 #   1) Qdrant 向量库（127.0.0.1:6333）—— 二进制改名 vector-svc.exe 以避开安全软件对 qdrant.exe 写文件的拦截
 #   2) BGE-M3 Embedding HTTP 服务（127.0.0.1:8090，1024 维）
+#   3) RapidOCR HTTP 服务（127.0.0.1:8091，图片 / 扫描版 PDF 识别）
 # 用法：powershell -File tools\kb\start-kb-services.ps1
-# 可覆盖：$env:KAOYAN_KB_QDRANT_DIR / $env:KAOYAN_KB_BGE_DIR
+# 可覆盖：$env:KAOYAN_KB_QDRANT_DIR / $env:KAOYAN_KB_BGE_DIR / $env:KAOYAN_KB_OCR_DIR
 param(
     [int]$QdrantPort = 6333,
-    [int]$BgePort = 8090
+    [int]$BgePort = 8090,
+    [int]$OcrPort = 8091
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $dataRoot = Join-Path (Split-Path $repo -Parent) '运行数据\kaoyan-studio'
 $qdrantDir = if ($env:KAOYAN_KB_QDRANT_DIR) { $env:KAOYAN_KB_QDRANT_DIR } else { 'E:\0\kaoyan-services\qdrant' }
 $bgeDir = if ($env:KAOYAN_KB_BGE_DIR) { $env:KAOYAN_KB_BGE_DIR } else { Join-Path $dataRoot 'services\bge-m3' }
+$ocrDir = if ($env:KAOYAN_KB_OCR_DIR) { $env:KAOYAN_KB_OCR_DIR } else { Join-Path $dataRoot 'services\ocr' }
 
 function Test-Port([int]$port) {
     try { $c = New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', $port); $c.Close(); return $true } catch { return $false }
@@ -42,4 +45,17 @@ if (Test-Port $BgePort) {
         -WorkingDirectory $repo -RedirectStandardOutput (Join-Path $bgeDir 'server.out.log') -RedirectStandardError (Join-Path $bgeDir 'server.err.log') -WindowStyle Hidden -PassThru
     Start-Sleep -Seconds 3
     Write-Output "[bge-m3] 启动完成：$(if (Test-Port $BgePort) { '端口就绪' } else { '端口未就绪，请查看 server.out.log / server.err.log' })"
+}
+
+# ---- OCR（RapidOCR，ONNX Runtime，模型随 wheel 内置）----
+$ocrPython = Join-Path $ocrDir 'venv\Scripts\python.exe'
+if (Test-Port $OcrPort) {
+    Write-Output "[ocr] 已在运行（127.0.0.1:$OcrPort）"
+} elseif (-not (Test-Path -LiteralPath $ocrPython)) {
+    Write-Output "[ocr] 未找到 $ocrPython，请先准备：python -m venv $ocrDir\venv; $ocrDir\venv\Scripts\pip install rapidocr-onnxruntime"
+} else {
+    $null = Start-Process -FilePath $ocrPython -ArgumentList (Join-Path $repo 'tools\kb\ocr_server.py'), '--port', "$OcrPort" `
+        -WorkingDirectory $repo -RedirectStandardOutput (Join-Path $ocrDir 'server.out.log') -RedirectStandardError (Join-Path $ocrDir 'server.err.log') -WindowStyle Hidden -PassThru
+    Start-Sleep -Seconds 5
+    Write-Output "[ocr] 启动完成：$(if (Test-Port $OcrPort) { '端口就绪' } else { '端口未就绪，请查看 server.out.log / server.err.log' })"
 }

@@ -2,6 +2,8 @@ package com.kaoyan.studio.modules.kb;
 
 import com.kaoyan.studio.common.BizException;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.rendering.ImageType;
+import org.apache.pdfbox.rendering.PDFRenderer;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.apache.poi.xwpf.usermodel.XWPFParagraph;
@@ -12,16 +14,23 @@ import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 
 /**
  * 知识文档解析：把上传文件统一转成 Markdown 纯文本，供分块与检索使用。
  * - md/txt/csv/json：直读并去 BOM；
  * - html：jsoup 取正文，按块级元素还原标题层级与列表；
- * - pdf：PDFBox 抽文本，清洗纯页码行；
+ * - pdf：PDFBox 抽文本，清洗纯页码行；扫描版（几乎没有文字层）逐页渲染后走 OCR，
+ *   每页保留「## 第 N 页」定位标记；超过上限的页不静默截断，文首写明「部分导入」与缺失范围；
+ * - png/jpg/jpeg/webp/bmp：走 OCR 适配器（{@link KbOcrService}）；
  * - docx：POI 抽段落 + 表格（表格转 Markdown 表格）。
  * 解析失败一律抛 400，由调用方把文档置为 FAILED 并记录 error_msg。
  */
@@ -29,6 +38,27 @@ import java.nio.charset.StandardCharsets;
 public class KbParseService {
 
     public record Parsed(String markdown, String title) {}
+
+    /** OCR 适配器（切片 19）：setter 注入，纯单测 new KbParseService() 时为空 → 图片/扫描 PDF 明确报错。 */
+    private KbOcrService ocr;
+
+    /** 扫描版 PDF 最多 OCR 的页数（超过部分标记为未识别，不静默截断）。 */
+    @Value("${kaoyan.kb.ocr.max-pages:50}")
+    private int maxOcrPages = 50;
+
+    @Value("${kaoyan.kb.ocr.pdf-dpi:150}")
+    private int ocrDpi = 150;
+
+    @Autowired(required = false)
+    public void setOcr(KbOcrService ocr) {
+        this.ocr = ocr;
+    }
+
+    /** 供单测注入 OCR 与页数上限。 */
+    public void configureOcrForTest(KbOcrService ocr, int maxOcrPages) {
+        this.ocr = ocr;
+        this.maxOcrPages = maxOcrPages;
+    }
 
     public Parsed parse(String fileName, String mime, byte[] bytes) {
         if (bytes == null || bytes.length == 0) throw new BizException(400, "文件内容为空");
@@ -39,8 +69,9 @@ public class KbParseService {
             case "md", "markdown", "txt", "csv", "json", "sql", "yml", "yaml", "log" -> plain(bytes);
             case "html", "htm" -> html(bytes);
             case "pdf" -> pdf(bytes);
+            case "png", "jpg", "jpeg", "webp", "bmp" -> image(bytes);
             case "docx" -> docx(bytes);
-            default -> throw new BizException(400, "暂不支持的文件类型：" + type + "（当前支持 md/txt/csv/json/html/pdf/docx）");
+            default -> throw new BizException(400, "暂不支持的文件类型：" + type + "（当前支持 md/txt/csv/json/html/pdf/docx/png/jpg/jpeg/webp/bmp）");
         };
         md = md.replace("\r\n", "\n").replaceAll("\n{4,}", "\n\n\n").trim();
         if (md.isBlank()) throw new BizException(400, "未能从文件中解析出文本内容");
@@ -56,6 +87,10 @@ public class KbParseService {
         if (m.contains("json")) return "json";
         if (m.contains("csv")) return "csv";
         if (m.contains("markdown")) return "md";
+        if (m.contains("png")) return "png";
+        if (m.contains("jpeg") || m.contains("jpg")) return "jpg";
+        if (m.contains("webp")) return "webp";
+        if (m.contains("bmp")) return "bmp";
         if (m.startsWith("text/")) return "txt";
         return "";
     }
@@ -114,10 +149,9 @@ public class KbParseService {
                 sb.append(t).append('\n');
             }
             String text = sb.toString().trim();
-            // 扫描件/纯图片 PDF：PDFBox 抽不到文字层。一期不做 OCR，明确告知用户改用可复制文本的 PDF/Word/Markdown。
+            // 扫描件/纯图片 PDF：PDFBox 抽不到文字层 → 逐页渲染后走 OCR（切片 19）
             if (text.isBlank() || (pages >= 3 && text.length() < Math.max(40, pages * 2))) {
-                throw new BizException(400,
-                        "该 PDF 几乎没有可提取的文字层（常见于扫描版教材）。请改用带文字层的 PDF，或上传 Word/Markdown/TXT，或先 OCR 后再导入");
+                return ocrPdf(doc, pages);
             }
             return text;
         } catch (BizException e) {
@@ -125,6 +159,78 @@ public class KbParseService {
         } catch (Exception e) {
             throw new BizException(400, "PDF 解析失败：" + e.getMessage());
         }
+    }
+
+    /** 图片文件：直接交给 OCR 服务识别成文本。 */
+    private String image(byte[] bytes) {
+        String text = ocrRecognize(bytes, "图片");
+        if (text == null || text.isBlank()) throw new BizException(400, "图片未识别出文字（请确认图片清晰、文字方向正常）");
+        return text;
+    }
+
+    /**
+     * 扫描版 PDF：逐页渲染为 PNG 后走 OCR，每页生成「## 第 N 页」定位标记。
+     * 超过 maxOcrPages 的页不识别，并在文首明确标注「部分导入」与缺失页码范围（不静默截断后假装完整成功）。
+     */
+    private String ocrPdf(PDDocument doc, int pages) {
+        if (ocr == null || !ocr.enabled()) {
+            throw new BizException(400,
+                    "该 PDF 几乎没有可提取的文字层（常见于扫描版教材），当前未启用 OCR 服务（kaoyan.kb.ocr.url）。"
+                            + "请先启动本地 OCR 服务（tools/kb/start-kb-services.ps1），或改用带文字层的 PDF/Word/Markdown/TXT");
+        }
+        int limit = Math.max(1, maxOcrPages);
+        int recognized = Math.min(pages, limit);
+        PDFRenderer renderer = new PDFRenderer(doc);
+        StringBuilder sb = new StringBuilder();
+        java.util.List<Integer> failedPages = new java.util.ArrayList<>();
+        for (int i = 0; i < recognized; i++) {
+            String pageText;
+            try {
+                BufferedImage img = renderer.renderImageWithDPI(i, Math.max(72, ocrDpi), ImageType.RGB);
+                pageText = ocrRecognize(png(img), "扫描版 PDF 第 " + (i + 1) + " 页");
+            } catch (BizException e) {
+                throw e;
+            } catch (Exception e) {
+                pageText = "";
+            }
+            if (pageText == null || pageText.isBlank()) {
+                failedPages.add(i + 1);
+                sb.append("## 第 ").append(i + 1).append(" 页\n\n（该页未识别出文字）\n\n");
+            } else {
+                sb.append("## 第 ").append(i + 1).append(" 页\n\n").append(pageText.trim()).append("\n\n");
+            }
+        }
+        StringBuilder note = new StringBuilder();
+        if (pages > limit) {
+            note.append("> 部分导入：本 PDF 共 ").append(pages).append(" 页，OCR 仅识别第 1–").append(limit)
+                    .append(" 页；未识别范围：第 ").append(limit + 1).append("–").append(pages).append(" 页。\n\n");
+        }
+        if (!failedPages.isEmpty()) {
+            note.append("> 部分导入：第 ").append(failedPages).append(" 页未识别出文字。\n\n");
+        }
+        String body = sb.toString().trim();
+        if (body.isBlank() || (pages > 0 && failedPages.size() == recognized)) {
+            throw new BizException(400, "扫描版 PDF 未能识别出任何文字，请检查扫描清晰度或改用文本文件导入");
+        }
+        return note + body;
+    }
+
+    private String ocrRecognize(byte[] imageBytes, String what) {
+        if (ocr == null || !ocr.enabled()) {
+            throw new BizException(400, "当前未启用 OCR 服务（kaoyan.kb.ocr.url），暂不能识别" + what
+                    + "。请先启动本地 OCR 服务（tools/kb/start-kb-services.ps1），或改用文本文件导入");
+        }
+        try {
+            return ocr.recognize(imageBytes);
+        } catch (KbOcrService.OcrUnavailableException e) {
+            throw new BizException(503, what + " OCR 识别失败：" + e.getMessage() + "。请稍后重试或改用文本文件导入");
+        }
+    }
+
+    private static byte[] png(BufferedImage img) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ImageIO.write(img, "png", out);
+        return out.toByteArray();
     }
 
     /** DOCX 抽取：段落按 Heading 样式转标题，表格转 Markdown 表格。 */

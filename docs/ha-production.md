@@ -55,7 +55,8 @@
   - **不可行做法（本次演练实测踩坑）**：按应用会话 Cookie `KS_SESSION` 的值做一致性哈希（如 `hash $cookie_KS_SESSION consistent`）。`KS_SESSION` 是应用在某个节点上签发后再回传的随机值，其哈希结果与签发节点无关：登录首请求（尚无 Cookie）被分到 A，登录响应签发新会话后，携带新 Cookie 的后续请求哈希可能落到 B，B 的 JVM 内存里没有该会话 → 401。首轮演练 24 条经 LB 的 SSE 流中有 **18 条**因此 401（仅 6 条哈希恰好落回签发节点）。
   - **可用做法**：① **LB 自签路由/粘性 Cookie**（云 LB 会话保持 / HAProxy stick-table / Nginx Plus sticky）：演练用 `tools/ha/lb_proxy.py` 即此模型，默认 `--route-cookie KS_LB_ROUTE` —— 首次请求按 least-inflight 选节点并由 LB 写 `Set-Cookie: KS_LB_ROUTE=<host:port>; Path=/; HttpOnly; SameSite=Lax`，之后按该 Cookie 回同一节点；目标节点不健康时自动改派健康节点并重签 Cookie。② **开源 Nginx 内置**可用 `ip_hash`（按客户端 IP 固定节点，见 `deploy/nginx-multi-node.conf.example`；同 NAT 出口共享节点，容量倾斜需自行评估）。③ 根本方案仍是接 Spring Session（Redis/JDBC）让会话跨节点可校验，本切片未接入。
 - **会话随节点生死**：某节点被强杀或重启后，该 JVM 内存里的 `HttpSession` 全部消失，该节点上的在线用户下一次请求会得到 401，需要重新登录。重新登录后可回到正常业务（数据在 MySQL 不丢；正在进行的 Chat SSE 需重开流，原流租约到期后可由任一节点重新建立）。
-- **跨实例踢下线限制（安全边界，未伪装成已通过）**：`RbacService.kickUser`（改密、角色变更、账号注销后清理调用）遍历的是本 JVM 的 Servlet 会话与 `SessionRegistryImpl`。在节点 A 执行改密/踢下线只会立即吊销 **A 上的会话**，**B 上同一账号已签发的会话仍然有效**。
+- **跨实例即时踢下线（切片 18 / V92 已落地，单测验证）**：`studio_sys_user.session_epoch` 会话纪元 + `SessionEpochFilter` 每请求校验（挂在 `SecurityContextHolderFilter` 之后），`RbacService.kickUser` 把目标账号 `session_epoch + 1`。在节点 A 执行改密/踢下线后，节点 B 上该账号旧会话下一次请求即 401（`{"code":401,"message":"会话已失效，请重新登录"}`）。升级前已登录的旧会话首个请求自动补绑当前纪元；DB 异常时该过滤器 fail-open 放行并记 warn。已由 `SessionEpochFilterTest`（6 例）与 `V92FlywayMigrationTest`（2 例）验证；**V92 上线后尚未重新起真实双节点复测**，第 5 节原演练结论（V92 之前）保留如下。
+- **跨实例踢下线限制（V92 之前的历史边界，现已由会话纪元解决）**：`RbacService.kickUser`（改密、角色变更、账号注销后清理调用）遍历的是本 JVM 的 Servlet 会话与 `SessionRegistryImpl`。在节点 A 执行改密/踢下线只会立即吊销 **A 上的会话**，**B 上同一账号已签发的会话仍然有效**。
   - 本次演练对此做了真实两节点测量（见第 5 节 `crossNodeSessionRevocation`）。
   - **若业务要求改密/封禁/注销后所有节点立即强制下线，必须先接 Spring Session（Redis / JDBC）或加网关级 token/session 版本校验后再上多节点**。在此之前，多节点只按「会话亲和 + 单节点重启失效」模型部署。
   - 对注销冷静期已到期用户，登录入口有 `purgeIfDue` 检查；但存量 B 机内存会话的即时失效不在此保证内，务必纳入上线评审。
@@ -304,10 +305,10 @@ SSE 24 并发慢流（跨 LB，每流 160 tokens × 45 ms）：
 
 ## 6. 边界与未演练清单汇总
 
-1. **跨实例即时踢下线未达成**：内存 `HttpSession` + `SessionRegistryImpl` 为单机状态，改密/踢下线只即时清理本实例会话（第 5 节有实测状态码证据）。需跨实例即时吊销须先引入 Spring Session（Redis/DB）或网关会话版本校验。
+1. **跨实例即时踢下线：已由 V92 会话纪元实现（单测验证，未重新双节点实测）**：`session_epoch` 列 + `SessionEpochFilter` 每请求校验使任节点改密/踢下线后其他节点旧会话下一请求即 401；但会话本体仍为单 JVM 内存 `HttpSession`（未接 Spring Session/Redis），登录态连续性与节点重启失效边界不变，多节点仍需 LB 节点级会话亲和；DB 故障期间纪元校验 fail-open。第 5 节第 5.1/5.3 条的状态码证据是 V92 之前的演练记录。
 2. **同机模拟局限**：全部 Spring Boot 节点、MySQL 主备、PITR 实例、LB 代理都在同一台 Windows 物理机回环地址运行。故障域隔离、跨机网络延迟、跨机时钟偏差、真实交换机/网卡故障 **未演练（NOT_MEASURED）**。共享存储也是同机共享目录，未测跨机 NFS/SMB 断连重挂。
 3. **MySQL 主备为同机双实例异步复制**：验证的是 binlog 复制链路、非 SUPER 只读拦截、崩溃后手动提升与代理热切的真实 RPO/RTO 机制；未配置自动脑裂防护（fencing）与 Orchestrator/MHA 级全自动切换。
 4. **Qdrant 副本切换未演练**：本机已部署单节点 Qdrant 1.9.2（`E:\0\kaoyan-services\qdrant\vector-svc.exe`，127.0.0.1:6333；安全软件会拦截原名 `qdrant.exe` 写文件故改名）并由切片 16 接入真实 BGE-M3 1024 维向量（`KbV2LiveStackMySqlTest` 实测），但未配置集合副本与多节点集群，停节点切换 **NOT_MEASURED**。
 5. **Windows 优雅停机排空未实测**：Windows `taskkill /F` 是 `TerminateProcess` 硬杀（演练中的「杀进程宕机」正是用它模拟真实崩溃）；`server.shutdown=graceful` 在 Windows 控制台 `TerminateProcess` 下不会执行 `SIGTERM` 钩子，Linux `systemd` `SIGTERM` 下的在途请求排空时长标 `NOT_MEASURED`。
 6. **外部商业大模型成本未产生**：演练全程使用本地 `tools/ha/fake_model_server.py`，外部厂商 API 支出实测为 0；真实生产模型 token 单价成本无真实外部调用数据，标 `NOT_MEASURED`。
-7. **生产上线状态未改变**：本次未 push、未改用户生产 `application.yml` 端口/库配置、未重启 `8788` / `5180`、未触碰生产 `3306`；生产库升级仍需用户在维护窗口自行重启后端触发 Flyway。
+7. **生产上线状态**：第 5 节演练期间未改生产环境；切片 16–19 的 push、生产库 V92 落库与 8788 重启见仓库提交记录与 `.memory/` 运维记录。

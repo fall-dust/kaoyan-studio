@@ -3,7 +3,7 @@
 -- 对应 Flyway 版本：V91（86 张 studio_* 业务表 + studio_flyway_schema_history）
 -- 用途：全新空库首次建表（一键导入），替代从 V1 起逐版执行历史迁移脚本。
 -- 说明：
---   1. 本文件末尾写入 Flyway baseline 记录（version = 91），
+--   1. 本文件末尾写入 Flyway baseline 记录（version = 92），
 --      后端启动时 Flyway 会跳过 V1..V91，后续新增的 V92+ 迁移仍会正常执行。
 --   2. 仅包含表结构，不包含任何业务数据、账号、密钥或上传文件；
 --      自增计数器（AUTO_INCREMENT=n）已剔除，避免空库带上生产库的行数痕迹；
@@ -1559,6 +1559,7 @@ CREATE TABLE `studio_sys_user` (
   `failed_count` int NOT NULL DEFAULT '0',
   `locked_until` datetime(3) DEFAULT NULL,
   `last_login_at` datetime(3) DEFAULT NULL,
+  `session_epoch` int NOT NULL DEFAULT '0' COMMENT '会话纪元：踢下线/改密等+1，旧会话下一次请求即失效（跨实例）',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   `cancel_requested_at` datetime(3) DEFAULT NULL COMMENT '自助申请注销的时间',
@@ -1890,5 +1891,5 @@ CREATE TABLE `studio_wrong_pool_item` (
 INSERT INTO `studio_flyway_schema_history`
   (`installed_rank`, `version`, `description`, `type`, `script`, `checksum`, `installed_by`, `installed_on`, `execution_time`, `success`)
 VALUES
-  (1, '91', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);
+  (1, '92', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);
 

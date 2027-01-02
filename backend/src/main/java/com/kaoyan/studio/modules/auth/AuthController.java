@@ -197,9 +197,22 @@ public class AuthController {
         SecurityContext context = SecurityContextHolder.createEmptyContext();
         context.setAuthentication(auth);
         SecurityContextHolder.setContext(context);
-        request.getSession(true);
+        jakarta.servlet.http.HttpSession session = request.getSession(true);
         request.changeSessionId();
         securityContextRepository.saveContext(context, request, response);
+        // 切片 18：登录时把库里的 session_epoch 绑定进会话，之后每个请求由 SessionEpochFilter 跨实例校验
+        Object p = auth.getPrincipal();
+        if (p instanceof StudioPrincipal sp) {
+            try {
+                Integer epoch = jdbc.query("SELECT session_epoch FROM studio_sys_user WHERE id=?",
+                        rs -> rs.next() ? rs.getInt(1) : null, sp.getUid());
+                if (epoch != null) {
+                    session.setAttribute(com.kaoyan.studio.security.SessionEpochFilter.SESSION_EPOCH_ATTR, epoch);
+                }
+            } catch (Exception ignored) {
+                // 纪元绑定失败不阻断登录；该会话按「无绑定值」在首次受保护请求时补绑
+            }
+        }
     }
 
     @PostMapping("/api/auth/logout")

@@ -126,7 +126,12 @@ kaoyan:
       model: ${KAOYAN_KB_EMBEDDING_MODEL:bge-m3}
       dim: ${KAOYAN_KB_EMBEDDING_DIM:1024}
       timeout-ms: ${KAOYAN_KB_EMBEDDING_TIMEOUT_MS:3000}
-    # 外部 Qdrant（留空=使用 MySQL 派生表 local-mysql）；配置后由网关路由到 Qdrant，集合维度取当前 Embedding 维度
+    # OCR 适配器（切片 19）：留空=未启用（图片/扫描 PDF 导入明确提示需先启动本地 OCR 服务）；本地 RapidOCR 服务默认 8091
+    ocr:
+      url: ${KAOYAN_KB_OCR_URL:}
+      timeout-ms: ${KAOYAN_KB_OCR_TIMEOUT_MS:20000}
+      max-pages: ${KAOYAN_KB_OCR_MAX_PAGES:50}
+      pdf-dpi: ${KAOYAN_KB_OCR_PDF_DPI:150}
     qdrant:
       url: ${KAOYAN_KB_QDRANT_URL:}
       collection: ${KAOYAN_KB_QDRANT_COLLECTION:kaoyan_kb}

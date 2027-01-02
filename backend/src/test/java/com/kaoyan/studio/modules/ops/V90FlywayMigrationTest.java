@@ -133,6 +133,7 @@ class V90FlywayMigrationTest {
                         + "DROP COLUMN sensitivity, DROP COLUMN expires_at, DROP COLUMN content_hash, DROP COLUMN created_by, "
                         + "DROP COLUMN invalidated_at, DROP COLUMN invalid_reason");
                 MigrationBaselineSupport.stripV91(st);
+        MigrationBaselineSupport.stripV92(st);
                 st.execute("UPDATE studio_flyway_schema_history SET version='89' WHERE installed_rank=1");
             }
             flyway(db).migrate();

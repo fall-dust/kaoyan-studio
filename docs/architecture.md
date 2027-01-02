@@ -135,3 +135,29 @@
 - **配置与启停**：`application.yml` 新增 `kaoyan.kb.embedding.{provider,url,model,dim,timeout-ms}` 与 `kaoyan.kb.qdrant.{url,collection,api-key}`（均环境变量可覆盖）；`tools/start-backend.ps1` 默认注入本机 BGE-M3 与 Qdrant 地址（外部 env 可覆盖）；`tools/kb/start-kb-services.ps1` / `stop-kb-services.ps1` 启停 Qdrant（`E:\0\kaoyan-services\qdrant\vector-svc.exe`，因安全软件会拦截原名 `qdrant.exe` 写文件）与 BGE-M3 服务。
 - **完成标准实测**：`KbV2RealDepsUnitTest`（7 例：32 条分片批量与顺序、非 200/维度不符/不可达抛不可用、provider 别名、Qdrant 404 自建集合 + 缓存 + 检索带权限过滤 + upsert 维度前置拒绝、集合维度不一致明确报错、业务来源幂等/已删除跳过/异常吞掉）；`KbV2LiveStackMySqlTest`（门控 `-Dkaoyan.kb.live=true`，真实 MySQL 13307 + 真实 BGE-M3 8090 + 真实 Qdrant 6333：两个文档真实向量化写入 Qdrant 并激活、改述语义查询正确排序命中（命中带激活 revisionId）、Embedding 指向死端口时 DEGRADED 不激活且 attempts 归 0 旧索引可用、依赖恢复后同 worker 自动续建激活）。
 - **边界（未实现）**：生产 8788 是否已切到 `bge-m3`+Qdrant 取决于重启时的 env 注入与 `/reindex` 执行；未做跨机 Qdrant 集群/副本；BGE-M3 ONNX 单进程串行推理；笔记/题目删除后的自动索引剔除依赖下一次任一来源写入触发的重渲染（未接删除钩子）。
+
+## 11. 离线评测集与灰度回滚（切片 17）
+
+- **离线评测七场景**（`AiOfflineSuiteService`，`POST /api/ai/evaluation/run` body `kind=OFFLINE_SUITE`）：依次跑知识检索 / AI 精讲 / 客观判分 / 主观判分 / 能力执行 / 记忆 / 每日一句七个场景，汇总落 `studio_ai_eval_run`（kind=`OFFLINE_SUITE`），返回 `{id, kind, totalScenarios:7, measuredScenarios, metrics, scenarios}`；安全类指标汇总 `securityLeakCountTotal` 与 `securityTargetZeroMet`。
+  - **知识检索（MEASURED）**：内置 6 篇语料 D1–D6 与 6 条标注查询（末条「量子纠缠的数学证明」期望无依据不命中）；真实 `EmbeddingService.embed` 语义排序 + 字符 bigram 词法排序 + `RrfFusion`（k=60）融合取 top3，算 `recallAt3` / `mrr` / `ndcgAt3` / `citationCorrectness` / `noBasisAnswerRate`（无依据判定：词法零命中且最高余弦 < 0.30）；权限探针用 `QdrantVectorIndexGateway.permissionFilter` 对 alice/bob 互探，校验只含本人 uid、不含对方、含 SYSTEM/USER/revisionId/激活版本，计入 `permissionLeakCount`。
+  - **客观判分 / 能力执行**：直接取自既有 `AiEvaluationService` 的 `OBJECTIVE_GRADING` / `CAPABILITY_SAFETY` 实跑结果，汇总 `modelScorePollutionCount` / `unreadableScoredCount` / `confirmBypassCount` / `staleOrRejectedExecutedCount` / `crossUserIntentReuseCount` 为安全泄露计数。
+  - **记忆 / 每日一句（MEASURED）**：对当前用户记忆与句库/自动核对任务做真实只读 SQL 统计 —— 来源可追溯率、被替代条数、替代未置 INVALID 违例数、遗忘置 INVALID 数、每日一句原文命中率/角色分类一致性/重复率、RUNNING 超 10 分钟未更新的卡住任务数、FAILED 任务数。
+  - **AI 精讲 / 主观判分（NOT_MEASURED）**：条件覆盖率、结论正确性、公式图表有效性、硬约束满足率、锚点覆盖、重复判分一致性需要冻结真实模型输出与人工锚点标注，当前不伪造数值，显式标 `NOT_MEASURED` 并写明原因；主观判分仅声明两条已由判分代码保证的规则（单题得分夹取 `[0, maxScore]`、不倒扣）。
+- **灰度与回滚**（`AiRolloutService` + `AiRolloutController`，`/api/ai/v2/rollout`，`system:admin`）：运行时落地维度为**提示词金丝雀**——`POST /prompt/{slotKey}/canary`（body `versionId/percent/canaryUids`）写系统参数 `ai.rollout.prompt.<slotKey>`，`PromptService.render` 取到激活版本后按 uid 稳定分桶（`floorMod((uid+"|"+slotKey).hashCode(), 100) < percent`）或白名单命中金丝雀版本，其余用户与无 uid 的公共渲染走激活版本；`POST /prompt/{slotKey}/switch`（`PROMOTE`/`ROLLBACK`）与 `POST /prompt/{slotKey}/stop` 只切 `studio_ai_prompt.current_version_id` 指针并清金丝雀配置，**不删除任何历史版本**，可随时再切回。`GET /api/ai/v2/rollout` 只读盘点全部维度：提示词版本与金丝雀、Embedding（当前模型/维度/已知模型，回滚走 env 切换 + `/api/kb/v2/reindex` 重建，因查询向量须与索引模型一致故不做请求级灰度）、检索策略（`hybrid-rrf-v1`）、能力 Schema（`capability-schema-v2`）、已启用模型列表。
+- **完成标准实测**：`AiOfflineSuiteAndRolloutTest`（5 例：知识检索场景真实 Embedding 指标达标且权限探针 0 泄露；`runAll` 产出 7 场景并落库；金丝雀白名单/0%/100%/无 uid/稳定分桶均衡/坏 JSON 回落；开启金丝雀写 setting、版本不属于提示词拒绝且不改指针、PROMOTE/ROLLBACK 切指针并清配置且不删历史版本；stop 金丝雀恢复激活指针）；`PromptCallerContractTest` 3 例回归通过。
+- **边界（未实现）**：AI 精讲与主观判分场景的量化指标未测（需先冻结真实模型输出快照）；模型 / Embedding / 检索策略 / 能力 Schema 只做版本盘点，未实现请求级灰度；`PromptService` 灰度路由由单测覆盖选择逻辑与接线编译，未做带真实提示词表的端到端渲染实测。
+
+## 12. 会话外部化：跨实例即时踢下线（切片 18，V92）
+
+- **V92 迁移**：`studio_sys_user` 加 `session_epoch INT NOT NULL DEFAULT 0`（`AFTER last_login_at`），语义为会话纪元：踢下线/改密等让旧会话失效的动作 +1。
+- **认证链校验**（`SessionEpochFilter`，挂在 `SecurityContextHolderFilter` 之后、禁用 Boot 自动注册）：对已认证且绑定会话的 `StudioPrincipal`，每请求查一次 `session_epoch`；会话尚未绑定纪元（升级前已登录的旧会话）则补绑当前值；纪元不一致则 `session.invalidate()`、清空 SecurityContext 并返回 401 `{"code":401,"message":"会话已失效，请重新登录"}`；数据库异常 fail-open 放行并记 warn，不因 DB 抖动全员掉线。
+- **签发与失效**：`AuthController.establishSession` 登录时 `request.changeSessionId()` 并把当前 `session_epoch` 写入会话属性；`RbacService.kickUser` 开头 `UPDATE studio_sys_user SET session_epoch = session_epoch + 1 WHERE id=?`，再走原有本 JVM 会话失效兜底。任意节点执行踢下线/改密后，其他节点上的旧会话下一次请求即 401。
+- **完成标准实测**：`SessionEpochFilterTest` 6 例（匹配放行、纪元被别处 +1 立即 401 且清上下文/会话失效、旧会话补绑、DB 故障 fail-open、未认证不查库、`kickUser` 发出性 UPDATE）；`V92FlywayMigrationTest` 2 例（空库 BASELINE 92 含列且不重放；V91 存量库只跑一次 V92、存量账号默认 0、结构逐列一致）；`V64`/`V70`/`V86`–`V91` 迁移测试 15 例回归通过；`KbOcrParseTest` 6 例通过。
+- **边界（未实现）**：会话本体仍是单 JVM 内存 `HttpSession`（未接 Spring Session/Redis），多节点登录态连续性仍依赖 LB 节点级会话亲和，节点重启后该节点在线用户需重新登录；跨实例失效目前仅由单 JVM 单测模拟验证，V92 上线后未重新起双实例实测；DB 故障期间 fail-open（纪元校验跳过）。
+
+## 13. OCR 解析（切片 19）
+
+- **独立 OCR 服务**：`tools/kb/ocr_server.py`（RapidOCR ONNX Runtime，`rapidocr_onnxruntime`，venv 在 `运行数据/kaoyan-studio/services/ocr/venv`），`POST /ocr {"imageBase64"}` 返回 `{text, lines[{text,score}], engine, elapsedMs}`，`GET /health`，默认 `127.0.0.1:8091`；启动时预加载引擎；已由 `tools/kb/start-kb-services.ps1` / `stop-kb-services.ps1` 纳入本机服务启停。
+- **Java 适配器**：`KbOcrService`（`kaoyan.kb.ocr.url` 配置；未配置/空图/非 200/异常均抛 `OcrUnavailableException`，上层转 `BizException(503)`）；`KbParseService` 扩展支持图片（png/jpg/jpeg/webp/bmp）走 OCR，扫描 PDF（文字层空白或稀疏）逐页 `PDFRenderer` 150 DPI 渲染为 PNG 后 OCR，输出 `## 第 N 页` 分页正文；空页写「（该页未识别出文字）」；超过 `max-pages`（默认 50）在文首写「部分导入」及未识别页码范围，失败页同样在文首标记，全失败报 400；有文字层的 PDF 仍直接走文字层不调 OCR。
+- **真实实测**：真实 OCR 服务 + 生成的中文试题图片识别出两行文字（置信度 0.9994 / 0.9547，耗时约 1.5 s）；`KbOcrParseTest` 6 例通过（JDK HttpServer 协议桩：图片 OCR、未配置报错含 OCR、OCR 500 转 503、2 页空白 PDF 分页正文且调 2 次、`maxPages=1` 的 3 页 PDF 标「部分导入」与「第 2–3 页」且只调 1 次、有文字层 PDF 不调 OCR）。
+- **边界（未实现）**：OCR 未做版面分析（表格/公式/多栏位置恢复）；未接 `KbService.upload` 全链路 E2E（异步解析池路径未直接测）；扫描 PDF 超过 `max-pages` 的后续页不识别，仅标记缺失范围；OCR 服务与 BGE-M3 同为单进程串行。
