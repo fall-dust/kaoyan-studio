@@ -77,20 +77,22 @@ jobs:
           echo "$body" | grep -q '"status":"UP"'
           echo "$body" | grep -q '"nodeId":"ci-node"'
 
-      - name: 断言首启初始化的库结构（V89 基线 + 权限种子）
+      - name: 断言首启初始化的库结构（最新基线快照 + 权限种子）
         run: |
           export DB_ROOT_PASSWORD=CiRootPassw0rd456
           q() { docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" exec -T db \
                   mysql -uroot -p"$DB_ROOT_PASSWORD" -N -B -e "$1"; }
           tables=$(q "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='kaoyan' AND table_name LIKE 'studio\_%';")
           flyway=$(q "SELECT CONCAT(version,':',success) FROM kaoyan.studio_flyway_schema_history;")
+          # 基线版本以 db/init/01-schema.sql 末尾的 BASELINE 记录为准，避免每次迁移都改 CI 常量
+          baseline=$(grep -oE ", '[0-9]+', '<< Flyway Baseline >>'" backend/src/main/resources/db/init/01-schema.sql | tail -1 | sed -E "s/, '([0-9]+)'.*/\1/")
           roles=$(q "SELECT COUNT(*) FROM kaoyan.studio_sys_role;")
           perms=$(q "SELECT COUNT(*) FROM kaoyan.studio_sys_permission;")
           users=$(q "SELECT COUNT(*) FROM kaoyan.studio_sys_user;")
-          echo "studio_ 表: $tables（85 业务表 + 1 张 Flyway 历史表）"
-          echo "flyway: $flyway"; echo "角色: $roles / 权限: $perms / 账号: $users"
+          echo "studio_ 表: $tables（业务表 + 1 张 Flyway 历史表）"
+          echo "flyway: $flyway / 期望: $baseline:1"; echo "角色: $roles / 权限: $perms / 账号: $users"
           test "$tables" = "86"
-          test "$flyway" = "89:1"
+          test "$flyway" = "$baseline:1"
           test "$roles" = "4"
           test "$perms" = "15"
           test "$users" = "1"

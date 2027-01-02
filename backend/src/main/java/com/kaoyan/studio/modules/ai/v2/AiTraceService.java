@@ -4,6 +4,7 @@ import com.kaoyan.studio.common.BizException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,12 +26,51 @@ public class AiTraceService {
     public Map<String, Object> byTraceId(String uid, String traceId) {
         List<Map<String, Object>> models = jdbc.queryForList(
                 "SELECT id, trace_id, run_id, step_id, purpose, model, prompt_key, prompt_version_id, "
-                        + "finish_reason, outcome, error_category, latency_ms, vision_used, created_at "
+                        + "finish_reason, outcome, error_category, latency_ms, vision_used, "
+                        + "prompt_tokens, completion_tokens, total_tokens, cost_micros, cost_status, retry_count, "
+                        + "retrieval_id, retrieval_degraded, retrieval_reason, citation_count, citation_refs, active_revision, "
+                        + "created_at "
                         + "FROM studio_ai_model_call_ledger WHERE uid=? AND trace_id=? ORDER BY id", uid, traceId);
         List<Map<String, Object>> grades = jdbc.queryForList(
                 "SELECT * FROM studio_ai_grade_trace WHERE uid=? AND trace_id=? ORDER BY id", uid, traceId);
         return map("scope", "TRACE", "traceId", traceId, "modelCalls", models, "gradeTraces", grades,
-                "modelCallCount", models.size(), "gradeTraceCount", grades.size());
+                "modelCallCount", models.size(), "gradeTraceCount", grades.size(),
+                "usage", usageOf(models));
+    }
+
+    /** 台账用量汇总：token 合计、成本合计（仅统计 PRICED 的调用）、未计价与无用量调用数。 */
+    public static Map<String, Object> usageOf(List<Map<String, Object>> calls) {
+        long prompt = 0, completion = 0, total = 0, cost = 0;
+        int priced = 0, unpriced = 0, noUsage = 0;
+        for (Map<String, Object> c : calls == null ? List.<Map<String, Object>>of() : calls) {
+            Object p = c.get("prompt_tokens");
+            Object cp = c.get("completion_tokens");
+            Object t = c.get("total_tokens");
+            if (p instanceof Number pn) prompt += pn.longValue();
+            if (cp instanceof Number cn) completion += cn.longValue();
+            if (t instanceof Number tn) total += tn.longValue();
+            Object cm = c.get("cost_micros");
+            String status = c.get("cost_status") == null ? null : String.valueOf(c.get("cost_status"));
+            if (cm instanceof Number mn) {
+                cost += mn.longValue();
+                if ("PRICED".equals(status)) priced++;
+            } else if ("UNPRICED".equals(status)) {
+                unpriced++;
+            } else {
+                noUsage++;
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("promptTokens", prompt);
+        out.put("completionTokens", completion);
+        out.put("totalTokens", total);
+        out.put("costMicros", cost);
+        out.put("costYuan", BigDecimal.valueOf(cost).movePointLeft(6).stripTrailingZeros().toPlainString());
+        out.put("pricedCalls", priced);
+        out.put("unpricedCalls", unpriced);
+        out.put("noUsageCalls", noUsage);
+        out.put("boundaryNote", "成本只统计已配置价格且提供商回报用量的调用；UNPRICED/NO_USAGE 的调用不参与合计，订单级账单以提供商后台为准");
+        return out;
     }
 
     public Map<String, Object> bySession(String uid, long sessionId) {
@@ -92,13 +132,57 @@ public class AiTraceService {
                 "SELECT id, step_key, capability_key, state, intent_id, error_msg FROM studio_ai_run_step WHERE run_id=? ORDER BY ord",
                 runId);
         List<Map<String, Object>> models = jdbc.queryForList(
-                "SELECT id, trace_id, step_id, model, purpose, outcome, latency_ms, created_at FROM studio_ai_model_call_ledger "
+                "SELECT id, trace_id, step_id, model, purpose, outcome, latency_ms, "
+                        + "prompt_tokens, completion_tokens, total_tokens, cost_micros, cost_status, retry_count, "
+                        + "retrieval_id, retrieval_degraded, retrieval_reason, citation_count, citation_refs, active_revision, "
+                        + "created_at FROM studio_ai_model_call_ledger "
                         + "WHERE uid=? AND (trace_id=? OR run_id=?) ORDER BY id", uid, traceId, String.valueOf(runId));
         List<Map<String, Object>> intents = jdbc.queryForList(
                 "SELECT i.id, i.capability_key, i.risk, i.status, i.exec_status, i.confirmed_at, i.executed_at, i.idempotency_key "
                         + "FROM studio_ai_run_step s JOIN studio_ai_action_intent i ON i.id=s.intent_id WHERE s.run_id=? ORDER BY i.id", runId);
         return map("scope", "AI_RUN", "runId", runId, "kind", run.get("kind"), "state", run.get("state"),
-                "traceId", traceId, "steps", steps, "modelCalls", models, "actionIntents", intents);
+                "traceId", traceId, "steps", steps, "modelCalls", models, "actionIntents", intents,
+                "usage", usageOf(models));
+    }
+
+    /**
+     * 把一次运行使用的知识检索事实补进该 run 的模型调用台账（方案 14.1：retrievalId、激活版本、引用 ID、降级状态）。
+     * 引用与版本以 {@code studio_kb_retrieval_item} 为准（同一 retrievalId 的权威落库），不采信步骤输出的展示字段；
+     * 只回填尚未回填过的行，重复调用不会覆盖已有事实。
+     */
+    public void enrichRetrieval(long runId, String retrievalId, Boolean degraded, String reason) {
+        if (retrievalId == null || retrievalId.isBlank()) return;
+        try {
+            List<Map<String, Object>> items = jdbc.queryForList(
+                    "SELECT no, doc_id, revision_id FROM studio_kb_retrieval_item WHERE retrieval_id=? ORDER BY no",
+                    retrievalId);
+            StringBuilder refs = new StringBuilder();
+            long activeRevision = 0;
+            for (Map<String, Object> it : items) {
+                Object docId = it.get("doc_id");
+                Object revId = it.get("revision_id");
+                if (revId instanceof Number rn) activeRevision = Math.max(activeRevision, rn.longValue());
+                String ref = docId + ":" + (revId == null ? "-" : revId);
+                if (refs.indexOf(ref) >= 0) continue;
+                if (refs.length() + ref.length() + 1 > 500) break;
+                if (refs.length() > 0) refs.append(',');
+                refs.append(ref);
+            }
+            jdbc.update("UPDATE studio_ai_model_call_ledger SET retrieval_id=?, retrieval_degraded=?, "
+                            + "retrieval_reason=?, citation_count=?, citation_refs=?, active_revision=? "
+                            + "WHERE run_id=? AND retrieval_id IS NULL",
+                    retrievalId, degraded == null ? null : (degraded ? 1 : 0),
+                    reason == null ? null : truncate(reason, 120),
+                    items.size(), refs.length() == 0 ? null : refs.toString(),
+                    activeRevision == 0 ? null : activeRevision,
+                    String.valueOf(runId));
+        } catch (Exception ignored) {
+            // trace 补全失败不得影响运行业务本身
+        }
+    }
+
+    private static String truncate(String s, int max) {
+        return s.length() <= max ? s : s.substring(0, max);
     }
 
     private static Map<String, Object> map(Object... kv) {

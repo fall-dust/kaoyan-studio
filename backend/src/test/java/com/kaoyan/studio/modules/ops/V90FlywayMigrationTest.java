@@ -83,7 +83,7 @@ class V90FlywayMigrationTest {
                 while (rs.next()) {
                     rows++;
                     assertEquals(1, rs.getInt("success"));
-                    assertEquals("90", rs.getString("version"));
+                    assertEquals(MigrationBaselineSupport.baselineVersion(), rs.getString("version"), "快照基线必须是当前最新迁移版本");
                     assertEquals("BASELINE", rs.getString("type"));
                 }
                 assertEquals(1, rows, "BASELINE 90 之上不应再执行任何历史迁移");
@@ -132,13 +132,14 @@ class V90FlywayMigrationTest {
                         + "DROP COLUMN confidence, DROP COLUMN status, DROP COLUMN superseded_by, DROP COLUMN purpose_mask, "
                         + "DROP COLUMN sensitivity, DROP COLUMN expires_at, DROP COLUMN content_hash, DROP COLUMN created_by, "
                         + "DROP COLUMN invalidated_at, DROP COLUMN invalid_reason");
+                MigrationBaselineSupport.stripV91(st);
                 st.execute("UPDATE studio_flyway_schema_history SET version='89' WHERE installed_rank=1");
             }
             flyway(db).migrate();
             flyway(db).migrate();
             try (Connection c = conn(db); Statement st = c.createStatement()) {
                 assertEquals("1", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history WHERE version='90' AND type='SQL' AND success=1"));
-                assertEquals("2", scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history"), "重复 migrate 不得产生第二条 V90 记录");
+                assertEquals(String.valueOf(1 + MigrationBaselineSupport.countAfter("89")), scalar(c, "SELECT COUNT(*) FROM studio_flyway_schema_history"), "重复 migrate 不得产生第二条 V90 记录");
                 assertEquals(expected, structure(c, db), "V89→V90 升级后结构必须与 V90 空库快照逐列逐索引一致");
 
                 // 回填：kind → memory_type 映射、基线状态、来源方、内容哈希覆盖率与用途白名单

@@ -88,6 +88,13 @@ public class AiModelGateway {
     private long gatewayStreamTimeoutMs = 600000;
     private volatile ProviderCallGuard guard;
     private volatile ExecutorService callExecutor;
+    /** 成本换算（切片 15）：setter 注入保持既有构造器签名不变，单测可缺省（缺省时成本记 UNPRICED）。 */
+    private AiCostService costService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setCostService(AiCostService costService) {
+        this.costService = costService;
+    }
 
     public AiModelGateway(AiServiceProviderHolder providerHolder, AiEngine engine, JdbcTemplate jdbc,
                           ContextAssembler assembler) {
@@ -359,7 +366,7 @@ public class AiModelGateway {
                 long cost = System.currentTimeMillis() - start;
                 ModelCallResult out = new ModelCallResult(rr.content(), rr.finishReason(), modelOf(rr, p.cfg), p.cfg.name(),
                         cost, rr.visionUsed() || p.vision, null, "OK", p.traceId, rr.reasoning());
-                ledger(req, p.traceId, p.snapshotId, p.cfg, out);
+                ledger(req, p.traceId, p.snapshotId, p.cfg, out, rr.usage(), attempt);
                 return out;
             } catch (Exception e) {
                 long cost = System.currentTimeMillis() - start;
@@ -368,7 +375,7 @@ public class AiModelGateway {
                 String outcome = "OUTCOME_UNKNOWN".equals(category) ? "OUTCOME_UNKNOWN" : "FAILED";
                 ModelCallResult out = new ModelCallResult(null, null, p.cfg.model(), p.cfg.name(), cost,
                         p.vision, category, outcome, p.traceId, null);
-                ledger(req, p.traceId, p.snapshotId, p.cfg, out);
+                ledger(req, p.traceId, p.snapshotId, p.cfg, out, null, attempt);
                 // 只有明确限流 / 5xx 且预算内才有限重试；OUTCOME_UNKNOWN 与 4xx 一律不重放
                 if (attempt < budget && retryable(category)) {
                     attempt++;
@@ -477,17 +484,34 @@ public class AiModelGateway {
 
     /** 台账只记录脱敏元数据，不写 prompt 正文、API Key 与异常正文。 */
     private void ledger(ModelCallRequest req, String traceId, String snapshotId, AiEngine.ProviderConfig cfg, ModelCallResult out) {
+        ledger(req, traceId, snapshotId, cfg, out, null, 0);
+    }
+
+    /**
+     * 台账写入：在脱敏元数据之外补齐 token 用量、成本与重试次数（方案 14.1）。
+     * 用量与成本都只记「真实观察到的事实」：没回报用量记 NO_USAGE，没配价格记 UNPRICED，绝不估算。
+     */
+    private void ledger(ModelCallRequest req, String traceId, String snapshotId, AiEngine.ProviderConfig cfg,
+                        ModelCallResult out, AiEngine.Usage usage, int retryCount) {
         try {
+            Integer promptTokens = usage == null ? null : usage.promptTokens();
+            Integer completionTokens = usage == null ? null : usage.completionTokens();
+            Integer totalTokens = usage == null ? null : usage.totalTokens();
+            AiCostService.Cost cost = costService == null
+                    ? AiCostService.Cost.NO_USAGE
+                    : costService.cost(cfg.model(), promptTokens, completionTokens);
             jdbc.update("INSERT INTO studio_ai_model_call_ledger(trace_id, run_id, step_id, uid, purpose, "
                             + "provider_ref, model, required_capabilities, privacy_class, prompt_key, prompt_version_id, "
-                            + "context_snapshot_id, idempotency_key, finish_reason, error_category, outcome, latency_ms, vision_used) "
-                            + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            + "context_snapshot_id, idempotency_key, finish_reason, error_category, outcome, latency_ms, vision_used, "
+                            + "prompt_tokens, completion_tokens, total_tokens, cost_micros, cost_status, retry_count) "
+                            + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     traceId, req.runId(), req.stepId(), req.uid(), req.purpose(), cfg.id(), cfg.model(),
                     req.requiredCapabilities() == null ? null : String.join(",", req.requiredCapabilities()),
                     req.privacyClass() == null ? "PRIVATE" : req.privacyClass(),
                     req.promptKey(), req.promptVersionId(), snapshotId, req.idempotencyKey(),
                     out.finishReason(), out.errorCategory(), out.outcome(), (int) out.latencyMs(),
-                    out.visionUsed() ? 1 : 0);
+                    out.visionUsed() ? 1 : 0,
+                    promptTokens, completionTokens, totalTokens, cost.costMicros(), cost.status(), retryCount);
         } catch (Exception ignored) {
             // 台账失败不得成为模型可用性的瓶颈
         }

@@ -149,7 +149,7 @@ run 记录：`https://github.com/fall-dust/kaoyan-studio/actions/workflows/deplo
 | `docker build` 后端镜像 | 已实测通过 | CI 步骤「构建后端镜像」：容器内 `mvn dependency:go-offline` + `mvn package`，产出 `build/kaoyan-studio-backend-exec.jar` |
 | `docker build` 前端镜像 | 已实测通过 | CI 步骤「构建前端镜像」：容器内 `npm ci` + `npm run build`（走 `tools/build-frontend.mjs`），`dist` 拷进 nginx |
 | `compose up` 全栈 | 已实测通过 | CI 步骤「拉起整套栈」「等待并断言服务就绪」：db→backend→web 健康串联、`/api/health` 返回 `"status":"UP"` |
-| MySQL 容器首启导入 `db/init` | 已实测通过 | CI 断言首启后库内有 86 张 `studio_` 表、Flyway 历史仅 1 行 `89:1`、4 角色 / 15 权限 / 1 个 owner 种子 |
+| MySQL 容器首启导入 `db/init` | 已实测通过 | CI 断言首启后库内有 86 张 `studio_` 表、Flyway 历史仅 1 行 `BASELINE`（版本与 `db/init/01-schema.sql` 末尾记录一致）、4 角色 / 15 权限 / 1 个 owner 种子 |
 | 登录链路（CSRF + `/api/auth/me`） | 已实测通过 | CI 经 Nginx 拿 `/api/auth/csrf`、带 `X-XSRF-TOKEN` 登录、再读 `/api/auth/me` 校验 owner 身份 |
 | 真实公网服务器上的首次部署 | **未实测** | CI 只覆盖单机容器内闭环；域名、证书、防火墙、备份盘、系统参数仍要按上文 §2 逐项确认 |
 | §3 备份/恢复命令 | **未实测（未进 CI）** | 命令与 `tools/backup-mysql.ps1` 同口径（单事务一致性快照），但「在容器里 dump 再灌回」这条链路还没实跑过；首次重要升级前请先拿备份在临时库试恢复一次 |

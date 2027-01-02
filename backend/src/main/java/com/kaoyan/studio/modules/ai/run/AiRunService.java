@@ -49,6 +49,13 @@ public class AiRunService {
     private final ActionIntentService intents;
     private final Executor taskExecutor;
     private final StudioUserDetailsService userDetailsService;
+    /** trace 补全（切片 15）：setter 注入，保持既有构造器签名与测试组装方式不变。 */
+    private com.kaoyan.studio.modules.ai.v2.AiTraceService traceService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setTraceService(com.kaoyan.studio.modules.ai.v2.AiTraceService traceService) {
+        this.traceService = traceService;
+    }
     private final String workerId = "ai-run-" + UUID.randomUUID().toString().substring(0, 8);
 
     public AiRunService(JdbcTemplate jdbc, ObjectMapper om, IntentRouter router, PlanValidator planValidator,
@@ -196,8 +203,16 @@ public class AiRunService {
         markStep(stepId, "SUCCESS", null, null);
         markStepOutput(stepId, r.output());
         if (r.output().get("retrievalId") != null) {
+            String retrievalId = String.valueOf(r.output().get("retrievalId"));
             jdbc.update("UPDATE studio_ai_run SET retrieval_id=? WHERE id=? AND retrieval_id IS NULL",
-                    String.valueOf(r.output().get("retrievalId")), runId);
+                    retrievalId, runId);
+            // 切片 15：把 retrievalId / 降级状态 / 引用与激活版本补进该 run 的模型调用台账
+            if (traceService != null) {
+                Boolean degraded = r.output().get("degraded") instanceof Boolean b ? b : null;
+                Object status = r.output().get("knowledgeStatus");
+                traceService.enrichRetrieval(runId, retrievalId, degraded,
+                        status == null ? null : String.valueOf(status));
+            }
         }
         event(runId, "STEP", Map.of("step", str(step.get("step_key")), "state", "SUCCESS"));
     }

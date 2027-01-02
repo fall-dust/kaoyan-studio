@@ -1,10 +1,10 @@
 -- 考研书斋（kaoyan-studio）数据库基线结构快照  [01-schema.sql]
 -- ----------------------------------------------------------------------------
--- 对应 Flyway 版本：V90（85 张 studio_* 业务表 + studio_flyway_schema_history）
+-- 对应 Flyway 版本：V91（86 张 studio_* 业务表 + studio_flyway_schema_history）
 -- 用途：全新空库首次建表（一键导入），替代从 V1 起逐版执行历史迁移脚本。
 -- 说明：
---   1. 本文件末尾写入 Flyway baseline 记录（version = 90），
---      后端启动时 Flyway 会跳过 V1..V90，后续新增的 V91+ 迁移仍会正常执行。
+--   1. 本文件末尾写入 Flyway baseline 记录（version = 91），
+--      后端启动时 Flyway 会跳过 V1..V91，后续新增的 V92+ 迁移仍会正常执行。
 --   2. 仅包含表结构，不包含任何业务数据、账号、密钥或上传文件；
 --      自增计数器（AUTO_INCREMENT=n）已剔除，避免空库带上生产库的行数痕迹；
 --      系统角色/权限种子见同目录 02-seed.sql；owner 账号由后端首次启动按
@@ -227,12 +227,25 @@ CREATE TABLE `studio_ai_model_call_ledger` (
   `error_category` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `outcome` varchar(24) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'OK' COMMENT 'OK/FAILED/OUTCOME_UNKNOWN',
   `latency_ms` int NOT NULL DEFAULT '0',
+  `prompt_tokens` int DEFAULT NULL COMMENT '输入 token（提供商实报；缺失即为空，不估算）',
+  `completion_tokens` int DEFAULT NULL COMMENT '输出 token（提供商实报）',
+  `total_tokens` int DEFAULT NULL COMMENT '总 token = 输入 + 输出',
+  `cost_micros` bigint DEFAULT NULL COMMENT '成本（微元，1 元 = 1000000 微元；未定价时为空）',
+  `cost_status` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'NO_USAGE' COMMENT 'PRICED/UNPRICED/NO_USAGE',
+  `retry_count` int NOT NULL DEFAULT '0' COMMENT '本次调用前的重试次数（>0 表示发生过限流/抖动重试）',
+  `retrieval_id` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '该运行使用的知识检索 retrievalId',
+  `retrieval_degraded` tinyint(1) DEFAULT NULL COMMENT '检索是否降级：1 是 / 0 否 / 空 未知',
+  `retrieval_reason` varchar(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '知识状态或降级原因（READY/DEGRADED/EMPTY 等）',
+  `citation_count` int DEFAULT NULL COMMENT '引用条数',
+  `citation_refs` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '引用定位（docId:revisionId 逗号分隔，最多 500 字符）',
+  `active_revision` bigint DEFAULT NULL COMMENT '引用中最大的文档激活版本号',
   `vision_used` tinyint(1) NOT NULL DEFAULT '0',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_aimc_idem` (`uid`,`idempotency_key`),
   KEY `idx_aimc_trace` (`trace_id`),
-  KEY `idx_aimc_uid_time` (`uid`,`created_at`)
+  KEY `idx_aimc_uid_time` (`uid`,`created_at`),
+  KEY `idx_aimcl_run` (`run_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='模型调用台账（脱敏，不含密钥与正文）';
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `studio_ai_prompt`;
@@ -1679,8 +1692,8 @@ CREATE TABLE `studio_tutor_run` (
   PRIMARY KEY (`id`),
   KEY `idx_tutor_run_q` (`question_id`,`uid`),
   KEY `idx_tutor_run_state` (`state`),
-  KEY `idx_tutor_run_lease` (`state`,`lease_until`),
   KEY `idx_tutor_run_batch` (`batch_id`),
+  KEY `idx_tutor_run_lease` (`state`,`lease_until`),
   CONSTRAINT `fk_trun_question` FOREIGN KEY (`question_id`) REFERENCES `studio_question` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
@@ -1870,10 +1883,12 @@ CREATE TABLE `studio_wrong_pool_item` (
 /*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
 
 
+
 -- ----------------------------
--- Flyway 基线记录（对应 V90 快照；后续 V91+ 迁移会在此之后继续执行）
+-- Flyway 基线记录（对应 V91 快照；后续 V92+ 迁移会在此之后继续执行）
 -- ----------------------------
 INSERT INTO `studio_flyway_schema_history`
   (`installed_rank`, `version`, `description`, `type`, `script`, `checksum`, `installed_by`, `installed_on`, `execution_time`, `success`)
 VALUES
-  (1, '90', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);
+  (1, '91', '<< Flyway Baseline >>', 'BASELINE', '<< Flyway Baseline >>', NULL, 'kaoyan', CURRENT_TIMESTAMP, 0, 1);
+

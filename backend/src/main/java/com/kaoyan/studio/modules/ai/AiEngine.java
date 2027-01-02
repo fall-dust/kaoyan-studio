@@ -113,7 +113,21 @@ public class AiEngine {
         return callRichInternal(cfg, systemPrompt, userPrompt, imageUrls, true, options, true);
     }
 
-    public record RichChatResult(String content, String reasoning, String finishReason, boolean visionUsed, String model) {}
+    /**
+     * 单次模型调用的用量（方案 14.1：trace 必须带 token）。
+     * 非流式按响应体 usage 累计（多轮续写逐轮相加）；流式请求默认不带 usage 统计口径，留 null 不伪造。
+     */
+    public record Usage(int promptTokens, int completionTokens) {
+        public int totalTokens() { return promptTokens + completionTokens; }
+    }
+
+    public record RichChatResult(String content, String reasoning, String finishReason, boolean visionUsed,
+                                 String model, Usage usage) {
+        /** 兼容既有 5 参构造（无用量信息，例如流式调用与测试桩）。 */
+        public RichChatResult(String content, String reasoning, String finishReason, boolean visionUsed, String model) {
+            this(content, reasoning, finishReason, visionUsed, model, null);
+        }
+    }
 
     /**
      * 富文本调用可选参数：为「短 JSON 结构化任务」与「长篇思考/写作任务」提供不同开销边界。
@@ -270,6 +284,8 @@ public class AiEngine {
         boolean useReasoningParams = opts.reasoningEffort() != null || opts.thinkingEnabled() != null;
         boolean useTemperature = opts.temperature() != null;
         boolean maxTokensAsCompletion = false;
+        int promptTokens = 0;
+        int completionTokens = 0;
         for (int round = 0; round <= maxContinue; round++) {
             try {
                 java.net.http.HttpResponse<String> resp = null;
@@ -335,6 +351,12 @@ public class AiEngine {
                 String content = c0.path("message").path("content").asText("");
                 String reason = c0.path("message").path("reasoning_content").asText("");
                 finish = c0.path("finish_reason").asText("stop");
+                // 用量只取提供商真实返回的 usage（续写多轮逐轮累加），缺失就保持 0，不自算、不估猜
+                com.fasterxml.jackson.databind.JsonNode usage = root.path("usage");
+                if (usage.isObject()) {
+                    promptTokens += usage.path("prompt_tokens").asInt(0);
+                    completionTokens += usage.path("completion_tokens").asInt(0);
+                }
                 allContent.append(content);
                 allReason.append(reason);
                 if (!"length".equals(finish) || jsonMode || maxContinue == 0) break;
@@ -353,7 +375,8 @@ public class AiEngine {
                 throw new BizException("AI 调用失败：" + e.getMessage());
             }
         }
-        return new RichChatResult(allContent.toString(), allReason.toString(), finish, vis, cfg.model());
+        return new RichChatResult(allContent.toString(), allReason.toString(), finish, vis, cfg.model(),
+                (promptTokens > 0 || completionTokens > 0) ? new Usage(promptTokens, completionTokens) : null);
     }
 
     private boolean jsonModeSupportRetryNeeded(String body, int status) {
