@@ -3,6 +3,7 @@ package com.kaoyan.studio.modules.ai.v2;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kaoyan.studio.modules.ai.capability.Capability;
 import com.kaoyan.studio.modules.ai.capability.CapabilityExecutor;
+import com.kaoyan.studio.modules.ai.capability.CapabilityMeta;
 import com.kaoyan.studio.modules.ai.capability.CapabilityRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -219,6 +220,76 @@ class ActionIntentContractTest {
         var p2 = service.preview(UID, FULL_AUTH, KEY, args(1, 2), null, "idem-8");
         assertEquals(p1.intentId(), p2.intentId());
         assertEquals(1, rows.size(), "重复预演不得产生第二个意图");
+    }
+
+    // ==================== 切片 14：能力描述 V2 ====================
+
+    private static CapabilityMeta meta(String version, String auditPolicy,
+                                       CapabilityMeta.Postcondition post, CapabilityMeta.Compensator comp) {
+        return new CapabilityMeta(version, null, "SELF", "WRITE", "ARGS", 60_000, auditPolicy, null, post, comp);
+    }
+
+    private Capability withMeta(Capability base, CapabilityMeta m) {
+        return new Capability(base.key(), base.title(), base.desc(), base.perms(), base.risk(),
+                base.params(), base.executor(), base.reviewer(), m);
+    }
+
+    @Test
+    void frozenIntentCarriesVersionAndStaleVersionIsNotExecuted() {
+        when(registry.find(KEY)).thenReturn(withMeta(cap, meta("1", "FULL", null, null)));
+        var p = service.preview(UID, FULL_AUTH, KEY, args(1, 2), null, "idem-v");
+        assertEquals("1", String.valueOf(rows.get(p.intentId()).get("capability_version")),
+                "冻结意图必须记录当时的能力版本");
+        var c = service.confirm(UID, FULL_AUTH, p.intentId(), p.argsHash());
+
+        // 确认后能力升级到 v2：旧意图不得按新契约执行
+        when(registry.find(KEY)).thenReturn(withMeta(cap, meta("2", "FULL", null, null)));
+        var out = service.execute(UID, FULL_AUTH, p.intentId(), c.confirmationToken(), args(1, 2), "idem-v", null);
+        assertEquals(ActionIntentService.ExecStatus.STALE, out.status());
+        assertTrue(out.error().contains("能力定义已升级"), out.error());
+        assertEquals(0, execCalls.get());
+    }
+
+    @Test
+    void postconditionViolationBecomesPartialAndRunsCompensator() {
+        AtomicInteger compensated = new AtomicInteger();
+        Capability guarded = withMeta(cap, meta("2", "FULL",
+                r -> "真实状态不符：应删除 2 条，实际剩余 2 条",
+                (a, r) -> {
+                    compensated.incrementAndGet();
+                    return Map.of("ok", true, "action", "UNDO_REPLAY");
+                }));
+        when(registry.find(KEY)).thenReturn(guarded);
+
+        var p = service.preview(UID, FULL_AUTH, KEY, args(1, 2), null, "idem-pc");
+        var c = service.confirm(UID, FULL_AUTH, p.intentId(), p.argsHash());
+        var out = service.execute(UID, FULL_AUTH, p.intentId(), c.confirmationToken(), args(1, 2), "idem-pc", null);
+
+        assertEquals(ActionIntentService.ExecStatus.PARTIAL, out.status(), "后置校验不通过不得谎报 EXECUTED");
+        assertTrue(String.valueOf(out.result().get("postcondition")).contains("实际剩余 2 条"));
+        assertEquals(1, compensated.get(), "PARTIAL 必须触发补偿器");
+        assertEquals(Map.of("ok", true, "action", "UNDO_REPLAY"), out.result().get("compensation"));
+        assertEquals("PARTIAL", rows.get(p.intentId()).get("exec_status"));
+        assertEquals(1, execCalls.get());
+
+        // 重试同一意图：如实回放 PARTIAL，不重跑业务写入
+        var again = service.execute(UID, FULL_AUTH, p.intentId(), c.confirmationToken(), args(1, 2), "idem-pc", null);
+        assertEquals(ActionIntentService.ExecStatus.PARTIAL, again.status());
+        assertEquals(1, execCalls.get());
+    }
+
+    @Test
+    void metadataAuditPolicyStoresFieldNamesOnly() {
+        Map<String, String> schema = new LinkedHashMap<>();
+        schema.put("secret", "string!");
+        Capability metaOnly = new Capability(KEY, "演示", "说明", List.of("study:self"), 1, schema,
+                a -> Map.of("ok", true), null, meta("2", "METADATA", null, null));
+        when(registry.find(KEY)).thenReturn(metaOnly);
+
+        var p = service.preview(UID, FULL_AUTH, KEY, Map.of("secret", "S3NTINEL-VALUE"), null, "idem-meta");
+        String snapshot = String.valueOf(rows.get(p.intentId()).get("args_json"));
+        assertFalse(snapshot.contains("S3NTINEL-VALUE"), "METADATA 策略只留字段名与哈希，不落参数值");
+        assertTrue(snapshot.contains("fields"));
     }
 
     // ==================== 内存态 JdbcTemplate 替身 ====================

@@ -41,11 +41,22 @@ public class CapabilityController {
         List<Map<String, Object>> items = registry.listFor(codes).stream().map(c -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("key", c.key());
+            m.put("version", c.version());
             m.put("title", c.title());
             m.put("desc", c.desc());
             m.put("risk", c.risk());
+            m.put("riskLevel", c.riskLevel());
             m.put("perms", c.perms());
+            m.put("ownership", c.ownership());
+            m.put("sideEffect", c.sideEffect());
+            m.put("idempotencyScope", c.idempotencyScope());
+            m.put("timeoutMs", c.timeoutMs());
+            m.put("auditPolicy", c.auditPolicy());
             m.put("params", c.params());
+            m.put("jsonSchema", c.jsonSchema());
+            if (c.resultSchema() != null) m.put("resultSchema", c.resultSchema());
+            m.put("hasPostcondition", c.postcondition() != null);
+            m.put("hasCompensator", c.compensator() != null);
             m.put("needConfirm", c.needConfirm());
             return m;
         }).toList();

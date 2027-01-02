@@ -2,6 +2,7 @@ package com.kaoyan.studio.modules.ai.v2;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kaoyan.studio.modules.ai.capability.Capability;
+import com.kaoyan.studio.modules.ai.capability.CapabilityMeta;
 import org.junit.jupiter.api.Test;
 
 import java.util.*;
@@ -67,5 +68,79 @@ class CapabilitySchemaValidatorTest {
     void isRegisteredAsSpringComponentForActionIntentService() {
         assertTrue(CapabilitySchemaValidator.class.isAnnotationPresent(org.springframework.stereotype.Component.class),
                 "CapabilitySchemaValidator 必须注册为 Spring 组件，才能注入 ActionIntentService");
+    }
+
+    // ==================== 切片 14：完整 JSON Schema（枚举 / 长度 / 范围 / 数组项 / 结果 Schema） ====================
+
+    private final Capability typed = new Capability("demo.v2", "V2 演示", "说明", List.of("study:self"), 2,
+            new LinkedHashMap<>(Map.of("type", "string!", "score", "number", "ids", "array")),
+            null, null,
+            new CapabilityMeta("2", v2Schema(), "SELF", "WRITE", "ARGS", 60000, "FULL", null, null, null));
+
+    private static Map<String, Object> v2Schema() {
+        Map<String, Object> props = new LinkedHashMap<>();
+        props.put("type", Map.of("type", "string", "enum", List.of("PREF", "PROFILE")));
+        props.put("score", Map.of("type", "number", "minimum", 0, "maximum", 100));
+        props.put("ids", Map.of("type", "array", "maxItems", 3, "items", Map.of("type", "integer")));
+        Map<String, Object> s = new LinkedHashMap<>();
+        s.put("type", "object");
+        s.put("additionalProperties", false);
+        s.put("properties", props);
+        s.put("required", List.of("type"));
+        return s;
+    }
+
+    @Test
+    void enforcesEnumRangeAndArrayItemTypes() {
+        assertNull(v.validate(typed, Map.of("type", "PREF", "score", 88, "ids", List.of(1, 2))));
+        assertTrue(v.validate(typed, Map.of("type", "OTHER")).contains("只能是"));
+        assertTrue(v.validate(typed, Map.of("type", "PREF", "score", 101)).contains("超过上限 100"));
+        assertTrue(v.validate(typed, Map.of("type", "PREF", "score", -1)).contains("小于下限 0"));
+        assertTrue(v.validate(typed, Map.of("type", "PREF", "ids", List.of(1, 2, 3, 4))).contains("数组上限 3"));
+        assertTrue(v.validate(typed, Map.of("type", "PREF", "ids", List.of(1, 2.5))).contains("必须是整数"));
+        assertTrue(v.validate(typed, Map.of("type", "PREF", "extra", 1)).contains("未声明参数：extra"));
+    }
+
+    @Test
+    void explicitMaxLengthOverridesGlobalGuardButKeepsLimits() {
+        Map<String, Object> props = new LinkedHashMap<>();
+        props.put("contentMd", Map.of("type", "string", "maxLength", 5000));
+        Map<String, Object> schema = new LinkedHashMap<>();
+        schema.put("type", "object");
+        schema.put("properties", props);
+        assertNull(v.validateSchema(schema, "doc", Map.of("contentMd", "x".repeat(3000))),
+                "显式声明的上限优先，文档类能力可超过全局 2000 护栏");
+        assertTrue(v.validateSchema(schema, "doc", Map.of("contentMd", "x".repeat(5001))).contains("长度上限 5000"));
+    }
+
+    @Test
+    void validatesResultSchemaAgainstSameSemantics() {
+        Map<String, Object> props = new LinkedHashMap<>();
+        props.put("id", Map.of("type", "number", "minimum", 1));
+        Map<String, Object> schema = new LinkedHashMap<>();
+        schema.put("type", "object");
+        schema.put("properties", props);
+        schema.put("required", List.of("id"));
+        assertNull(v.validateSchema(schema, "demo.result", Map.of("id", 7)));
+        assertTrue(v.validateSchema(schema, "demo.result", Map.of()).contains("缺少必填参数：id"));
+        assertTrue(v.validateSchema(schema, "demo.result", Map.of("id", 0)).contains("小于下限 1"));
+    }
+
+    @Test
+    void derivedMetaKeepsLegacyCapabilitiesInsideV2Contract() {
+        assertEquals("2", cap.version());
+        assertEquals("L1", cap.riskLevel());
+        assertEquals("WRITE", cap.sideEffect());
+        assertEquals("ARGS", cap.idempotencyScope());
+        assertEquals("FULL", cap.auditPolicy());
+        assertNotNull(cap.jsonSchema());
+        assertEquals("object", cap.jsonSchema().get("type"));
+        assertEquals(false, cap.jsonSchema().get("additionalProperties"));
+        assertTrue(((Collection<?>) cap.jsonSchema().get("required")).contains("title"));
+        // 只读能力：无副作用、审计只留元数据
+        Capability readOnly = new Capability("demo.read", "只读", "说明", List.of(), 0, Map.of(), null, null);
+        assertEquals("L0", readOnly.riskLevel());
+        assertEquals("NONE", readOnly.sideEffect());
+        assertEquals("METADATA", readOnly.auditPolicy());
     }
 }

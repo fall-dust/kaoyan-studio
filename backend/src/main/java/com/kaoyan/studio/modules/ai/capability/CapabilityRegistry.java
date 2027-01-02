@@ -31,6 +31,10 @@ public class CapabilityRegistry {
 
     private final Map<String, Capability> all = new LinkedHashMap<>();
     private final JdbcTemplate jdbc;
+    // 切片 14：补偿器需要在能力执行后反向调用同一批业务 Service（删除刚写入的笔记 / 文档、失效记忆）
+    private final NoteService noteService;
+    private final KbService kbService;
+    private final MemoryService memoryService;
 
     // 切片 4 新增领域依赖：setter 注入保持原构造器签名不变；能力执行前 Spring 已完成注入
     private com.kaoyan.studio.modules.study.v2.StudyPlanService studyPlanService;
@@ -65,6 +69,9 @@ public class CapabilityRegistry {
                               com.kaoyan.studio.security.OwnershipGuard ownershipGuard,
                               UndoService undoService) {
         this.jdbc = jdbc;
+        this.noteService = noteService;
+        this.kbService = kbService;
+        this.memoryService = memoryService;
 
         // ==================== L0 只读 ====================
         reg(new Capability("kb.search", "检索知识库",
@@ -597,6 +604,173 @@ public class CapabilityRegistry {
                             : "将为 " + cnt + " 道题发起批量 AI 精讲后台任务（后台执行、消耗模型额度，可在后台任务中心取消）";
                     return Map.of("summary", summary, "count", cnt);
                 }));
+
+        // 切片 14：能力描述 V2（方案 §8.1）
+        upgradeV2();
+    }
+
+    /**
+     * 写入类能力的 V2 显式声明：完整 JSON Schema（类型 / 必填 / 枚举 / 长度 / 范围 / 数组上限 /
+     * additionalProperties=false）、结果 Schema、后置校验与补偿器、审计策略、超时预算与幂等作用域。
+     * 其余能力沿用按参数契约推导的默认 V2 元数据，因此全部能力都受 V2 合同约束。
+     */
+    private void upgradeV2() {
+        // ---- 笔记：AI 生成草稿保存 / 新建 / 修改 ----
+        upgrade("note.create", CapabilityMeta.v2(CapabilityMeta.SideEffect.WRITE, "ARGS", 60_000, "FULL",
+                noteSchema(false, true), noteResultSchema(),
+                CapabilityRegistry::notePostcondition,
+                (args, result) -> deleteNoteCompensation(result)));
+        upgrade("note.create.confirmed", CapabilityMeta.v2(CapabilityMeta.SideEffect.WRITE, "ARGS", 60_000, "FULL",
+                noteSchema(false, true), noteResultSchema(),
+                CapabilityRegistry::notePostcondition,
+                (args, result) -> deleteNoteCompensation(result)));
+        upgrade("note.update", CapabilityMeta.v2(CapabilityMeta.SideEffect.WRITE, "ARGS", 60_000, "FULL",
+                noteSchema(true, false), noteResultSchema(),
+                CapabilityRegistry::notePostcondition, null));
+
+        // ---- 知识文档 ----
+        Map<String, Object> kbProps = new LinkedHashMap<>();
+        kbProps.put("id", Map.of("type", "number", "minimum", 1));
+        kbProps.put("title", Map.of("type", "string", "minLength", 1, "maxLength", 200));
+        kbProps.put("contentMd", Map.of("type", "string", "minLength", 1, "maxLength", 20_000));
+        upgrade("kb.doc.create", CapabilityMeta.v2(CapabilityMeta.SideEffect.WRITE, "ARGS", 120_000, "FULL",
+                objectSchema(kbProps, List.of("title", "contentMd"), false), idResultSchema("id"),
+                CapabilityRegistry::idPostcondition,
+                (args, result) -> compensateKbDoc(result)));
+        upgrade("kb.doc.update", CapabilityMeta.v2(CapabilityMeta.SideEffect.WRITE, "ARGS", 120_000, "FULL",
+                objectSchema(kbProps, List.of("id"), false), idResultSchema("id"),
+                CapabilityRegistry::idPostcondition, null));
+
+        // ---- AI 记忆：记住 / 忘掉 ----
+        Map<String, Object> memProps = new LinkedHashMap<>();
+        // 内容长度沿用 MemoryService 的既有语义（超 400 截断，不报错），只保留全局 2000 护栏
+        memProps.put("content", Map.of("type", "string", "minLength", 1));
+        memProps.put("memoryType", Map.of("type", "string",
+                "enum", List.of("PREF", "PROFILE", "LEARNING_STATE", "EPISODE_SUMMARY")));
+        memProps.put("kind", Map.of("type", "string"));
+        memProps.put("confidence", Map.of("type", "number", "minimum", 0, "maximum", 100));
+        memProps.put("purposeMask", Map.of("type", "string", "maxLength", 64));
+        memProps.put("supersedes", Map.of("type", "number", "minimum", 1));
+        upgrade("memory.remember", CapabilityMeta.v2(CapabilityMeta.SideEffect.WRITE, "ARGS", 30_000, "FULL",
+                objectSchema(memProps, List.of("content"), false), idResultSchema("id"),
+                CapabilityRegistry::idPostcondition,
+                (args, result) -> compensateMemory(result)));
+        upgrade("memory.forget", CapabilityMeta.v2(CapabilityMeta.SideEffect.WRITE, "ARGS", 30_000, "FULL",
+                objectSchema(Map.of("id", Map.of("type", "number", "minimum", 1)), List.of("id"), false),
+                objectSchema(Map.of("forgotten", Map.of("type", "boolean")), List.of(), true),
+                null, null));
+
+        // ---- 后台任务与内容生产 ----
+        Map<String, Object> tutorProps = new LinkedHashMap<>();
+        tutorProps.put("questionIds", Map.of("type", "array", "minItems", 1, "maxItems", 100,
+                "items", Map.of("type", "integer", "minimum", 1)));
+        tutorProps.put("feedback", Map.of("type", "string", "maxLength", 2000));
+        tutorProps.put("force", Map.of("type", "boolean"));
+        upgrade("tutor.start", CapabilityMeta.v2(CapabilityMeta.SideEffect.EXTERNAL, "SESSION", 120_000, "FULL",
+                objectSchema(tutorProps, List.of("questionIds"), false), null, null, null));
+
+        Map<String, Object> publishProps = new LinkedHashMap<>();
+        publishProps.put("title", Map.of("type", "string", "minLength", 1, "maxLength", 100));
+        publishProps.put("questionIds", Map.of("type", "array", "minItems", 1, "maxItems", 200,
+                "items", Map.of("type", "integer", "minimum", 1)));
+        publishProps.put("description", Map.of("type", "string", "maxLength", 2000));
+        publishProps.put("labels", Map.of("type", "array", "maxItems", 20, "items", Map.of("type", "string", "maxLength", 24)));
+        publishProps.put("confirmPublic", Map.of("type", "boolean"));
+        upgrade("share.publish", CapabilityMeta.v2(CapabilityMeta.SideEffect.EXTERNAL, "ARGS", 120_000, "FULL",
+                objectSchema(publishProps, List.of("title", "questionIds", "confirmPublic"), false), null, null, null));
+
+        Map<String, Object> importProps = new LinkedHashMap<>();
+        importProps.put("runId", Map.of("type", "number", "minimum", 1));
+        importProps.put("items", Map.of("type", "array", "minItems", 1, "maxItems", 200, "items", Map.of("type", "object")));
+        importProps.put("includeDuplicates", Map.of("type", "boolean"));
+        upgrade("question.import.confirmed", CapabilityMeta.v2(CapabilityMeta.SideEffect.WRITE, "ARGS", 120_000, "FULL",
+                objectSchema(importProps, List.of("items"), false), null, null, null));
+    }
+
+    private void upgrade(String key, CapabilityMeta meta) {
+        Capability c = all.get(key);
+        if (c == null) return;
+        all.put(key, c.withMeta(meta));
+    }
+
+    /** 笔记类参数 Schema：create 要求正文与至少一道关联题，update 要求 id。 */
+    private static Map<String, Object> noteSchema(boolean requireId, boolean requireAssociations) {
+        Map<String, Object> props = new LinkedHashMap<>();
+        if (requireId) props.put("id", Map.of("type", "number", "minimum", 1));
+        props.put("title", Map.of("type", "string", "maxLength", 200));
+        // AI 草稿保护：正文上限 1900 字（与 Copilot 保存笔记护栏一致）
+        props.put("contentMd", Map.of("type", "string", "maxLength", 1900));
+        props.put("questionIds", Map.of("type", "array", "minItems", 1, "maxItems", 100,
+                "items", Map.of("type", "integer", "minimum", 1)));
+        List<String> required = new ArrayList<>();
+        if (requireId) required.add("id");
+        else {
+            required.add("contentMd");
+            if (requireAssociations) required.add("questionIds");
+        }
+        return objectSchema(props, required, false);
+    }
+
+    private static Map<String, Object> noteResultSchema() {
+        return idResultSchema("id");
+    }
+
+    /** 结果 Schema 只约束「必须给出定位字段」，业务实体自带的其他字段一律放行（不做结果裁剪）。 */
+    private static Map<String, Object> idResultSchema(String idField) {
+        Map<String, Object> props = new LinkedHashMap<>();
+        props.put(idField, Map.of("type", "number", "minimum", 1));
+        return objectSchema(props, List.of(idField), true);
+    }
+
+    private static Map<String, Object> objectSchema(Map<String, Object> props, List<String> required,
+                                                    boolean additionalProperties) {
+        Map<String, Object> s = new LinkedHashMap<>();
+        s.put("type", "object");
+        s.put("additionalProperties", additionalProperties);
+        s.put("properties", props);
+        if (required != null && !required.isEmpty()) s.put("required", required);
+        return s;
+    }
+
+    /** 通用后置校验：写操作必须返回新记录的 id，缺 id 说明没真正落库。 */
+    private static String idPostcondition(Map<String, Object> result) {
+        Object id = result.get("id");
+        if (id instanceof Number) return null;
+        if (id != null && !String.valueOf(id).isBlank() && !"null".equals(String.valueOf(id))) return null;
+        return "执行返回缺少 id，真实状态未确认（未确认落库）";
+    }
+
+    private static String notePostcondition(Map<String, Object> result) {
+        Object id = result.get("id");
+        return id == null ? "笔记未落库：执行结果缺少 id" : null;
+    }
+
+    /** 补偿：删除刚写入的笔记（走撤回中心，可恢复）。 */
+    private Map<String, Object> deleteNoteCompensation(Map<String, Object> result) {
+        Object id = result.get("id");
+        if (!(id instanceof Number n)) return Map.of("ok", false, "error", "没有可回滚的笔记 id");
+        Object receipt = noteService.delete(n.longValue());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("action", "NOTE_DELETE");
+        out.put("receipt", receipt);
+        return out;
+    }
+
+    /** 补偿：删除刚写入的知识文档与其分块。 */
+    private Map<String, Object> compensateKbDoc(Map<String, Object> result) {
+        Object id = result.get("id");
+        if (!(id instanceof Number n)) return Map.of("ok", false, "error", "没有可回滚的文档 id");
+        kbService.delete(n.longValue());
+        return Map.of("ok", true, "action", "KB_DOC_DELETE", "id", n.longValue());
+    }
+
+    /** 补偿：让刚写入的记忆立即失效（保留谱系）。 */
+    private Map<String, Object> compensateMemory(Map<String, Object> result) {
+        Object id = result.get("id");
+        if (!(id instanceof Number n)) return Map.of("ok", false, "error", "没有可失效的记忆 id");
+        memoryService.forget(n.longValue());
+        return Map.of("ok", true, "action", "MEMORY_INVALIDATE", "id", n.longValue());
     }
 
     private void reg(Capability c) {

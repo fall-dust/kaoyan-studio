@@ -92,8 +92,8 @@ public class ActionIntentService {
         Map<String, Object> a = args == null ? new LinkedHashMap<>() : new LinkedHashMap<>(args);
         String canonical = schemaValidator.canonicalJson(cap, a);
         String argsHash = AuditRedactor.sha256(canonical);
-        String idem = (idempotencyKey == null || idempotencyKey.isBlank())
-                ? AuditRedactor.sha256(uid + "|" + key + "|" + argsHash)
+        String idem = idempotencyKey == null || idempotencyKey.isBlank()
+                ? defaultIdempotencyKey(uid, cap, argsHash, sessionId)
                 : idempotencyKey.trim();
 
         // 同一幂等键：已执行直接回放结果（响应丢失后重试也能确认真实状态），未执行复用同一意图
@@ -138,7 +138,7 @@ public class ActionIntentService {
             jdbc.update("INSERT INTO studio_ai_action_intent(uid, session_id, capability_key, capability_version, "
                             + "args_hash, args_json, perms_snapshot_json, risk, preview_json, confirmation_token_hash, "
                             + "expires_at, status, idempotency_key, trace_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    uid, sessionId, cap.key(), "1", argsHash, json(AuditRedactor.redact(a)), json(cap.perms()),
+                    uid, sessionId, cap.key(), cap.version(), argsHash, json(auditSnapshot(cap, a)), json(cap.perms()),
                     cap.risk(), json(impact), token == null ? null : AuditRedactor.sha256(token),
                     new Timestamp(expiresAt), token == null ? "PENDING" : "CONFIRMED", idem, traceId);
         } catch (DuplicateKeyException e) {
@@ -200,6 +200,14 @@ public class ActionIntentService {
                     jsonMap(row.get("preview_json")), jsonMap(row.get("exec_result_json")), null, null,
                     timeVal(row.get("expires_at")), str(row.get("undo_batch_code")));
         }
+        // 后置校验未通过（PARTIAL）：写入已发生但真实状态与预期不符，如实回放并提示补偿结果
+        if ("PARTIAL".equals(execStatus)) {
+            return new Outcome(ExecStatus.PARTIAL, id, str(row.get("args_hash")),
+                    str(row.get("idempotency_key")), intVal(row.get("risk")), false,
+                    jsonMap(row.get("preview_json")), jsonMap(row.get("exec_result_json")),
+                    "该意图已执行但后置校验未通过，请查看补偿结果后决定是否人工修正", null,
+                    timeVal(row.get("expires_at")), str(row.get("undo_batch_code")));
+        }
         if (execStatus != null) {
             Map<String, Object> prevResult = jsonMap(row.get("exec_result_json"));
             Object err = prevResult == null ? null : prevResult.get("error");
@@ -212,6 +220,11 @@ public class ActionIntentService {
 
         Capability cap = registry.find(key);
         if (cap == null) return rejected(id, "能力已下线");
+        // 重检能力版本：参数 / 结果 / 副作用契约变更后，旧意图不得沿用
+        String frozenVersion = str(row.get("capability_version"));
+        if (frozenVersion != null && !frozenVersion.equals(cap.version())) {
+            return stale(id, "能力定义已升级（v" + frozenVersion + " → v" + cap.version() + "），请重新预演");
+        }
         // 重检当前权限（权限撤销后旧令牌不得执行）
         if (!allowed(cap, auth)) return rejected(id, "当前账号权限已变更，意图作废");
         List<String> snapshot = jsonList(row.get("perms_snapshot_json"));
@@ -232,13 +245,56 @@ public class ActionIntentService {
             return rejected(id, "缺少有效的用户确认令牌（模型不能代替用户确认）");
         }
 
+        long startedAt = System.currentTimeMillis();
         CapabilityExecutor.Outcome out = executor.executeValidated(key, a, sessionId);
+        long elapsed = System.currentTimeMillis() - startedAt;
         ExecStatus status = out.ok() ? (Boolean.TRUE.equals(out.needConfirm()) ? ExecStatus.REJECTED : ExecStatus.EXECUTED)
                 : ExecStatus.FAILED;
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("ok", out.ok());
         if (out.error() != null) result.put("error", AuditRedactor.redactText(out.error()));
         if (out.result() != null) result.put("data", out.result());
+        // 超时预算：只测量与留痕，不中断业务线程（底层 Service 自带事务，硬中断会留下半个事务）
+        result.put("durationMs", elapsed);
+        if (elapsed > cap.timeoutMs()) {
+            result.put("timeoutExceeded", true);
+            result.put("timeoutMs", cap.timeoutMs());
+        }
+
+        // 后置校验 + 补偿：写入成功但真实状态不符 → PARTIAL，并按能力声明的补偿器尝试回退
+        if (out.ok() && cap.postcondition() != null) {
+            String violation;
+            try {
+                violation = cap.postcondition().check(asResultMap(out.result()));
+            } catch (Exception e) {
+                violation = "后置校验执行失败：" + AuditRedactor.redactText(e.getMessage());
+            }
+            if (violation != null) {
+                status = ExecStatus.PARTIAL;
+                result.put("ok", false);
+                result.put("postcondition", violation);
+                if (cap.compensator() != null) {
+                    try {
+                        result.put("compensation", cap.compensator().compensate(a, asResultMap(out.result())));
+                    } catch (Exception e) {
+                        result.put("compensation", Map.of("ok", false,
+                                "error", AuditRedactor.redactText(e.getMessage())));
+                    }
+                } else {
+                    result.put("compensation", Map.of("ok", false, "error", "该能力未声明补偿器，需人工修正"));
+                }
+            }
+        }
+        // 结果结构校验：声明了 resultSchema 的能力，返回结构不符合即退化为 PARTIAL（不谎报成功）
+        if (out.ok() && status == ExecStatus.EXECUTED && cap.resultSchema() != null) {
+            String schemaError = schemaValidator.validateSchema(cap.resultSchema(), key + ".result",
+                    asResultMap(out.result()));
+            if (schemaError != null) {
+                status = ExecStatus.PARTIAL;
+                result.put("ok", false);
+                result.put("resultSchema", schemaError);
+            }
+        }
 
         // CAS：只有第一个执行者能写入结果，并发重试者回放
         int updated = jdbc.update("UPDATE studio_ai_action_intent SET status='EXECUTED', exec_status=?, "
@@ -256,10 +312,45 @@ public class ActionIntentService {
             }
             return of(ExecStatus.FAILED, "执行结果未能落盘，请查询意图状态");
         }
+        // 回执：PARTIAL 必须带回后置校验偏差，不能只说「成功」
+        String receiptError = status == ExecStatus.EXECUTED ? null
+                : (result.get("postcondition") != null ? String.valueOf(result.get("postcondition"))
+                : result.get("resultSchema") != null ? String.valueOf(result.get("resultSchema"))
+                : out.error() == null ? null : AuditRedactor.redactText(out.error()));
         return new Outcome(status, id, str(row.get("args_hash")), str(row.get("idempotency_key")),
                 cap.risk(), false, jsonMap(row.get("preview_json")), result,
-                out.ok() ? null : AuditRedactor.redactText(out.error()), null,
-                timeVal(row.get("expires_at")), out.undoBatchCode());
+                receiptError, null, timeVal(row.get("expires_at")), out.undoBatchCode());
+    }
+
+    /** 结果统一转成 Map，供后置校验与结果 Schema 校验使用（非 Map 结果包一层 value）。 */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> asResultMap(Object raw) {
+        if (raw == null) return new LinkedHashMap<>();
+        if (raw instanceof Map<?, ?> m) return new LinkedHashMap<>((Map<String, Object>) m);
+        Map<String, Object> one = new LinkedHashMap<>();
+        one.put("value", raw);
+        return one;
+    }
+
+    /** 幂等作用域：ARGS=同一参数即同一件事；SESSION=同一会话内同参数只做一次；NONE=每次独立。 */
+    private String defaultIdempotencyKey(String uid, Capability cap, String argsHash, Long sessionId) {
+        String scope = cap.idempotencyScope() == null ? "ARGS" : cap.idempotencyScope();
+        return switch (scope) {
+            case "NONE" -> "auto-" + UUID.randomUUID().toString().replace("-", "");
+            case "SESSION" -> AuditRedactor.sha256(uid + "|" + cap.key() + "|session:" + sessionId + "|" + argsHash);
+            default -> AuditRedactor.sha256(uid + "|" + cap.key() + "|" + argsHash);
+        };
+    }
+
+    /** 审计策略：FULL 存脱敏后的完整参数；METADATA 只存字段名与哈希，不落参数值。 */
+    private Object auditSnapshot(Capability cap, Map<String, Object> args) {
+        if ("METADATA".equalsIgnoreCase(cap.auditPolicy())) {
+            Map<String, Object> meta = new LinkedHashMap<>();
+            meta.put("fields", new ArrayList<>(args.keySet()));
+            meta.put("hash", AuditRedactor.sha256(schemaValidator.canonicalJson(cap, args)));
+            return meta;
+        }
+        return AuditRedactor.redact(args);
     }
 
     private Outcome stale(long id, String msg) {

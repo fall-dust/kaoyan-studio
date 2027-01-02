@@ -214,6 +214,7 @@
 - **模型**：`ai_provider` 按用户保存 provider / baseUrl / model / 加密 API Key，可测试连通性；`ChatClient` 在运行时按当前激活模型构建，不绑死单例。
 - **判卷/精讲**：`tutor_run` → `tutor_step` → `tutor_doc` 记录多步 AI 精讲；取消生成会完整回退，不留半成品。
 - **提示词**：`ai_prompt` + `ai_prompt_version`（System/User 双模板、变量契约、统一 `render` 入口），个人提示词 `prompt_personal` 复用同一套版本与变量机制。
+- **能力描述 V2**：AI 能调用的每个业务能力都带版本（当前 `v2`）、完整 JSON Schema（类型/必填/枚举/长度/范围/数组上限/未知字段拒绝）、归属与副作用、幂等作用域、超时预算、审计策略、结果结构与后置校验/补偿器；写操作冻结版本、参数哈希与确认令牌，执行后按后置校验和结果结构判断「成功 / 部分完成」，补偿器只回退本次写入并留痕，`PARTIAL` 永不谎报成功。详见 [`docs/architecture.md`](docs/architecture.md) 第 8 节。
 
 ### 5.7 题卡与 Markdown
 
@@ -262,7 +263,7 @@ kaoyan-studio/
 │   │   ├── application.yml    端口、数据源、MyBatis-Plus、Flyway、上传与 AI 配置
 │   │   ├── db/init/           全新空库初始化：01-schema.sql（V90 基线快照）+ 02-seed.sql（角色权限种子）
 │   │   └── db/migration/      Flyway 历史迁移 79 个版本文件（V1..V90，供存量库演进）
-│   └── src/test/java/         85 个测试类（MVC、菜单层、共享闭环、引用完整性、回退、统计大盘契约与迁移沙箱等）
+│   └── src/test/java/         86 个测试类（MVC、菜单层、共享闭环、引用完整性、回退、统计大盘契约与迁移沙箱等）
 ├── frontend/                Vue 3 + TS + Vite 前端
 │   └── src/{api,components,composables,layout,router,stores,utils,views}
 ├── docs/                    文档与插图
@@ -438,7 +439,7 @@ curl -fsS http://127.0.0.1:8080/api/health          # 200 即后端 + 数据库�
 
 ## 10. 质量保障与工程约定
 
-- **后端测试**：83 个测试类覆盖认证注册策略与限流、菜单层与树顺序、共享发布就绪边界、共享闭环、引用完整性、视图删除与菜单匹配、回退回滚、提示词模板与默认值契约、遗留表清理终态、真题来源元数据治理与统计大盘契约、模型网关唯一入口与上下文信封（`AiGatewaySingleEntryArchTest` / `AiModelGatewayTest`）、Provider 级熔断与并发舱（`ProviderCallGuardTest`）、模型网关单次调用墙钟硬超时（`AiModelGatewayTest` 切片 10 用例）、后台 Worker 默认开启契约（`WorkerDefaultsTest`）、Copilot 只解释/检索依据只读模式（`CopilotReadModesTest`）、Copilot 执行操作与发起后台任务模式（`CopilotActionModesTest` 及 `AiRunRuntimeContractMySqlTest` 切片 11 端到端用例）、后台 Worker 心跳与运行状态（`WorkerStatusServiceTest`、`WorkerHeartbeatTest`、`WorkerStatusMySqlTest`）等；其中多个为真实 MySQL 集成测试（默认 `mvn -o test` 465 项、103 项 MySQL 门控跳过；带 `-Dkaoyan.bg.sandbox.port=13307` 在独立沙箱实跑门控用例，切片 12 起为 11 类 52 项）。
+- **后端测试**：86 个测试类覆盖认证注册策略与限流、菜单层与树顺序、共享发布就绪边界、共享闭环、引用完整性、视图删除与菜单匹配、回退回滚、提示词模板与默认值契约、遗留表清理终态、真题来源元数据治理与统计大盘契约、模型网关唯一入口与上下文信封（`AiGatewaySingleEntryArchTest` / `AiModelGatewayTest`）、Provider 级熔断与并发舱（`ProviderCallGuardTest`）、模型网关单次调用墙钟硬超时（`AiModelGatewayTest` 切片 10 用例）、后台 Worker 默认开启契约（`WorkerDefaultsTest`）、Copilot 只解释/检索依据只读模式（`CopilotReadModesTest`）、Copilot 执行操作与发起后台任务模式（`CopilotActionModesTest` 及 `AiRunRuntimeContractMySqlTest` 切片 11 端到端用例）、后台 Worker 心跳与运行状态（`WorkerStatusServiceTest`、`WorkerHeartbeatTest`、`WorkerStatusMySqlTest`）、能力描述 V2 与意图合同（`CapabilityRegistryV2Test`、`CapabilitySchemaValidatorTest`、`ActionIntentContractTest`）等；其中多个为真实 MySQL 集成测试（默认 `mvn -o test` 533 项、110 项 MySQL 门控跳过；带 `-Dkaoyan.bg.sandbox.port=13307` 在独立沙箱实跑门控用例，切片 14 起为 15 类 62 项）。
 - **前端校验**：`vue-tsc --noEmit` 类型检查 + `vite build` 生产构建；主题切换、对比度与关键页面均在 5180 实际运行环境复测。
 - **迁移可追溯**：79 个 Flyway 迁移文件记录从初始化到当前第 90 版 schema 的演进；另提供全新空库初始化基线 `db/init/01-schema.sql`（V90 快照，含 85 张业务表）与 `db/init/02-seed.sql`（角色权限种子）。空库与历史库结构一致性按 `V64FlywayMigrationTest`、`V86FlywayMigrationTest`、`V87FlywayMigrationTest`、`V88FlywayMigrationTest`、`V89FlywayMigrationTest`、`V90FlywayMigrationTest` 及真实沙箱实测验收。
 - **题图闸门**：`tools/fig-gate.cjs` 登录后有权限地扫描并验证题目中引用的 `/uploads` 图片全部 HTTP 200 且非空。

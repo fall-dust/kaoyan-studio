@@ -61,8 +61,10 @@ public class CapabilityToolBridge {
         sb.append("当前账号可用的能力清单（只有这些可调用）：\n");
         for (Capability c : registry.listFor(authorities())) {
             sb.append("- ").append(c.key()).append("：").append(c.desc())
-                    .append("｜参数：").append(c.paramsBrief())
-                    .append("｜风险：L").append(c.risk()).append('\n');
+                    .append("｜参数：").append(c.paramsBrief());
+            String constraint = c.constraintBrief();
+            if (!constraint.isEmpty()) sb.append("｜取值约束：").append(constraint);
+            sb.append("｜风险：").append(c.riskLevel()).append('\n');
         }
         return sb.toString();
     }
