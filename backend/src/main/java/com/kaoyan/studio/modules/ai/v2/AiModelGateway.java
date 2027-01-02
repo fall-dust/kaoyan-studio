@@ -90,10 +90,17 @@ public class AiModelGateway {
     private volatile ExecutorService callExecutor;
     /** 成本换算（切片 15）：setter 注入保持既有构造器签名不变，单测可缺省（缺省时成本记 UNPRICED）。 */
     private AiCostService costService;
+    /** 请求级模型灰度（切片 21）：setter 可选注入，单测缺省时走用户当前激活模型。 */
+    private AiRolloutService rolloutService;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setCostService(AiCostService costService) {
         this.costService = costService;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setRolloutService(AiRolloutService rolloutService) {
+        this.rolloutService = rolloutService;
     }
 
     public AiModelGateway(AiServiceProviderHolder providerHolder, AiEngine engine, JdbcTemplate jdbc,
@@ -417,6 +424,17 @@ public class AiModelGateway {
             throw new BizException(409, "该幂等键的模型调用已发起，请查询运行状态后再决定重试");
         }
         AiEngine.ProviderConfig cfg = explicitCfg != null ? explicitCfg : providerHolder.activeProviderForUid(req.uid());
+        if (explicitCfg == null && rolloutService != null && cfg != null) {
+            try {
+                AiRolloutService.Decision d = rolloutService.choose(AiRolloutService.DIM_MODEL, req.uid());
+                if (d.canaryHit()) {
+                    AiEngine.ProviderConfig picked = resolveModelCanary(cfg, d.config(), req.uid());
+                    if (picked != null) cfg = picked;
+                }
+            } catch (Exception ignored) {
+                // 灰度配置异常绝不阻断主调用，回落用户当前激活模型
+            }
+        }
         if (cfg == null || cfg.apiKey() == null || cfg.apiKey().isBlank()) {
             throw new BizException(400, AiEngine.NO_PRIVATE_KEY_MSG);
         }
@@ -434,6 +452,27 @@ public class AiModelGateway {
         boolean vision = caps.stream().anyMatch(c -> "VISION".equalsIgnoreCase(c)) || (req.imageUrls() != null && !req.imageUrls().isEmpty());
         boolean json = caps.stream().anyMatch(c -> "JSON".equalsIgnoreCase(c));
         return new Prepared(req, traceId, snapshotId, cfg, env.layers().get(0), env.layers().get(3), vision, json);
+    }
+
+    /**
+     * 解析模型灰度版本 config：{@code providerName}（可选）+ {@code model}（可选）。
+     * API Key 始终取该用户自己的私有 provider（按 providerName 查用户配置，找不到则回落当前激活提供商），
+     * 绝不跨用户复用密钥；只覆盖同一提供商下的模型名或切换到用户自己配置过的其它提供商。
+     */
+    private AiEngine.ProviderConfig resolveModelCanary(AiEngine.ProviderConfig active, Map<String, Object> config, String uid) {
+        if (config == null || config.isEmpty()) return null;
+        String providerName = config.get("providerName") == null ? null : String.valueOf(config.get("providerName")).trim();
+        String model = config.get("model") == null ? null : String.valueOf(config.get("model")).trim();
+        if (providerName != null && !providerName.isEmpty()) {
+            AiEngine.ProviderConfig other = providerHolder.providerForUidByName(uid, providerName);
+            if (other == null) return null;
+            String m = model == null || model.isEmpty() ? other.model() : model;
+            return new AiEngine.ProviderConfig(other.id(), other.name(), other.baseUrl(), other.apiKey(), m);
+        }
+        if (model != null && !model.isEmpty()) {
+            return new AiEngine.ProviderConfig(active.id(), active.name(), active.baseUrl(), active.apiKey(), model);
+        }
+        return null;
     }
 
     private static List<String> images(ModelCallRequest req) {

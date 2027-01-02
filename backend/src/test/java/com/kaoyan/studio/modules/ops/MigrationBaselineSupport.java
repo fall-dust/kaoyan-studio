@@ -96,4 +96,9 @@ final class MigrationBaselineSupport {
         st.execute("DROP TABLE IF EXISTS studio_kb_share");
         st.execute("DROP TABLE IF EXISTS studio_kb_publish_request");
     }
+
+    /** 模拟「停在 V94 之前」的存量库：移除 V94 新增的 AI 全维度灰度版本表。 */
+    static void stripV94(Statement st) throws SQLException {
+        st.execute("DROP TABLE IF EXISTS studio_ai_rollout_version");
+    }
 }

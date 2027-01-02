@@ -479,6 +479,129 @@ const rolloutVersionsLoading = ref(false)
 const rolloutForm = ref<{ versionId: number | null; percent: number; uidText: string }>({ versionId: null, percent: 10, uidText: '' })
 const rolloutBusy = ref(false)
 
+// ---- 通用维度灰度（切片 21）：模型 / Embedding / 检索策略 / 能力 Schema ----
+const ROLLOUT_DIMENSIONS = ['MODEL', 'EMBEDDING', 'RETRIEVAL', 'CAPABILITY_SCHEMA'] as const
+const rolloutDimLabels: Record<string, string> = {
+  MODEL: '模型（MODEL）', EMBEDDING: 'Embedding', RETRIEVAL: '检索策略（RETRIEVAL）', CAPABILITY_SCHEMA: '能力 Schema',
+}
+const dimOpen = ref<string | null>(null)
+const dimVersions = ref<Record<string, any[]>>({})
+const dimVersionsLoading = ref<string | null>(null)
+const dimForms = ref<Record<string, { versionKey: string | null; percent: number; uidText: string }>>({})
+const dimNewForms = ref<Record<string, { versionKey: string; title: string; note: string; configText: string }>>({})
+const dimBusy = ref(false)
+
+function dimData(dim: string) {
+  return rollout.value?.dimensions?.[dim] || null
+}
+function currentDimVersions(dim: string) {
+  return dimVersions.value[dim] || dimData(dim)?.versions || []
+}
+function ensureDimForms(dim: string) {
+  const d = dimData(dim)
+  if (!dimForms.value[dim]) {
+    const items = d?.versions || []
+    const candidate = items.find((v: any) => !v.active) || items[0]
+    dimForms.value[dim] = {
+      versionKey: candidate?.versionKey || d?.activeVersionKey || null,
+      percent: d?.canary?.percent ?? 10,
+      uidText: (d?.canary?.canaryUids || []).join(', '),
+    }
+  }
+  if (!dimNewForms.value[dim]) dimNewForms.value[dim] = { versionKey: '', title: '', note: '', configText: '{}' }
+}
+async function refreshDimension(dim: string) {
+  dimVersionsLoading.value = dim
+  try {
+    const r = await aiRolloutApi.dimensionVersions(dim)
+    dimVersions.value = { ...dimVersions.value, [dim]: r?.items || [] }
+    ensureDimForms(dim)
+    const form = dimForms.value[dim]
+    if (!form.versionKey || !(r?.items || []).some((v: any) => v.versionKey === form.versionKey)) {
+      const items = r?.items || []
+      const candidate = items.find((v: any) => !v.active) || items[0]
+      form.versionKey = candidate?.versionKey || null
+    }
+  } catch (e: any) {
+    message.error(e?.message || '维度版本列表读取失败')
+  } finally {
+    if (dimVersionsLoading.value === dim) dimVersionsLoading.value = null
+  }
+}
+function toggleDimension(dim: string) {
+  if (dimOpen.value === dim) { dimOpen.value = null; return }
+  dimOpen.value = dim
+  ensureDimForms(dim)
+  refreshDimension(dim)
+}
+async function startDimensionCanary(dim: string) {
+  ensureDimForms(dim)
+  const f = dimForms.value[dim]
+  if (!f.versionKey) { message.warning('请选择要灰度的版本'); return }
+  const percent = Number(f.percent)
+  if (!Number.isFinite(percent) || percent < 0 || percent > 100) { message.warning('灰度比例需在 0–100 之间'); return }
+  const canaryUids = f.uidText.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean)
+  dimBusy.value = true
+  try {
+    const r = await aiRolloutApi.dimensionCanary(dim, { versionKey: String(f.versionKey), percent, canaryUids })
+    const note = r?.note ? `；${r.note}` : ''
+    message.success(`已为 ${rolloutDimLabels[dim] || dim} 开启灰度：${percent}% 用户 + 指定 ${canaryUids.length} 个账号命中 ${f.versionKey}${note}`)
+    await loadRollout()
+    await refreshDimension(dim)
+  } catch (e: any) { message.error(e?.message || '开启灰度失败') } finally { dimBusy.value = false }
+}
+async function stopDimensionCanary(dim: string) {
+  dimBusy.value = true
+  try {
+    await aiRolloutApi.dimensionStopCanary(dim)
+    message.success(`已停止 ${rolloutDimLabels[dim] || dim} 的金丝雀，全部用户回到当前激活版本`)
+    await loadRollout()
+    if (dimOpen.value === dim) await refreshDimension(dim)
+  } catch (e: any) { message.error(e?.message || '停止灰度失败') } finally { dimBusy.value = false }
+}
+function switchDimensionVersion(dim: string, action: 'SWITCH' | 'ROLLBACK') {
+  ensureDimForms(dim)
+  const f = dimForms.value[dim]
+  if (!f.versionKey) { message.warning('请选择目标版本'); return }
+  const target = String(f.versionKey)
+  plainConfirm(action === 'ROLLBACK' ? `回滚 ${rolloutDimLabels[dim] || dim}？` : `切换 ${rolloutDimLabels[dim] || dim} 激活版本？`,
+    action === 'ROLLBACK'
+      ? `将 ${rolloutDimLabels[dim] || dim} 的激活指针回退到 ${target} 并清掉金丝雀配置；历史版本不会删除。`
+      : `将 ${rolloutDimLabels[dim] || dim} 的激活指针切到 ${target} 并清掉金丝雀配置；真实请求立即按该版本生效，历史版本仍保留可随时切回。`,
+    async () => {
+      dimBusy.value = true
+      try {
+        await aiRolloutApi.dimensionSwitchPointer(dim, { versionKey: target, action })
+        message.success(action === 'ROLLBACK' ? '已回滚并停止灰度' : '已切换激活版本')
+        await loadRollout()
+        await refreshDimension(dim)
+      } catch (e: any) { message.error(e?.message || '切换失败') } finally { dimBusy.value = false }
+    }, action === 'ROLLBACK' ? '回滚' : '切换')
+}
+async function createDimensionVersion(dim: string) {
+  ensureDimForms(dim)
+  const f = dimNewForms.value[dim]
+  const key = f.versionKey.trim()
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(key)) {
+    message.warning('versionKey 只能包含字母、数字、下划线、点和连字符，长度 1–80'); return
+  }
+  let config: Record<string, any> = {}
+  try {
+    const parsed = JSON.parse(f.configText || '{}')
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('must be object')
+    config = parsed
+  } catch { message.warning('配置需为 JSON 对象，例如 {"rrfK":40,"semanticWeight":1.4}'); return }
+  dimBusy.value = true
+  try {
+    await aiRolloutApi.dimensionCreateVersion(dim, { versionKey: key, title: f.title.trim(), note: f.note.trim(), config })
+    message.success(`已新建 ${rolloutDimLabels[dim] || dim} 版本 ${key}`)
+    dimNewForms.value[dim] = { versionKey: '', title: '', note: '', configText: '{}' }
+    dimForms.value[dim].versionKey = key
+    await loadRollout()
+    await refreshDimension(dim)
+  } catch (e: any) { message.error(e?.message || '新建版本失败') } finally { dimBusy.value = false }
+}
+
 async function loadRollout() {
   if (!canManagePrompts.value) return
   rolloutLoading.value = true
@@ -663,7 +786,7 @@ onMounted(() => { loadMemories(); loadActionLogs(); loadEvals(); loadRollout() }
       <div class="sec-head">
         <div>
           <h2 class="sec-title">离线评测</h2>
-          <p class="sec-hint">一键运行七场景离线套件（知识检索、AI 精讲、客观题判分、主观题判分、能力安全、记忆卫生、每日一句）；需要真实大模型输出的指标会如实标为「未测量」，不伪造数值。</p>
+          <p class="sec-hint">一键运行七场景离线套件（知识检索、AI 精讲、客观题判分、主观题判分、能力安全、记忆卫生、每日一句）；AI 精讲与主观判分的指标由冻结的真实模型输出 + 人工标注条件/锚点确定性计算，样本文件缺失时才标为「未测量」，不伪造数值。</p>
         </div>
         <NSpace :wrap="false">
           <NButton text size="tiny" :loading="evalLoading" @click="loadEvals">刷新</NButton>
@@ -722,7 +845,7 @@ onMounted(() => { loadMemories(); loadActionLogs(); loadEvals(); loadRollout() }
       <div class="sec-head">
         <div>
           <h2 class="sec-title">灰度与回滚</h2>
-          <p class="sec-hint">提示词槽位可按账号白名单或百分比开启金丝雀，命中用户走新版本，其余用户仍用当前激活版本；只切版本指针、不删历史版本，随时可回滚。Embedding / 检索策略 / 能力 Schema 见下方版本盘点（只读）。</p>
+          <p class="sec-hint">提示词槽位与模型 / Embedding / 检索策略 / 能力 Schema 均可按账号白名单或百分比开启金丝雀：命中用户走灰度版本，其余用户仍用当前激活版本；只切版本指针、不删历史版本，随时可回滚。Embedding 灰度优先匹配已建索引的激活版本，未命中时请求侧安全回落并在结果中标注。</p>
         </div>
         <NButton text size="tiny" :loading="rolloutLoading" @click="loadRollout">刷新</NButton>
       </div>
@@ -770,19 +893,64 @@ onMounted(() => { loadMemories(); loadActionLogs(); loadEvals(); loadRollout() }
           </div>
           <AppEmpty v-else size="small" description="还没有可灰度的提示词槽位" hint="前往「系统提示词治理」创建并保存版本后再回来" />
           <div class="rollout-other">
-            <div v-if="rollout.embedding" class="rollout-meta">
-              <strong>Embedding</strong>
-              <span>当前模型 {{ rollout.embedding.currentModel }}（{{ rollout.embedding.dim }} 维）· 已知模型 {{ (rollout.embedding.knownModels || []).join(' / ') }}</span>
-              <em>{{ rollout.embedding.rollbackNote }}</em>
-            </div>
-            <div v-if="rollout.retrieval" class="rollout-meta">
-              <strong>检索策略</strong>
-              <span>{{ rollout.retrieval.strategyVersion }}（RRF k={{ rollout.retrieval.rrfK }}）</span>
-              <em>{{ rollout.retrieval.note }}</em>
-            </div>
-            <div v-if="rollout.capabilitySchema" class="rollout-meta">
-              <strong>能力 Schema</strong>
-              <span>{{ rollout.capabilitySchema.schemaVersion }} · 校验器 {{ rollout.capabilitySchema.validator }}</span>
+            <div class="rollout-other-title"><strong>模型 / Embedding / 检索策略 / 能力 Schema 灰度</strong><span class="dim">按账号白名单 + 百分比分桶命中；切换指针立即生效，历史版本全部保留可回滚</span></div>
+            <div v-for="dim in ROLLOUT_DIMENSIONS" :key="dim" class="rollout-row">
+              <div class="rollout-main">
+                <button class="rollout-title" @click="toggleDimension(dim)">
+                  <strong>{{ rolloutDimLabels[dim] }}</strong>
+                  <span class="dim">{{ dim }}</span>
+                </button>
+                <div class="rollout-tags">
+                  <NTag size="tiny" :bordered="false" type="info">激活 {{ dimData(dim)?.activeVersionKey || '—' }}</NTag>
+                  <NTag size="tiny" :bordered="false">共 {{ (dimData(dim)?.versions || []).length }} 个版本</NTag>
+                  <NTag v-if="dimData(dim)?.canary" size="tiny" :bordered="false" type="warning">
+                    金丝雀 {{ dimData(dim).canary.versionKey }} · {{ dimData(dim).canary.percent }}%<template v-if="(dimData(dim).canary.canaryUids || []).length"> · 白名单 {{ dimData(dim).canary.canaryUids.length }} 人</template>
+                  </NTag>
+                  <NTag v-if="dim === 'EMBEDDING' && (dimData(dim)?.indexedActiveModels || []).length" size="tiny" :bordered="false" type="success">
+                    已索引模型 {{ (dimData(dim).indexedActiveModels || []).join(' / ') }}
+                  </NTag>
+                </div>
+              </div>
+              <NSpace :wrap="false" size="small">
+                <NButton size="tiny" secondary @click="toggleDimension(dim)">{{ dimOpen === dim ? '收起' : '管理灰度' }}</NButton>
+                <NButton v-if="dimData(dim)?.canary" size="tiny" type="warning" secondary :loading="dimBusy" @click="stopDimensionCanary(dim)">停止灰度</NButton>
+              </NSpace>
+              <div v-if="dimOpen === dim" class="rollout-panel">
+                <NSpin :show="dimVersionsLoading === dim">
+                  <div v-if="dim === 'EMBEDDING'" class="rollout-meta" style="margin-bottom:8px">
+                    <span v-if="rollout.embedding">当前向量模型 {{ rollout.embedding.currentModel }}（{{ rollout.embedding.dim }} 维）· 已激活索引模型：{{ (dimData(dim)?.indexedActiveModels || []).join(' / ') || '无' }}</span>
+                    <em>{{ rollout.embedding?.rollbackNote }}</em>
+                  </div>
+                  <div class="rollout-form">
+                    <NSelect
+                      v-model:value="dimForms[dim].versionKey"
+                      :options="currentDimVersions(dim).map((v: any) => ({ label: `${v.versionKey}${v.active ? '（当前激活）' : ''}${v.canary ? '（灰度中）' : ''}${v.title ? ' · ' + v.title : ''}`, value: v.versionKey }))"
+                      placeholder="选择目标版本" size="small" style="min-width: 240px; flex: 1"
+                    />
+                    <label class="rollout-pct">灰度比例 <input v-model.number="dimForms[dim].percent" type="number" min="0" max="100" step="5" /> %</label>
+                    <NInput v-model:value="dimForms[dim].uidText" size="small" placeholder="白名单账号 uid（逗号分隔，可空，只按比例分流）" style="flex: 1; min-width: 200px" />
+                  </div>
+                  <div class="rollout-ops">
+                    <NButton size="tiny" type="primary" :loading="dimBusy" :disabled="!currentDimVersions(dim).length" @click="startDimensionCanary(dim)">开启 / 调整灰度</NButton>
+                    <NButton size="tiny" secondary :loading="dimBusy" :disabled="!dimForms[dim]?.versionKey" @click="switchDimensionVersion(dim, 'SWITCH')">切换激活到所选版本</NButton>
+                    <NButton v-if="dimData(dim)?.canary" size="tiny" type="warning" secondary :loading="dimBusy" :disabled="!dimForms[dim]?.versionKey" @click="switchDimensionVersion(dim, 'ROLLBACK')">回滚到所选版本并停灰度</NButton>
+                    <span class="dim">回滚：选择历史版本后点「回滚」，只切指针并清掉金丝雀，不删除历史版本。</span>
+                  </div>
+                  <details class="dim-create">
+                    <summary>新建版本（自定义 JSON 配置）</summary>
+                    <div class="rollout-form" style="margin-top:8px">
+                      <NInput v-model:value="dimNewForms[dim].versionKey" size="small" placeholder="versionKey（字母/数字/._-）" style="width:200px" />
+                      <NInput v-model:value="dimNewForms[dim].title" size="small" placeholder="标题（可选）" style="width:180px" />
+                      <NInput v-model:value="dimNewForms[dim].note" size="small" placeholder="说明（可选）" style="flex:1; min-width:160px" />
+                    </div>
+                    <textarea v-model="dimNewForms[dim].configText" class="dim-config" rows="3" placeholder='版本配置 JSON，例如 {"rrfK":40,"lexicalWeight":0.6,"semanticWeight":1.4,"candidateMultiplier":4}' />
+                    <div class="rollout-ops">
+                      <NButton size="tiny" type="primary" :loading="dimBusy" @click="createDimensionVersion(dim)">保存新版本</NButton>
+                      <span class="dim">保存后即可在上方选择该版本开灰度或切换激活。</span>
+                    </div>
+                  </details>
+                </NSpin>
+              </div>
             </div>
           </div>
         </template>
@@ -910,6 +1078,12 @@ onMounted(() => { loadMemories(); loadActionLogs(); loadEvals(); loadRollout() }
 .rollout-pct input { width: 64px; padding: 3px 6px; border: 1px solid var(--border-soft); border-radius: var(--radius-xs); background: var(--paper-card); color: var(--ink-primary); font-size: 12px; }
 .rollout-ops { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .rollout-other { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--border-soft); display: flex; flex-direction: column; gap: 8px; }
+.rollout-other-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.rollout-other-title strong { font-size: 12.5px; color: var(--ink-primary); }
+.rollout-other-title .dim { font-size: 11px; color: var(--ink-muted); }
+.dim-create { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border-soft); }
+.dim-create summary { cursor: pointer; font-size: 12px; color: var(--ink-secondary); }
+.dim-config { width: 100%; margin-top: 8px; padding: 6px 8px; border: 1px solid var(--border-soft); border-radius: var(--radius-xs); background: var(--paper-card); color: var(--ink-primary); font-size: 11.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
 .rollout-meta { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--ink-secondary); }
 .rollout-meta strong { font-size: 12px; color: var(--ink-primary); }
 .rollout-meta em { font-style: normal; font-size: 11px; color: var(--ink-muted); line-height: 1.6; }

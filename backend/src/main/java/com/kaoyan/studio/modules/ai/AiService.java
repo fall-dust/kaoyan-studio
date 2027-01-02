@@ -335,6 +335,28 @@ public class AiService {
         return new AiEngine.ProviderConfig(p.getId(), p.getName(), p.getBaseUrl(), crypto.decrypt(p.getApiKeyCipher()), p.getModel());
     }
 
+    /**
+     * 指定用户名下按提供商名称取启用的模型配置（模型灰度版本用：仍只使用该用户自己的私有密钥，
+     * 找不到或未配置密钥返回 null，由调用方回落默认模型）。
+     */
+    public AiEngine.ProviderConfig providerForUidByName(String uid, String providerName) {
+        if (uid == null || uid.isBlank() || providerName == null || providerName.isBlank()) return null;
+        LambdaQueryWrapper<AiProvider> pq = new LambdaQueryWrapper<AiProvider>()
+                .eq(AiProvider::getUid, uid)
+                .eq(AiProvider::getEnabled, true)
+                .eq(AiProvider::getName, providerName.trim())
+                .orderByDesc(AiProvider::getIsActive)
+                .orderByAsc(AiProvider::getSortOrder)
+                .orderByAsc(AiProvider::getId)
+                .last("LIMIT 1");
+        List<AiProvider> list = providerMapper.selectList(pq);
+        if (list.isEmpty()) return null;
+        AiProvider p = list.get(0);
+        String key = crypto.decrypt(p.getApiKeyCipher());
+        if (key == null || key.isBlank()) return null;
+        return new AiEngine.ProviderConfig(p.getId(), p.getName(), p.getBaseUrl(), key, p.getModel());
+    }
+
     // ---------------- 判卷 AI 支持（主观题 AI 判分与复现看图判题） ----------------
 
     public Map<String, Object> gradeSubjective(Question q, String userAnswer, boolean english) {

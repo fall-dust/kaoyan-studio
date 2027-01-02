@@ -58,21 +58,37 @@ public class EmbeddingService {
     /** 默认 provider：本地哈希投影。 */
     public static class LocalHashEmbeddingProvider implements EmbeddingProvider {
         public static final String MODEL = "local-hash-v1";
+        public static final String MODEL_1024 = "local-hash-1024-v1";
         public static final int DIM = 96;
+        private final String model;
+        private final int dim;
+
+        public LocalHashEmbeddingProvider() {
+            this(MODEL, DIM);
+        }
+
+        public LocalHashEmbeddingProvider(int dim) {
+            this(dim == 1024 ? MODEL_1024 : MODEL, dim);
+        }
+
+        public LocalHashEmbeddingProvider(String model, int dim) {
+            this.model = model == null || model.isBlank() ? MODEL : model;
+            this.dim = dim > 0 ? dim : DIM;
+        }
 
         @Override
         public String model() {
-            return MODEL;
+            return model;
         }
 
         @Override
         public int dim() {
-            return DIM;
+            return dim;
         }
 
         @Override
         public float[] embed(String text) {
-            float[] v = new float[DIM];
+            float[] v = new float[dim];
             if (text == null || text.isBlank()) return v;
             String flat = text.toLowerCase(Locale.ROOT).replaceAll("\\s+", " ").trim();
             // 字符 unigram + bigram + trigram 混合投影，中文不依赖分词器
@@ -200,6 +216,11 @@ public class EmbeddingService {
     }
 
     private final EmbeddingProvider provider;
+    private final String configuredUrl;
+    private final String configuredModel;
+    private final int configuredTimeoutMs;
+    private final int configuredBatchTimeoutMs;
+    private final Map<String, EmbeddingProvider> modelProviders = new java.util.concurrent.ConcurrentHashMap<>();
 
     public EmbeddingService() {
         this(new LocalHashEmbeddingProvider());
@@ -208,6 +229,11 @@ public class EmbeddingService {
     /** 供测试与外部 provider 注入。 */
     public EmbeddingService(EmbeddingProvider provider) {
         this.provider = provider;
+        this.configuredUrl = "http://127.0.0.1:8090";
+        this.configuredModel = provider == null ? BgeM3HttpProvider.MODEL : provider.model();
+        this.configuredTimeoutMs = 3000;
+        this.configuredBatchTimeoutMs = 180000;
+        if (provider != null) modelProviders.put(provider.model(), provider);
     }
 
     /** Spring 装配入口：按配置选择 provider（默认 hash；bge-m3 时连接本地独立 Embedding 服务）。 */
@@ -223,11 +249,50 @@ public class EmbeddingService {
                             @Value("${kaoyan.kb.embedding.timeout-ms:3000}") int timeoutMs,
                             @Value("${kaoyan.kb.embedding.batch-timeout-ms:180000}") int batchTimeoutMs) {
         String p = providerName == null ? "" : providerName.trim().toLowerCase(Locale.ROOT);
+        this.configuredUrl = url == null || url.isBlank() ? "http://127.0.0.1:8090" : url.trim();
+        this.configuredModel = model == null || model.isBlank() ? BgeM3HttpProvider.MODEL : model.trim();
+        this.configuredTimeoutMs = timeoutMs > 0 ? timeoutMs : 3000;
+        this.configuredBatchTimeoutMs = batchTimeoutMs > 0 ? batchTimeoutMs : 180000;
         if ("bge-m3".equals(p) || "bge_m3".equals(p) || "http".equals(p)) {
             this.provider = new BgeM3HttpProvider(url, model, dim, timeoutMs, batchTimeoutMs);
         } else {
             this.provider = new LocalHashEmbeddingProvider();
         }
+        modelProviders.put(this.provider.model(), this.provider);
+    }
+
+    /** 按模型名返回可用 provider（供请求级 Embedding 灰度路由；未知模型返回 null）。 */
+    public EmbeddingProvider providerForModel(String model) {
+        if (model == null || model.isBlank()) return null;
+        String m = model.trim();
+        EmbeddingProvider cached = modelProviders.get(m);
+        if (cached != null) return cached;
+        if (m.equals(provider.model())) return provider;
+        if (LocalHashEmbeddingProvider.MODEL_1024.equals(m)) return modelProviders.computeIfAbsent(m, k -> new LocalHashEmbeddingProvider(1024));
+        if (LocalHashEmbeddingProvider.MODEL.equals(m)) return modelProviders.computeIfAbsent(m, k -> new LocalHashEmbeddingProvider(96));
+        if (BgeM3HttpProvider.MODEL.equals(m)) {
+            return modelProviders.computeIfAbsent(m, k -> new BgeM3HttpProvider(
+                    configuredUrl, k, BgeM3HttpProvider.DIM, configuredTimeoutMs, configuredBatchTimeoutMs));
+        }
+        return null;
+    }
+
+    public boolean supportsModel(String model) {
+        return providerForModel(model) != null;
+    }
+
+    public int dimOfModel(String model) {
+        EmbeddingProvider p = providerForModel(model);
+        return p == null ? -1 : p.dim();
+    }
+
+    /** 按指定模型生成查询向量（Embedding 请求级灰度路由用）。 */
+    public float[] embedVectorWithModel(String model, String text) {
+        EmbeddingProvider p = providerForModel(model);
+        if (p == null) throw new EmbeddingUnavailableException("不支持的 Embedding 模型：" + model);
+        float[] v = p.embed(text == null ? "" : text);
+        if (v == null || v.length != p.dim()) throw new EmbeddingUnavailableException("Embedding 返回维度异常");
+        return v;
     }
 
     public String model() {

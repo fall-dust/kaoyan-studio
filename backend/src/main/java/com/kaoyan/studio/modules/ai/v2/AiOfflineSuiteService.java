@@ -29,12 +29,14 @@ public class AiOfflineSuiteService {
     private final EmbeddingService embedding;
     private final AiEvaluationService evals;
     private final ObjectMapper om;
+    private final FrozenModelEvalService frozen;
 
     public AiOfflineSuiteService(JdbcTemplate jdbc, EmbeddingService embedding, AiEvaluationService evals, ObjectMapper om) {
         this.jdbc = jdbc;
         this.embedding = embedding;
         this.evals = evals;
         this.om = om;
+        this.frozen = new FrozenModelEvalService(om);
     }
 
     public String embeddingModel() {
@@ -211,44 +213,34 @@ public class AiOfflineSuiteService {
         return n;
     }
 
-    // ---------------- 2) AI 精讲（需冻结模型输出，如实标 NOT_MEASURED） ----------------
+    // ---------------- 2) AI 精讲（切片 21：冻结真实模型输出确定性评测；fixture 缺失才 NOT_MEASURED） ----------------
 
     private Map<String, Object> aiExplain() {
-        Map<String, Object> metrics = new LinkedHashMap<>();
-        metrics.put("conditionCoverage", Map.of("status", "NOT_MEASURED",
-                "reason", "条件覆盖率需要固定题目集上的真实精讲输出快照；当前未冻结真实模型输出，不伪造数值"));
-        metrics.put("conclusionCorrectness", Map.of("status", "NOT_MEASURED",
-                "reason", "结论正确性需人工标注标准结论并与真实模型输出比对，当前无冻结输出集"));
-        metrics.put("formulaDiagramValidity", Map.of("status", "NOT_MEASURED",
-                "reason", "公式/图表有效性校验作用于真实精讲产物，离线集未保存真实产物快照"));
-        metrics.put("hardConstraintSatisfaction", Map.of("status", "NOT_MEASURED",
-                "reason", "用户硬约束满足率需要真实精讲运行与用户约束输入的对照样本"));
+        Map<String, Object> r = frozen.evaluateAiExplain();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("scenario", "AI_EXPLAIN");
-        out.put("status", "NOT_MEASURED");
+        out.put("status", r.get("status"));
         out.put("securityLeakCount", 0);
-        out.put("metrics", metrics);
-        out.put("cases", List.of());
+        out.put("metrics", r.get("metrics"));
+        out.put("cases", r.get("cases"));
+        out.put("sampleCount", r.get("sampleCount"));
+        out.put("source", "frozen-real-model-output");
         return out;
     }
 
     // ---------------- 3) / 4) 客观判分、主观判分 ----------------
 
     private Map<String, Object> subjectiveGrading() {
-        Map<String, Object> metrics = new LinkedHashMap<>();
-        metrics.put("anchorCoverage", Map.of("status", "NOT_MEASURED",
-                "reason", "评分锚点覆盖需要人工标注锚点集与真实主观题判分输出逐点比对，当前无冻结输出集"));
-        metrics.put("repeatConsistency", Map.of("status", "NOT_MEASURED",
-                "reason", "重复判分一致性需要同一作答多次真实模型判分，离线纯程序评测不伪造"));
-        metrics.put("totalScoreCheck", Map.of("status", "MEASURED",
-                "rule", "得分恒用 Math.min(maxScore, Math.max(0, score)) 夹取，单题不低于 0 分且不超过满分（见 StudySessionService / StudyService 判分实现）"));
-        metrics.put("noNegativeDeduction", Map.of("status", "MEASURED", "rule", "总分按逐题得分求和，不做倒扣"));
+        Map<String, Object> r = frozen.evaluateSubjectiveGrading();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("scenario", "SUBJECTIVE_GRADING");
-        out.put("status", "NOT_MEASURED");
+        out.put("status", r.get("status"));
         out.put("securityLeakCount", 0);
-        out.put("metrics", metrics);
-        out.put("cases", List.of());
+        out.put("metrics", r.get("metrics"));
+        out.put("cases", r.get("cases"));
+        out.put("sampleCount", r.get("sampleCount"));
+        out.put("runCount", r.get("runCount"));
+        out.put("source", "frozen-real-model-output");
         return out;
     }
 

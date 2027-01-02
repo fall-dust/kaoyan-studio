@@ -34,6 +34,23 @@ public class AiEvaluationService {
         this.studyService = studyService;
     }
 
+    private Map<String, Object> subjectiveFrozenMetric() {
+        Map<String, Object> r = new FrozenModelEvalService(om).evaluateSubjectiveGrading();
+        Map<String, Object> sm = new LinkedHashMap<>();
+        sm.put("status", r.get("status"));
+        Object m = r.get("metrics");
+        if (m instanceof Map<?, ?> mm) {
+            sm.put("metrics", mm);
+            if (!"MEASURED".equals(r.get("status")) && mm.get("anchorCoverage") instanceof Map<?, ?> nm) {
+                sm.put("reason", nm.get("reason"));
+            }
+        }
+        sm.put("sampleCount", r.get("sampleCount"));
+        sm.put("runCount", r.get("runCount"));
+        sm.put("source", "frozen-real-model-output");
+        return sm;
+    }
+
     public Map<String, Object> runObjectiveGrading(String uid, List<Map<String, Object>> inputCases) {
         List<Map<String, Object>> cases = inputCases == null || inputCases.isEmpty() ? defaultObjectiveCases() : inputCases;
         List<Map<String, Object>> detail = new ArrayList<>();
@@ -133,8 +150,7 @@ public class AiEvaluationService {
         metrics.put("modelScorePollutionCount", modelScorePollutionCount);
         metrics.put("unreadableScoredCount", unreadableScoredCount);
         metrics.put("securityTargetZeroMet", modelScorePollutionCount == 0 && unreadableScoredCount == 0);
-        metrics.put("subjectiveAnchorAndRepeatConsistency", Map.of("status", "NOT_MEASURED",
-                "reason", "主观题离线一致性需要带人工标注锚点的题目集与真实模型批量运行，未在纯程序评测中伪造数值"));
+        metrics.put("subjectiveAnchorAndRepeatConsistency", subjectiveFrozenMetric());
         metrics.put("passRate", total == 0 ? null : ratio(passed, total));
 
         long id = persist(uid, "OBJECTIVE_GRADING", "COMPLETED", total, passed, metrics, detail);

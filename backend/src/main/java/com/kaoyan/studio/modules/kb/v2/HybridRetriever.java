@@ -46,13 +46,22 @@ public class HybridRetriever {
     }
 
     public record Result(KnowledgeStatus status, String retrievalId, List<Hit> hits,
-                         String vectorGateway, String degradation) {
+                         String vectorGateway, String degradation,
+                         String strategyVersion, String embeddingModel, String embeddingFallback) {
+        /** 兼容既有 5 参构造（检索策略/Embedding 注记缺省）。 */
+        public Result(KnowledgeStatus status, String retrievalId, List<Hit> hits,
+                      String vectorGateway, String degradation) {
+            this(status, retrievalId, hits, vectorGateway, degradation, "hybrid-rrf-v1", null, null);
+        }
         public Map<String, Object> toMap() {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("status", status.name());
             m.put("retrievalId", retrievalId);
             m.put("vectorGateway", vectorGateway);
+            if (strategyVersion != null) m.put("strategyVersion", strategyVersion);
+            if (embeddingModel != null) m.put("embeddingModel", embeddingModel);
             if (degradation != null) m.put("degradation", degradation);
+            if (embeddingFallback != null) m.put("embeddingFallback", embeddingFallback);
             m.put("total", hits.size());
             m.put("items", hits.stream().map(Hit::toMap).toList());
             return m;
@@ -73,11 +82,18 @@ public class HybridRetriever {
     private final JdbcTemplate jdbc;
     private final VectorIndexGateway vector;
     private final EmbeddingService embedding;
+    private com.kaoyan.studio.modules.ai.v2.AiRolloutService rolloutService;
 
     public HybridRetriever(JdbcTemplate jdbc, VectorIndexGateway vector, EmbeddingService embedding) {
         this.jdbc = jdbc;
         this.vector = vector;
         this.embedding = embedding;
+    }
+
+    /** 请求级检索策略/Embedding 灰度服务（可选 setter 注入，单测缺省走默认策略）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setRolloutService(com.kaoyan.studio.modules.ai.v2.AiRolloutService rolloutService) {
+        this.rolloutService = rolloutService;
     }
 
     public Result retrieve(Request req) {
@@ -91,6 +107,46 @@ public class HybridRetriever {
         String q = req.query() == null ? "" : req.query().trim();
         if (q.isEmpty()) return new Result(KnowledgeStatus.NO_EVIDENCE, null, List.of(), vector.name(), null);
 
+        // 请求级检索策略灰度：按 uid 稳定分桶或白名单命中金丝雀版本，否则走当前激活策略
+        String strategyVersion = "hybrid-rrf-v1";
+        int rrfK = RrfFusion.DEFAULT_K;
+        double lexicalWeight = 1.0, semanticWeight = 1.0;
+        int candidateMultiplier = 3;
+        String embeddingModel = embedding.model();
+        String embeddingFallback = null;
+        if (rolloutService != null) {
+            try {
+                com.kaoyan.studio.modules.ai.v2.AiRolloutService.Decision d =
+                        rolloutService.choose(com.kaoyan.studio.modules.ai.v2.AiRolloutService.DIM_RETRIEVAL, req.uid());
+                strategyVersion = d.chosenVersion();
+                Map<String, Object> cfg = d.config() == null ? Map.of() : d.config();
+                rrfK = Math.max(1, Math.min(1000, intVal(cfg.get("rrfK"), RrfFusion.DEFAULT_K)));
+                lexicalWeight = clampWeight(cfg.get("lexicalWeight"), 1.0);
+                semanticWeight = clampWeight(cfg.get("semanticWeight"), 1.0);
+                candidateMultiplier = Math.max(1, Math.min(10, intVal(cfg.get("candidateMultiplier"), 3)));
+            } catch (Exception ignored) {
+                strategyVersion = "hybrid-rrf-v1";
+            }
+            try {
+                com.kaoyan.studio.modules.ai.v2.AiRolloutService.Decision ed =
+                        rolloutService.choose(com.kaoyan.studio.modules.ai.v2.AiRolloutService.DIM_EMBEDDING, req.uid());
+                Map<String, Object> ecfg = ed.config() == null ? Map.of() : ed.config();
+                String want = ecfg.get("model") != null && !String.valueOf(ecfg.get("model")).isBlank()
+                        ? String.valueOf(ecfg.get("model")).trim() : ed.chosenVersion();
+                if (want != null && !want.isBlank() && !want.equals(embedding.model())) {
+                    boolean indexed = activeModelRevisionCount(want) > 0;
+                    if (indexed && embedding.supportsModel(want) && embedding.dimOfModel(want) == embedding.dim()) {
+                        embeddingModel = want;
+                    } else {
+                        embeddingFallback = "Embedding 灰度版本 " + want + " 暂无同维度可用索引，回落当前索引模型 "
+                                + embedding.model();
+                    }
+                }
+            } catch (Exception ignored) {
+                embeddingFallback = "Embedding 灰度解析失败，回落当前索引模型 " + embedding.model();
+            }
+        }
+
         Set<Long> sharedDocIds = new LinkedHashSet<>();
         try {
             sharedDocIds.addAll(com.kaoyan.studio.modules.kb.KbShareService.sharedDocIds(jdbc, req.uid()));
@@ -98,10 +154,11 @@ public class HybridRetriever {
         }
 
         // 1) 关键词候选：权限、软删除、激活版本条件全部下推到 SQL
+        int candidateLimit = lim * candidateMultiplier;
         List<Long> lexical = new ArrayList<>();
         boolean lexicalOk = true;
         try {
-            lexical.addAll(lexicalCandidates(req, q, lim * 3, sharedDocIds));
+            lexical.addAll(lexicalCandidates(req, q, candidateLimit, sharedDocIds));
         } catch (Exception e) {
             lexicalOk = false;
         }
@@ -114,11 +171,12 @@ public class HybridRetriever {
             if (!vector.available()) {
                 degradation = vector.name() + " 健康检查失败";
             } else {
-                Set<Long> active = activeRevisions();
-                float[] qv = embedding.embed(q);
+                Set<Long> active = activeRevisions(embeddingModel);
+                float[] qv = embeddingModel.equals(embedding.model())
+                        ? embedding.embed(q) : embedding.embedVectorWithModel(embeddingModel, q);
                 VectorIndexGateway.VectorQuery vq = new VectorIndexGateway.VectorQuery(
                         req.uid(), qv, req.subsystemId(), active, true, sharedDocIds);
-                for (VectorIndexGateway.VectorHit h : vector.search(vq, lim * 3)) semantic.add(h.chunkId());
+                for (VectorIndexGateway.VectorHit h : vector.search(vq, candidateLimit)) semantic.add(h.chunkId());
                 vectorOk = true;
             }
         } catch (Exception e) {
@@ -127,11 +185,12 @@ public class HybridRetriever {
 
         if (!lexicalOk && !vectorOk) {
             return new Result(KnowledgeStatus.UNAVAILABLE, null, List.of(), vector.name(),
-                    "关键词与向量均不可用" + (degradation == null ? "" : "；" + degradation));
+                    "关键词与向量均不可用" + (degradation == null ? "" : "；" + degradation),
+                    strategyVersion, embeddingModel, embeddingFallback);
         }
 
-        // 3) RRF 融合 + 去重，再按权限重取正文（防止任何一路混入越权 id）
-        Map<Long, Double> fused = RrfFusion.fuse(lexical, semantic, RrfFusion.DEFAULT_K);
+        // 3) RRF/加权 RRF 融合 + 去重，再按权限重取正文（防止任何一路混入越权 id）
+        Map<Long, Double> fused = RrfFusion.fuseWeighted(lexical, semantic, rrfK, lexicalWeight, semanticWeight);
         List<Long> ordered = new ArrayList<>(fused.keySet());
         List<Hit> hits = loadHits(req, ordered, fused, q, lim, sharedDocIds);
 
@@ -143,9 +202,33 @@ public class HybridRetriever {
         try {
             retrievalId = persistRetrieval(req, q, status, hits);
         } catch (Exception e) {
-            return new Result(KnowledgeStatus.UNAVAILABLE, null, List.of(), vector.name(), "检索台账不可用");
+            return new Result(KnowledgeStatus.UNAVAILABLE, null, List.of(), vector.name(), "检索台账不可用",
+                    strategyVersion, embeddingModel, embeddingFallback);
         }
-        return new Result(status, retrievalId, hits, vector.name(), vectorOk ? null : degradation);
+        return new Result(status, retrievalId, hits, vector.name(), vectorOk ? null : degradation,
+                strategyVersion, embeddingModel, embeddingFallback);
+    }
+
+    private int activeModelRevisionCount(String model) {
+        try {
+            Long n = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM studio_kb_document d JOIN studio_kb_document_revision r ON r.id=d.active_revision_id "
+                            + "WHERE d.status='READY' AND d.delete_state='NORMAL' AND r.embedding_model=?",
+                    Long.class, model);
+            return n == null ? 0 : n.intValue();
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private static int intVal(Object o, int def) {
+        return o instanceof Number n ? n.intValue() : (o instanceof String s && s.matches("-?\\d+") ? Integer.parseInt(s) : def);
+    }
+
+    private static double clampWeight(Object o, double def) {
+        double v = o instanceof Number n ? n.doubleValue() : (o instanceof String s && s.matches("-?\\d+(\\.\\d+)?") ? Double.parseDouble(s) : def);
+        if (!Double.isFinite(v)) return def;
+        return Math.max(0.0, Math.min(10.0, v));
     }
 
     private List<Long> lexicalCandidates(Request req, String q, int lim, Set<Long> sharedDocIds) {
@@ -184,11 +267,19 @@ public class HybridRetriever {
     }
 
     private Set<Long> activeRevisions() {
+        return activeRevisions(null);
+    }
+
+    private Set<Long> activeRevisions(String modelFilter) {
         Set<Long> ids = new HashSet<>();
-        for (Map<String, Object> r : jdbc.queryForList(
-                "SELECT DISTINCT active_revision_id FROM studio_kb_document "
-                        + "WHERE active_revision_id IS NOT NULL AND delete_state='NORMAL' AND status='READY'")) {
-            Object v = r.get("active_revision_id");
+        boolean filter = modelFilter != null && !modelFilter.isBlank() && !modelFilter.equals(embedding.model());
+        String sql = "SELECT DISTINCT d.active_revision_id AS rid FROM studio_kb_document d "
+                + "JOIN studio_kb_document_revision r ON r.id=d.active_revision_id "
+                + "WHERE d.active_revision_id IS NOT NULL AND d.delete_state='NORMAL' AND d.status='READY'"
+                + (filter ? " AND r.embedding_model=?" : "");
+        List<Map<String, Object>> rows = filter ? jdbc.queryForList(sql, modelFilter) : jdbc.queryForList(sql);
+        for (Map<String, Object> r : rows) {
+            Object v = r.get("rid");
             if (v != null) ids.add(v instanceof Number n ? n.longValue() : Long.parseLong(String.valueOf(v)));
         }
         return ids;

@@ -23,34 +23,114 @@ public final class CapabilitySchemaValidator {
     public static final int MAX_STRING = 2000;
 
     private final ObjectMapper objectMapper;
+    private volatile AiRolloutService rolloutService;
 
     public CapabilitySchemaValidator(ObjectMapper objectMapper) {
         this.objectMapper = objectMapper;
     }
 
-    /** 返回错误说明；null 表示通过。 */
+    /** 请求级能力 Schema 版本灰度（可选 setter 注入，单测缺省走 v2 默认规则）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setRolloutService(AiRolloutService rolloutService) {
+        this.rolloutService = rolloutService;
+    }
+
+    /** 能力 Schema 严格度配置（由 CAPABILITY_SCHEMA 灰度版本 config_json 决定）。 */
+    public record StrictOptions(boolean closedByDefault, boolean rejectEmptyRequired,
+                                boolean rejectDangerousKeys, int maxDepth) {
+        public static StrictOptions v2() {
+            return new StrictOptions(false, false, false, 32);
+        }
+    }
+
+    /** 返回错误说明；null 表示通过。按当前请求 uid 的 CAPABILITY_SCHEMA 灰度版本选择校验严格度。 */
     public String validate(Capability cap, Map<String, Object> args) {
-        return validateSchema(cap.jsonSchema(), cap.key(), args);
+        return validateWithOptions(cap, args, currentOptions());
+    }
+
+    /** 显式指定选项校验（测试或内部需要固定版本时使用）。 */
+    public String validateWithOptions(Capability cap, Map<String, Object> args, StrictOptions opts) {
+        return validateSchema(cap.jsonSchema(), cap.key(), args, opts == null ? StrictOptions.v2() : opts);
+    }
+
+    /** 显式按版本 key 校验（不依赖当前登录态；服务端/评测用）。 */
+    public String validateByVersion(Capability cap, Map<String, Object> args, String versionKey) {
+        return validateWithOptions(cap, args, optionsForVersion(versionKey));
+    }
+
+    private StrictOptions currentOptions() {
+        AiRolloutService rs = rolloutService;
+        if (rs == null) return StrictOptions.v2();
+        try {
+            AiRolloutService.Decision d = rs.choose(AiRolloutService.DIM_CAPABILITY_SCHEMA,
+                    com.kaoyan.studio.common.CurrentUser.uidOrNull());
+            return optionsFromConfig(d.config());
+        } catch (Exception e) {
+            return StrictOptions.v2();
+        }
+    }
+
+    private StrictOptions optionsForVersion(String versionKey) {
+        AiRolloutService rs = rolloutService;
+        if (rs == null || versionKey == null || versionKey.isBlank()) return StrictOptions.v2();
+        try {
+            return optionsFromConfig(rs.versionConfig(AiRolloutService.DIM_CAPABILITY_SCHEMA, versionKey));
+        } catch (Exception e) {
+            return StrictOptions.v2();
+        }
+    }
+
+    private static StrictOptions optionsFromConfig(Map<String, Object> cfg) {
+        if (cfg == null || cfg.isEmpty()) return StrictOptions.v2();
+        return new StrictOptions(
+                boolCfg(cfg.get("closedByDefault"), false),
+                boolCfg(cfg.get("rejectEmptyRequired"), false),
+                boolCfg(cfg.get("rejectDangerousKeys"), false),
+                Math.max(1, Math.min(64, intCfg(cfg.get("maxDepth"), 32))));
+    }
+
+    private static boolean boolCfg(Object v, boolean def) {
+        if (v instanceof Boolean b) return b;
+        if (v instanceof String s) return "true".equalsIgnoreCase(s.trim());
+        return def;
+    }
+
+    private static int intCfg(Object v, int def) {
+        return v instanceof Number n ? n.intValue() : def;
     }
 
     /** 直接按一份 JSON Schema 校验（结果 Schema、补偿参数等复用同一套语义）。 */
     public String validateSchema(Map<String, Object> schema, String owner, Map<String, Object> args) {
+        return validateSchema(schema, owner, args, StrictOptions.v2());
+    }
+
+    public String validateSchema(Map<String, Object> schema, String owner, Map<String, Object> args, StrictOptions opts) {
+        StrictOptions opt = opts == null ? StrictOptions.v2() : opts;
         Map<String, Object> a = args == null ? Map.of() : args;
         Map<String, Object> s = schema == null ? Map.of() : schema;
+        if (opt.rejectDangerousKeys()) {
+            String danger = dangerousCheck(a, "__args", 0, opt.maxDepth());
+            if (danger != null) return danger;
+        }
         Map<String, Object> props = asMap(s.get("properties"));
 
-        // 1) 未声明字段 + additionalProperties=false
-        boolean closed = Boolean.FALSE.equals(s.get("additionalProperties"));
+        // 1) 未声明字段：v2 仅 additionalProperties=false 拒绝；v3 默认关闭并显式拒绝
+        boolean closed = opt.closedByDefault()
+                ? !Boolean.TRUE.equals(s.get("additionalProperties"))
+                : Boolean.FALSE.equals(s.get("additionalProperties"));
         for (String key : a.keySet()) {
             if (!props.containsKey(key)) {
                 if (closed) return "未声明参数：" + key + "（能力 " + owner + " 不接受该字段）";
             }
         }
 
-        // 2) 必填
+        // 2) 必填（v3 同时拒绝空字符串/纯空白）
         for (Object req : asList(s.get("required"))) {
             String name = String.valueOf(req);
-            if (a.get(name) == null) return "缺少必填参数：" + name;
+            Object val = a.get(name);
+            if (val == null || (opt.rejectEmptyRequired() && val instanceof String str && str.isBlank())) {
+                return "缺少必填参数：" + name;
+            }
         }
 
         // 3) 逐字段约束
@@ -60,6 +140,29 @@ public final class CapabilitySchemaValidator {
             if (v == null) continue;
             String err = checkValue(name, asMap(e.getValue()), v);
             if (err != null) return err;
+        }
+        return null;
+    }
+
+    private static final Set<String> DANGEROUS_KEYS = Set.of("__proto__", "constructor", "prototype");
+
+    private String dangerousCheck(Object v, String path, int depth, int maxDepth) {
+        if (depth > maxDepth) return "参数嵌套过深（" + path + "）";
+        if (v instanceof Map<?, ?> m) {
+            for (Map.Entry<?, ?> e : m.entrySet()) {
+                String k = String.valueOf(e.getKey());
+                if (DANGEROUS_KEYS.contains(k)) return "参数包含危险键：" + path + "." + k;
+                String err = dangerousCheck(e.getValue(), path + "." + k, depth + 1, maxDepth);
+                if (err != null) return err;
+            }
+        } else if (v instanceof Collection<?> c) {
+            int i = 0;
+            for (Object x : c) {
+                String err = dangerousCheck(x, path + "[" + (i++) + "]", depth + 1, maxDepth);
+                if (err != null) return err;
+            }
+        } else if (v instanceof Double d && (!Double.isFinite(d) || d.isNaN())) {
+            return "参数包含非法数值：" + path;
         }
         return null;
     }

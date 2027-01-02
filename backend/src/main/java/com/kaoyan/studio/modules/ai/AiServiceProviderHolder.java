@@ -19,4 +19,9 @@ public class AiServiceProviderHolder {
     public AiEngine.ProviderConfig activeProviderForUid(String uid) {
         return uid == null || uid.isBlank() ? aiService.activeProvider() : aiService.activeProviderForUid(uid);
     }
+
+    /** 按用户与提供商名称取启用的私有配置（模型灰度切换用；找不到返回 null）。 */
+    public AiEngine.ProviderConfig providerForUidByName(String uid, String providerName) {
+        return aiService.providerForUidByName(uid, providerName);
+    }
 }

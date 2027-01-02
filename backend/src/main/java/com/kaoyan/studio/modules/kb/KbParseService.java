@@ -241,7 +241,8 @@ public class KbParseService {
                     + "。请先启动本地 OCR 服务（tools/kb/start-kb-services.ps1），或改用文本文件导入");
         }
         try {
-            return ocr.recognize(imageBytes);
+            // 切片 21：优先用 OCR 行坐标重建段落/表格/公式版面；服务未返回坐标时回落纯文本
+            return ocr.recognizeStructured(imageBytes);
         } catch (KbOcrService.OcrUnavailableException e) {
             throw new BizException(503, what + " OCR 识别失败：" + e.getMessage() + "。请稍后重试或改用文本文件导入");
         }

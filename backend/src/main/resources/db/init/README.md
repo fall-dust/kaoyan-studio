@@ -4,13 +4,13 @@
 
 | 文件 | 内容 | 是否可重复执行 |
 | --- | --- | --- |
-| `01-schema.sql` | **V93 基线结构快照**：87 张 `studio_*` 业务表 + `studio_flyway_schema_history`（含 `BASELINE 93` 记录）。不含任何业务数据、账号、密钥；`AUTO_INCREMENT` 计数器已剔除 | 否（仅用于空库） |
+| `01-schema.sql` | **V94 基线结构快照**：88 张 `studio_*` 业务表 + `studio_flyway_schema_history`（含 `BASELINE 94` 记录）与 9 条 AI 灰度内置版本种子。不含任何业务数据、账号、密钥；`AUTO_INCREMENT` 计数器已剔除 | 否（仅用于空库） |
 | `02-seed.sql` | 4 个角色（ADMIN / LEARNER / OWNER 三个业务内置角色 + 受保护的系统角色 GATE）、15 项权限（`code/grp/label/descr/detail` 五列，含 Markdown 能力说明）、39 条角色-权限关系、1 条系统参数默认值（`account.cancel.cooling-days=3`，与 V76 历史升级路径一致） | 是（`INSERT IGNORE`） |
 
 ## 与迁移链的关系
 
-- `01-schema.sql` 末尾写入 `studio_flyway_schema_history` 的 `BASELINE 93` 记录，后端启动时 Flyway 只继续执行 **V94 及以后**的迁移，不会重跑 V1..V93。
-- 迁移文件共 82 个（V1..V93），其中 V10–V20 是历史上合并后删除的空号，不影响基线跳过逻辑。
+- `01-schema.sql` 末尾写入 `studio_flyway_schema_history` 的 `BASELINE 94` 记录，后端启动时 Flyway 只继续执行 **V95 及以后**的迁移，不会重跑 V1..V94。
+- 迁移文件共 83 个（V1..V94），其中 V10–V20 是历史上合并后删除的空号，不影响基线跳过逻辑。
 - 基线版本号必须与「已应用的最新迁移版本」一致；两者不一致时，空库会重复执行已有迁移或漏掉结构。
 
 ## 初始化步骤
@@ -29,7 +29,7 @@ SOURCE backend/src/main/resources/db/init/02-seed.sql;
 
 3. 设置环境变量 `KAOYAN_OWNER_PASSWORD`（8–64 位且同时包含字母与数字）后启动后端。首次启动会自动：
 
-- 识别基线 93，跳过 V1..V93，仅执行未来新增的 V94+；
+- 识别基线 94，跳过 V1..V94，仅执行未来新增的 V95+；
 - 用 `KAOYAN_OWNER_PASSWORD` 创建 `owner` 账号并绑定 `OWNER` 角色（已存在 `owner` 时不覆盖既有密码）；
 - 播种默认子系统/菜单、AI 提示词模板、每日一句真实语录库等运行期基础数据。
 
@@ -42,7 +42,12 @@ SOURCE backend/src/main/resources/db/init/02-seed.sql;
 3. **种子保持幂等**：`02-seed.sql` 全部用 `INSERT IGNORE`，重复执行不报错；权限字典文案的唯一权威是迁移（V66 起）+ 本种子双写，由 `PermissionSemanticCatalogTest` 锁定一致。
 4. **改了初始化文件要实测**：空库导入 → 结构与生产库逐表逐列逐索引对比 → 启动后端 → `/api/health` 与 owner 登录通过。
 
-## 最近一次同步（2027-01-02，V92 → V93）
+## 最近一次同步（2027-01-02，V93 → V94）
+- 切片 21 新增 `V94__ai_rollout_versions.sql`：新增 `studio_ai_rollout_version`（dimension、version_key、title、config_json、note、created_by、created_at；唯一键 uk_ai_rollout_dim_key(dimension,version_key)、索引 idx_ai_rollout_dimension）及 9 条内置版本种子（MODEL 3 / EMBEDDING 2 / RETRIEVAL 2 / CAPABILITY_SCHEMA 2）。`01-schema.sql` 已同步建表、写入种子并把 baseline 记录推进为 **BASELINE 94**（88 张业务表）。
+- 双路径结构对账（13307 沙箱，`V94FlywayMigrationTest` 2 例）：**BASELINE 94 空库导入**不重放历史且含新表/唯一键/9 条内置版本；**V93 存量库执行 V94**只执行一次，两路径结构逐列逐索引一致且种子幂等。`V93FlywayMigrationTest` 同步回归通过。
+- 本轮（切片 21）行为验收：`FrozenModelEvalServiceTest`、`CapabilitySchemaRolloutTest`、`KbOcrLayoutTest`、`KbOcrParseTest`、`AiOfflineSuiteAndRolloutTest`、`CapabilitySchemaValidatorTest` 共 27 例通过；前端 `vue-tsc --noEmit` 与 `npm run build` 通过。
+- 生产落库与验证（2027-01-02 18:05–18:10）：先全量备份生产库 `运行数据/kaoyan-studio/backups/切片21上线-20270102-180529/kaoyan-2027-01-02-180533.sql`（46,862,817 字节，sha256 `7d7991e9…`），再重启 8788 加载新 jar；Flyway V94 成功（version=94，success=1，40 ms），`studio_ai_rollout_version` 9 行覆盖 4 维度（MODEL 3 / EMBEDDING 2 / RETRIEVAL 2 / CAPABILITY_SCHEMA 2），业务表 88 张（含 flyway 表共 89），`/api/health` 200。生产管理员接口实测：`GET /api/ai/v2/rollout` 返回 4 维度（MODEL default/3 版本、EMBEDDING bge-m3 已激活索引模型 bge-m3、RETRIEVAL hybrid-rrf-v1/2 版本、CAPABILITY_SCHEMA capability-schema-v2/2 版本）；RETRIEVAL 金丝雀开启/停止写读正常且停止后无残留 setting；`POST /api/ai/v2/evaluations {kind:OFFLINE_SUITE}` 7 场景全通过（AI_EXPLAIN 与 SUBJECTIVE_GRADING 均 MEASURED，冻结样本 4 精讲 + 3 主观×2 判分，主观指标 anchorCoverage/repeatConsistency/totalScoreCheck/noNegativeDeduction 全 1.0）。OCR 8091 已重启，真实 `/ocr` 返回 3 行均带四点 `box`（1.17 s）。状态与边界见 `.memory/log.md`。
+## 上一次同步（2027-01-02，V92 → V93）
 - 切片 20（知识库大修 + 多用户协同）新增 `V93__kb_share_and_publish.sql`：新增 2 张表 `studio_kb_share`（文档级共享授权：grantee_type=USER/ROLE、grantee_id、permission=READ/WRITE，uk_kb_share(doc_id,grantee_type,grantee_id) 唯一，idx_kb_share_grantee）与 `studio_kb_publish_request`（公开申请：requested_by、note、state=PENDING/APPROVED/REJECTED、reviewed_by、review_note、reviewed_at，idx_kb_publish_doc/idx_kb_publish_state）。`01-schema.sql` 已同步建表并把 baseline 记录推进为 **BASELINE 93**（87 张业务表）。
 - 双路径结构对账（13307 沙箱，`V93FlywayMigrationTest` 2 例）：**BASELINE 93 空库导入**不重放历史且含两表与索引；**V92 存量库执行 V93**只执行一次，两路径结构逐列逐索引一致。受基线号影响的既有迁移测试 `V64`/`V70`/`V86`–`V92` 补齐 `MigrationBaselineSupport.stripV93` 并回归通过。
 - 行为验收（13307 沙箱，`KbShareVisibilityMySqlTest` 3 例）：USER/ROLE 共享授权 UPSERT 与撤销、仅所有者可管理共享；共享后列表「共享给我/全部」、混合检索、向量网关（Local/Qdrant filter）与引用打开全部放行，撤销后立即不可见且旧引用 403；公开申请经 content:write 审核通过后 scope→SYSTEM 并清旧版本/分块/向量、按文档所有者入队 UPSERT 重建；超过 1,500,000 字符的文档重新解析后文首标记「部分导入」并写明原文总数与缺失范围，不再静默截断。

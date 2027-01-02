@@ -741,6 +741,17 @@ export const aiRolloutApi = {
     apiPost<Record<string, any>>(`/api/ai/v2/rollout/prompt/${encodeURIComponent(slotKey)}/stop`, {}),
   switchPointer: (slotKey: string, data: { versionId: number; action: 'SWITCH' | 'PROMOTE' | 'ROLLBACK' }) =>
     apiPost<Record<string, any>>(`/api/ai/v2/rollout/prompt/${encodeURIComponent(slotKey)}/switch`, data),
+  // 通用维度（切片 21）：MODEL / EMBEDDING / RETRIEVAL / CAPABILITY_SCHEMA
+  dimensionVersions: (dimension: string) =>
+    apiGet<{ dimension: string; items: any[] }>(`/api/ai/v2/rollout/dimension/${encodeURIComponent(dimension)}/versions`),
+  dimensionCreateVersion: (dimension: string, data: { versionKey: string; title?: string; note?: string; config?: Record<string, any> }) =>
+    apiPost<Record<string, any>>(`/api/ai/v2/rollout/dimension/${encodeURIComponent(dimension)}/versions`, data),
+  dimensionCanary: (dimension: string, data: { versionKey: string; percent: number; canaryUids?: string[] }) =>
+    apiPost<Record<string, any>>(`/api/ai/v2/rollout/dimension/${encodeURIComponent(dimension)}/canary`, data),
+  dimensionStopCanary: (dimension: string) =>
+    apiPost<Record<string, any>>(`/api/ai/v2/rollout/dimension/${encodeURIComponent(dimension)}/stop`, {}),
+  dimensionSwitchPointer: (dimension: string, data: { versionKey: string; action: 'SWITCH' | 'ROLLBACK' }) =>
+    apiPost<Record<string, any>>(`/api/ai/v2/rollout/dimension/${encodeURIComponent(dimension)}/switch`, data),
 }
 
 // 我的科目与固定题型字典

@@ -580,7 +580,13 @@ class Slice4ContractsMySqlTest {
         assertEquals(0L, ((Number) m.get("unreadableScoredCount")).longValue());
         assertEquals(true, m.get("securityTargetZeroMet"));
         assertEquals(1.0, ((Number) m.get("programConsistencyRate")).doubleValue(), 0.0001);
-        assertEquals("NOT_MEASURED", castMap(m.get("subjectiveAnchorAndRepeatConsistency")).get("status"));
+        Map<String, Object> subjectiveMetric = castMap(m.get("subjectiveAnchorAndRepeatConsistency"));
+        assertEquals("MEASURED", subjectiveMetric.get("status"), "切片21 起主观判分由冻结真实模型输出量化，不再标 NOT_MEASURED");
+        Map<String, Object> subjectiveMetrics = castMap(subjectiveMetric.get("metrics"));
+        assertTrue(subjectiveMetrics.containsKey("anchorCoverage"));
+        assertTrue(subjectiveMetrics.containsKey("repeatConsistency"));
+        assertEquals(3, ((Number) subjectiveMetric.get("sampleCount")).intValue());
+        assertEquals(6, ((Number) subjectiveMetric.get("runCount")).intValue());
 
         long evalId = ((Number) obj.get("id")).longValue();
         assertEquals(2, evalService.list("alice").size());

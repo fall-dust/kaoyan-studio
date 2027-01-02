@@ -2,7 +2,8 @@
 """考研书斋 本地 OCR 服务（切片 19，方案 9.7）。
 
 独立进程（默认 127.0.0.1:8091），引擎 RapidOCR（ONNX Runtime，中英文，CPU，模型随 wheel 内置）。
-- POST /ocr     {"imageBase64": "<png/jpg base64>"} → {"text": "...", "lines": [{"text","score"}], "engine": "rapidocr-onnxruntime", "elapsedMs": n}
+- POST /ocr     {"imageBase64": "<png/jpg base64>"} → {"text": "...", "lines": [{"text","score","box"}], "engine": "rapidocr-onnxruntime", "elapsedMs": n}
+  box 为四点多边形 [[x,y],...]（像素坐标），供后端恢复段落/表格/公式版面结构。
 - POST /ocr     {"imageBase64": "...", "mode": "single"} 单行文本识别（更快，用于无明显排版的截图）
 - GET  /health  → {"status":"ok","engine":"rapidocr-onnxruntime"}
 
@@ -36,9 +37,15 @@ def run_ocr(image_bytes: bytes):
     lines = []
     if result:
         for item in result:
-            # item = [box, text, score]
+            # item = [box, text, score]；box = [[x,y],[x,y],[x,y],[x,y]]
             if len(item) >= 3 and item[1]:
-                lines.append({"text": str(item[1]).strip(), "score": round(float(item[2]), 4)})
+                box = []
+                try:
+                    for pt in item[0]:
+                        box.append([round(float(pt[0]), 1), round(float(pt[1]), 1)])
+                except Exception:  # noqa: BLE001
+                    box = []
+                lines.append({"text": str(item[1]).strip(), "score": round(float(item[2]), 4), "box": box})
     lines.sort(key=lambda x: (x["text"] == "",))  # 保持引擎原始阅读顺序，只过滤空串
     lines = [l for l in lines if l["text"]]
     return lines
