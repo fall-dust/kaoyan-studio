@@ -56,6 +56,9 @@ public class QdrantVectorIndexGateway implements VectorIndexGateway {
         should.add(Map.of("must", List.of(
                 Map.of("key", "uid", "match", Map.of("value", q.uid())),
                 Map.of("key", "scopeType", "match", Map.of("value", "USER")))));
+        if (q.sharedDocIds() != null && !q.sharedDocIds().isEmpty()) {
+            should.add(Map.of("key", "docId", "match", Map.of("any", new ArrayList<>(q.sharedDocIds()))));
+        }
         filter.put("should", should);
         if (q.activeRevisionIds() == null || q.activeRevisionIds().isEmpty()) {
             // 空激活集合：用一个不可能命中的 must，等价于「不查询」

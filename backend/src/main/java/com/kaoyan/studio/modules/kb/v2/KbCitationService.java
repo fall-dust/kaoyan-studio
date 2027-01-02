@@ -74,9 +74,11 @@ public class KbCitationService {
             throw new BizException(403, "引用来源已下架或删除");
         }
         boolean isPublic = "SYSTEM".equals(String.valueOf(d.get("scope_type")));
-        if (!isPublic && !Objects.equals(d.get("uid") == null ? null : String.valueOf(d.get("uid")), uid)) {
-            throw new BizException(403, "无权访问他人的知识文档");
+        boolean isOwner = Objects.equals(d.get("uid") == null ? null : String.valueOf(d.get("uid")), uid);
+        if (!isPublic && !isOwner && !com.kaoyan.studio.modules.kb.KbShareService.sharedDocIds(jdbc, uid).contains(docId)) {
+            throw new BizException(403, "无权访问他人的知识文档（所有者未向你共享）");
         }
+        // 历史检索台账不因共享撤销而继续放行：每次打开引用都按当前共享关系重新鉴权
         Object active = d.get("active_revision_id");
         Long activeRev = active == null ? null : num(active);
         if (rev != null && !Objects.equals(rev, activeRev)) {

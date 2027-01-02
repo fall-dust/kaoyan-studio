@@ -260,7 +260,14 @@ public class KbIndexWorker {
         // Embedding 故障只暂停新索引：不 READY、不激活，旧版本持续可用；不计入放弃次数，恢复后自动续建
         List<float[]> vectors;
         try {
-            vectors = embedding.embedAll(texts);
+            boolean[] leaseLost = {false};
+            int total = texts.size();
+            vectors = embedding.embedAll(texts, done -> {
+                // 大批量向量化耗时较长：每个分片回调时续租并推进进度，避免租约过期被其他节点重复认领
+                int pct = total <= 0 ? 50 : 10 + (int) Math.min(45, Math.round(45.0 * done / total));
+                if (!heartbeat(job.id(), pct)) leaseLost[0] = true;
+            });
+            if (leaseLost[0]) return Step.DEGRADED;
         } catch (Exception e) {
             pauseForDependency(job, 60, "Embedding 服务不可用，暂停新索引（旧版本继续可用）："
                     + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));

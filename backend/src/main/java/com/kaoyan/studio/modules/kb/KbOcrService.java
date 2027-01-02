@@ -35,10 +35,10 @@ public class KbOcrService {
 
     @Autowired
     public KbOcrService(@Value("${kaoyan.kb.ocr.url:}") String url,
-                        @Value("${kaoyan.kb.ocr.timeout-ms:20000}") int timeoutMs) {
+                        @Value("${kaoyan.kb.ocr.timeout-ms:120000}") int timeoutMs) {
         String u = url == null ? "" : url.trim();
         this.baseUrl = u.endsWith("/") ? u.substring(0, u.length() - 1) : u;
-        this.timeoutMs = timeoutMs > 0 ? timeoutMs : 20000;
+        this.timeoutMs = timeoutMs > 0 ? timeoutMs : 120000;
         this.http = HttpClient.newBuilder().connectTimeout(Duration.ofMillis(Math.min(3000, this.timeoutMs))).build();
     }
 
@@ -58,6 +58,31 @@ public class KbOcrService {
     public String recognize(byte[] imageBytes) {
         if (!enabled()) throw new OcrUnavailableException("未配置 OCR 服务（kaoyan.kb.ocr.url）");
         if (imageBytes == null || imageBytes.length == 0) throw new OcrUnavailableException("图片内容为空");
+        // 整页教材扫描件在 CPU RapidOCR 上可能需要 20–60 秒；默认超时 120 秒，并对网络层超时重试一次
+        RuntimeException last = null;
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            try {
+                return recognizeOnce(imageBytes);
+            } catch (OcrUnavailableException e) {
+                last = e;
+            } catch (java.net.http.HttpTimeoutException e) {
+                last = new OcrUnavailableException("OCR 服务不可用：HttpTimeoutException");
+            } catch (java.io.IOException e) {
+                last = new OcrUnavailableException("OCR 服务不可用：" + e.getClass().getSimpleName());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new OcrUnavailableException("OCR 识别被中断");
+            } catch (Exception e) {
+                throw new OcrUnavailableException("OCR 服务不可用：" + e.getClass().getSimpleName());
+            }
+            if (attempt == 1) {
+                try { Thread.sleep(800); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+            }
+        }
+        throw last != null ? last : new OcrUnavailableException("OCR 服务不可用");
+    }
+
+    private String recognizeOnce(byte[] imageBytes) throws Exception {
         try {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("imageBase64", Base64.getEncoder().encodeToString(imageBytes));
@@ -78,8 +103,10 @@ public class KbOcrService {
             return text;
         } catch (OcrUnavailableException e) {
             throw e;
-        } catch (Exception e) {
-            throw new OcrUnavailableException("OCR 服务不可用：" + e.getClass().getSimpleName());
+        } catch (java.net.http.HttpTimeoutException e) {
+            throw e;
+        } catch (java.io.IOException e) {
+            throw e;
         }
     }
 

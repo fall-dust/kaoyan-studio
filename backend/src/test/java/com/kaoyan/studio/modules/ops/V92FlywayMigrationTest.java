@@ -115,6 +115,7 @@ class V92FlywayMigrationTest {
             // 模拟停在 V91 的存量库：移除 V92 列并把基线回拨到 91
             try (Connection c = conn(db); Statement st = c.createStatement()) {
                 MigrationBaselineSupport.stripV92(st);
+                MigrationBaselineSupport.stripV93(st);
                 st.execute("UPDATE studio_flyway_schema_history SET version='91' WHERE installed_rank=1");
             }
             flyway(db).migrate();

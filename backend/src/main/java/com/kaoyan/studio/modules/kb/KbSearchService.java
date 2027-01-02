@@ -51,6 +51,8 @@ public class KbSearchService {
         String q = query == null ? "" : query.trim();
         if (q.isEmpty()) return List.of();
         int lim = Math.min(50, Math.max(1, limit));
+        java.util.Set<Long> sharedIds = KbShareService.sharedDocIds(jdbc, uid);
+        String sharedIn = sharedIds.isEmpty() ? "" : " OR d.id IN (" + String.join(",", sharedIds.stream().map(String::valueOf).toList()) + ") ";
 
         String scopeCond = switch (scope == null ? "all" : scope.toLowerCase()) {
             case "doc" -> " AND c.meta_json IS NULL ";
@@ -70,7 +72,7 @@ public class KbSearchService {
                                 "JSON_UNQUOTE(JSON_EXTRACT(c.meta_json,'$.refId')) AS refId, " +
                                 "JSON_UNQUOTE(JSON_EXTRACT(c.meta_json,'$.refName')) AS refName " +
                                 "FROM studio_kb_chunk c JOIN studio_kb_document d ON d.id=c.doc_id " +
-                                "WHERE d.status='READY' AND d.delete_state='NORMAL' AND (d.scope_type='SYSTEM' OR d.uid=?) " +
+                                "WHERE d.status='READY' AND d.delete_state='NORMAL' AND (d.scope_type='SYSTEM' OR d.uid=?" + sharedIn + ") " +
                                 "AND (c.revision_id IS NULL OR c.revision_id=d.active_revision_id) " +
                                 "AND MATCH(c.heading, c.text) AGAINST (? IN NATURAL LANGUAGE MODE)" +
                                 scopeCond + subCond +
@@ -89,7 +91,7 @@ public class KbSearchService {
                             "JSON_UNQUOTE(JSON_EXTRACT(c.meta_json,'$.refId')) AS refId, " +
                             "JSON_UNQUOTE(JSON_EXTRACT(c.meta_json,'$.refName')) AS refName " +
                             "FROM studio_kb_chunk c JOIN studio_kb_document d ON d.id=c.doc_id " +
-                            "WHERE d.status='READY' AND d.delete_state='NORMAL' AND (d.scope_type='SYSTEM' OR d.uid=?) " +
+                            "WHERE d.status='READY' AND d.delete_state='NORMAL' AND (d.scope_type='SYSTEM' OR d.uid=?" + sharedIn + ") " +
                                 "AND (c.revision_id IS NULL OR c.revision_id=d.active_revision_id) " +
                             "AND (c.text LIKE ? OR c.heading LIKE ?)" + scopeCond + subCond +
                             " ORDER BY LENGTH(c.text) ASC, c.id DESC LIMIT ?",

@@ -11,6 +11,7 @@
 import argparse
 import base64
 import json
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -18,6 +19,7 @@ from rapidocr_onnxruntime import RapidOCR
 
 ENGINE = "rapidocr-onnxruntime"
 _OCR = None
+_OCR_LOCK = threading.Lock()
 
 
 def get_engine():
@@ -28,7 +30,9 @@ def get_engine():
 
 
 def run_ocr(image_bytes: bytes):
-    result, _elapse = get_engine()(image_bytes)
+    # ONNX Runtime 会话与 RapidOCR 实例不做并发共享：串行化请求，避免多文档同时解析时相互踩踏
+    with _OCR_LOCK:
+        result, _elapse = get_engine()(image_bytes)
     lines = []
     if result:
         for item in result:

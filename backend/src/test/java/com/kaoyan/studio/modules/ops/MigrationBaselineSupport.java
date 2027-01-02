@@ -76,7 +76,7 @@ final class MigrationBaselineSupport {
      *
      * <p>各版本迁移测试回拨基线后会让 Flyway 重放其后的全部迁移，因此后续每新增一个迁移，
      * 都要在这里补上「该迁移新增的结构如何移除」，否则重放会撞上重复列/重复索引。
-     * 目前覆盖：V91（trace 用量与检索补全）、V92（会话纪元）。</p>
+     * 目前覆盖：V91（trace 用量与检索补全）、V92（会话纪元）、V93（知识库共享与发布审核表）。</p>
      */
     static void stripV91(Statement st) throws SQLException {
         st.execute("ALTER TABLE studio_ai_model_call_ledger DROP INDEX idx_aimcl_run, "
@@ -89,5 +89,11 @@ final class MigrationBaselineSupport {
     /** 模拟「停在 V92 之前」的存量库：移除 V92 给 studio_sys_user 加的会话纪元列。 */
     static void stripV92(Statement st) throws SQLException {
         st.execute("ALTER TABLE studio_sys_user DROP COLUMN session_epoch");
+    }
+
+    /** 模拟「停在 V93 之前」的存量库：移除 V93 新增的知识库协同两张表。 */
+    static void stripV93(Statement st) throws SQLException {
+        st.execute("DROP TABLE IF EXISTS studio_kb_share");
+        st.execute("DROP TABLE IF EXISTS studio_kb_publish_request");
     }
 }

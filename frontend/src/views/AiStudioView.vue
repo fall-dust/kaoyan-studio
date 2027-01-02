@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import { NButton, NSpace, NTag, NModal, NForm, NFormItem, NInput, NSelect, NSwitch, NSpin, NAlert, useMessage } from 'naive-ui'
 import AppEmpty from '@/components/AppEmpty.vue'
 import SecretInput from '@/components/SecretInput.vue'
-import { aiApi, aiActionApi } from '@/api'
+import { aiApi, aiActionApi, aiEvalApi, aiRolloutApi } from '@/api'
 import { useDanger } from '@/composables/useDanger'
 import { useAuthStore } from '@/stores/auth'
 import { AI_PROVIDER_PRESETS, guessModelVision, isNonChatModelId } from '@/utils/aiProviderPresets'
@@ -420,7 +420,128 @@ function riskLabel(r: number) {
   return ['只读', '小改', '破坏性', '管理级'][r] ?? `L${r}`
 }
 
-onMounted(() => { loadMemories(); loadActionLogs() })
+// ---- 离线评测（切片 4/17/20 界面接入，仅系统管理员）：七场景离线套件 + 历史记录 ----
+const evalRuns = ref<any[]>([])
+const evalLoading = ref(false)
+const evalRunning = ref(false)
+const evalDetail = ref<any>(null)
+const evalDetailLoading = ref(false)
+const latestSummary = ref<any>(null)
+
+const evalKindLabel = (k: string) => ({
+  OFFLINE_SUITE: '七场景离线套件', OBJECTIVE_GRADING: '客观题判分一致性', CAPABILITY_SAFETY: '能力执行安全',
+}[k] || k || '—')
+
+async function loadEvals() {
+  if (!canManagePrompts.value) return
+  evalLoading.value = true
+  try { evalRuns.value = (await aiEvalApi.list())?.items || [] } catch { evalRuns.value = [] } finally { evalLoading.value = false }
+}
+
+async function runOfflineSuite() {
+  evalRunning.value = true
+  latestSummary.value = null
+  try {
+    const r = await aiEvalApi.run('OFFLINE_SUITE')
+    latestSummary.value = r
+    const m = r?.metrics || {}
+    message.success(`离线套件完成：${r?.totalScenarios ?? 0} 个场景，${m.measuredScenarios ?? r?.measuredScenarios ?? 0} 个有实测数值，${m.notMeasuredScenarios ?? 0} 个因缺少真实模型输出标为未测量`)
+    await loadEvals()
+    if (r?.id) await openEval(r.id)
+  } catch (e: any) {
+    message.error(e?.message || '离线评测运行失败')
+  } finally { evalRunning.value = false }
+}
+
+async function openEval(id: number) {
+  evalDetailLoading.value = true
+  evalDetail.value = null
+  try { evalDetail.value = await aiEvalApi.detail(id) } catch (e: any) { message.error(e?.message || '评测详情读取失败') }
+  finally { evalDetailLoading.value = false }
+}
+
+function scenarioTitle(c: any) {
+  return c?.scenario || c?.name || c?.key || c?.id || '场景'
+}
+function scenarioStatusLabel(c: any) {
+  return c?.status === 'MEASURED' ? '已实测' : c?.status === 'NOT_MEASURED' ? '未测量（缺真实模型输出）' : (c?.status || '—')
+}
+function prettyJson(v: any) {
+  try { return JSON.stringify(v, null, 2) } catch { return String(v) }
+}
+
+// ---- 灰度发布与回滚（切片 17/20，仅系统管理员）：提示词金丝雀 + 其它维度版本盘点 ----
+const rollout = ref<any>(null)
+const rolloutLoading = ref(false)
+const rolloutSlot = ref<string | null>(null)
+const rolloutVersions = ref<any[]>([])
+const rolloutVersionsLoading = ref(false)
+const rolloutForm = ref<{ versionId: number | null; percent: number; uidText: string }>({ versionId: null, percent: 10, uidText: '' })
+const rolloutBusy = ref(false)
+
+async function loadRollout() {
+  if (!canManagePrompts.value) return
+  rolloutLoading.value = true
+  try { rollout.value = await aiRolloutApi.overview() } catch { rollout.value = null } finally { rolloutLoading.value = false }
+}
+
+async function toggleRolloutSlot(p: any) {
+  if (rolloutSlot.value === p.slotKey) { rolloutSlot.value = null; return }
+  rolloutSlot.value = p.slotKey
+  rolloutVersions.value = []
+  rolloutForm.value = { versionId: null, percent: p.canary?.percent ?? 10, uidText: (p.canary?.canaryUids || []).join(', ') }
+  rolloutVersionsLoading.value = true
+  try {
+    const items = (await aiRolloutApi.promptVersions(p.slotKey))?.items || []
+    rolloutVersions.value = items
+    // 默认选「非当前激活的最新版本」，方便直接对新版本开灰度或切换
+    const candidate = items.find((v: any) => !Number(v.active)) || items[0]
+    rolloutForm.value.versionId = candidate ? Number(candidate.id) : (p.canary?.versionId || null)
+  } catch (e: any) {
+    message.error(e?.message || '版本列表读取失败')
+  } finally { rolloutVersionsLoading.value = false }
+}
+
+async function startCanary(p: any) {
+  if (!rolloutForm.value.versionId) { message.warning('请选择要灰度的版本'); return }
+  const percent = Number(rolloutForm.value.percent)
+  if (!Number.isFinite(percent) || percent < 0 || percent > 100) { message.warning('灰度比例需在 0–100 之间'); return }
+  const canaryUids = rolloutForm.value.uidText.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean)
+  rolloutBusy.value = true
+  try {
+    await aiRolloutApi.canary(p.slotKey, { versionId: Number(rolloutForm.value.versionId), percent, canaryUids })
+    message.success(`已为「${p.title || p.slotKey}」开启金丝雀：${percent}% 用户 + 指定 ${canaryUids.length} 个账号命中该版本，其余用户仍用激活版本`)
+    await loadRollout()
+  } catch (e: any) { message.error(e?.message || '开启灰度失败') } finally { rolloutBusy.value = false }
+}
+
+async function stopCanary(p: any) {
+  rolloutBusy.value = true
+  try {
+    await aiRolloutApi.stopCanary(p.slotKey)
+    message.success(`已停止「${p.title || p.slotKey}」的金丝雀，全部用户回到当前激活版本`)
+    await loadRollout()
+  } catch (e: any) { message.error(e?.message || '停止灰度失败') } finally { rolloutBusy.value = false }
+}
+
+async function switchVersion(p: any, action: 'SWITCH' | 'ROLLBACK') {
+  const vid = action === 'ROLLBACK' ? Number(p.activeVersionId) : Number(rolloutForm.value.versionId)
+  if (!vid) { message.warning('请选择目标版本'); return }
+  plainConfirm(action === 'ROLLBACK' ? '回滚提示词版本？' : '切换提示词激活版本？',
+    action === 'ROLLBACK'
+      ? `将「${p.title || p.slotKey}」回退到当前激活版本 #${vid} 并清掉金丝雀配置；历史版本不会删除。`
+      : `将「${p.title || p.slotKey}」的激活指针切到版本 #${vid} 并清掉金丝雀配置；所有用户立即生效，历史版本仍保留可随时切回。`,
+    async () => {
+      rolloutBusy.value = true
+      try {
+        await aiRolloutApi.switchPointer(p.slotKey, { versionId: vid, action })
+        message.success(action === 'ROLLBACK' ? '已回滚并停止灰度' : '已切换激活版本')
+        await loadRollout()
+      } catch (e: any) { message.error(e?.message || '切换失败') } finally { rolloutBusy.value = false }
+    }, action === 'ROLLBACK' ? '回滚' : '切换')
+}
+
+onMounted(() => { loadMemories(); loadActionLogs(); loadEvals(); loadRollout() })
 </script>
 
 <template>
@@ -537,6 +658,138 @@ onMounted(() => { loadMemories(); loadActionLogs() })
     </NCard>
 
 
+    <!-- 离线评测（管理员）：七场景离线套件，实测与未测量如实展示 -->
+    <NCard v-if="canManagePrompts" class="paper-card" :bordered="false" style="margin-top:14px">
+      <div class="sec-head">
+        <div>
+          <h2 class="sec-title">离线评测</h2>
+          <p class="sec-hint">一键运行七场景离线套件（知识检索、AI 精讲、客观题判分、主观题判分、能力安全、记忆卫生、每日一句）；需要真实大模型输出的指标会如实标为「未测量」，不伪造数值。</p>
+        </div>
+        <NSpace :wrap="false">
+          <NButton text size="tiny" :loading="evalLoading" @click="loadEvals">刷新</NButton>
+          <NButton size="small" type="primary" :loading="evalRunning" @click="runOfflineSuite">运行离线评测套件</NButton>
+        </NSpace>
+      </div>
+      <NAlert v-if="latestSummary" type="success" :bordered="false" style="margin-bottom:10px">
+        最近一次：{{ latestSummary.totalScenarios ?? 0 }} 个场景 · 已实测 {{ latestSummary.metrics?.measuredScenarios ?? latestSummary.measuredScenarios ?? 0 }} ·
+        未测量 {{ latestSummary.metrics?.notMeasuredScenarios ?? 0 }} · 安全泄漏数 {{ latestSummary.metrics?.securityLeakCountTotal ?? 0 }}（目标 0，{{ latestSummary.metrics?.securityTargetZeroMet ?? false ? '达标' : '未达标' }}）
+      </NAlert>
+      <NSpin :show="evalLoading || evalDetailLoading">
+        <table v-if="evalRuns.length" class="log-table">
+          <thead>
+            <tr><th>时间</th><th>评测类型</th><th>状态</th><th>断言通过</th><th>指标摘要</th><th></th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="r in evalRuns" :key="r.id">
+              <td class="dim">{{ r.createdAt }}</td>
+              <td>{{ evalKindLabel(r.kind) }}</td>
+              <td><NTag size="tiny" :bordered="false" :type="r.state === 'COMPLETED' ? 'success' : 'warning'">{{ r.state }}</NTag></td>
+              <td>{{ r.passedCases ?? 0 }} / {{ r.totalCases ?? 0 }}</td>
+              <td class="dim">
+                <template v-if="r.metrics?.scenarioCount != null">实测 {{ r.metrics.measuredScenarios }}/{{ r.metrics.scenarioCount }} 场景 · 泄漏 {{ r.metrics.securityLeakCountTotal }}</template>
+                <template v-else>—</template>
+              </td>
+              <td><NButton size="tiny" text type="primary" @click="openEval(Number(r.id))">查看</NButton></td>
+            </tr>
+          </tbody>
+        </table>
+        <AppEmpty v-else size="small" description="还没有评测记录" hint="点击右上角「运行离线评测套件」，几秒内完成并落库" />
+      </NSpin>
+      <div v-if="evalDetail" class="eval-detail">
+        <div class="eval-detail-head">
+          <strong>#{{ evalDetail.id }} · {{ evalKindLabel(evalDetail.kind) }}</strong>
+          <NButton size="tiny" text @click="evalDetail = null">收起</NButton>
+        </div>
+        <div v-if="evalDetail.metrics" class="eval-metrics">
+          <span v-for="(v, k) in evalDetail.metrics" :key="k" class="eval-metric">
+            <em>{{ k }}</em>{{ typeof v === 'object' ? prettyJson(v) : v }}
+          </span>
+        </div>
+        <div v-if="Array.isArray(evalDetail.cases) && evalDetail.cases.length" class="eval-cases">
+          <details v-for="(c, i) in evalDetail.cases" :key="i" class="eval-case">
+            <summary>
+              <span>{{ scenarioTitle(c) }}</span>
+              <NTag size="tiny" :bordered="false" :type="c?.status === 'MEASURED' ? 'success' : 'warning'">{{ scenarioStatusLabel(c) }}</NTag>
+            </summary>
+            <pre class="json-pre">{{ prettyJson(c) }}</pre>
+          </details>
+        </div>
+      </div>
+    </NCard>
+
+    <!-- 灰度发布与回滚（管理员）：提示词金丝雀、版本切换与回滚 -->
+    <NCard v-if="canManagePrompts" class="paper-card" :bordered="false" style="margin-top:14px">
+      <div class="sec-head">
+        <div>
+          <h2 class="sec-title">灰度与回滚</h2>
+          <p class="sec-hint">提示词槽位可按账号白名单或百分比开启金丝雀，命中用户走新版本，其余用户仍用当前激活版本；只切版本指针、不删历史版本，随时可回滚。Embedding / 检索策略 / 能力 Schema 见下方版本盘点（只读）。</p>
+        </div>
+        <NButton text size="tiny" :loading="rolloutLoading" @click="loadRollout">刷新</NButton>
+      </div>
+      <NSpin :show="rolloutLoading">
+        <template v-if="rollout">
+          <div v-if="(rollout.prompts || []).length" class="rollout-list">
+            <div v-for="p in rollout.prompts" :key="p.slotKey" class="rollout-row">
+              <div class="rollout-main">
+                <button class="rollout-title" @click="toggleRolloutSlot(p)">
+                  <strong>{{ p.title || p.slotKey }}</strong>
+                  <span class="dim">{{ p.slotKey }}</span>
+                </button>
+                <div class="rollout-tags">
+                  <NTag size="tiny" :bordered="false" type="info">激活 v{{ p.activeVersionNo ?? '—' }}</NTag>
+                  <NTag size="tiny" :bordered="false">共 {{ p.versionCount ?? 0 }} 个版本</NTag>
+                  <NTag v-if="p.canary" size="tiny" :bordered="false" type="warning">
+                    金丝雀 v{{ p.canary.versionId }} · {{ p.canary.percent }}%<template v-if="(p.canary.canaryUids || []).length"> · 白名单 {{ p.canary.canaryUids.length }} 人</template>
+                  </NTag>
+                </div>
+              </div>
+              <NSpace :wrap="false" size="small">
+                <NButton size="tiny" secondary @click="toggleRolloutSlot(p)">{{ rolloutSlot === p.slotKey ? '收起' : '管理灰度' }}</NButton>
+                <NButton v-if="p.canary" size="tiny" type="warning" secondary :loading="rolloutBusy" @click="stopCanary(p)">停止灰度</NButton>
+              </NSpace>
+              <div v-if="rolloutSlot === p.slotKey" class="rollout-panel">
+                <NSpin :show="rolloutVersionsLoading">
+                  <div class="rollout-form">
+                    <NSelect
+                      v-model:value="rolloutForm.versionId"
+                      :options="rolloutVersions.map((v: any) => ({ label: `v${v.versionNo}${Number(v.active) ? '（当前激活）' : ''}${v.note ? ' · ' + v.note : ''}`, value: Number(v.id) }))"
+                      placeholder="选择目标版本" size="small" style="min-width: 220px; flex: 1"
+                    />
+                    <label class="rollout-pct">灰度比例 <input v-model.number="rolloutForm.percent" type="number" min="0" max="100" step="5" /> %</label>
+                    <NInput v-model:value="rolloutForm.uidText" size="small" placeholder="白名单账号 uid（逗号分隔，可空，只按比例分流）" style="flex: 1; min-width: 200px" />
+                  </div>
+                  <div class="rollout-ops">
+                    <NButton size="tiny" type="primary" :loading="rolloutBusy" :disabled="!rolloutVersions.length" @click="startCanary(p)">开启 / 调整灰度</NButton>
+                    <NButton size="tiny" secondary :loading="rolloutBusy" :disabled="!rolloutForm.versionId" @click="switchVersion(p, 'SWITCH')">切换激活到所选版本</NButton>
+                    <NButton v-if="p.canary" size="tiny" type="warning" secondary :loading="rolloutBusy" @click="switchVersion(p, 'ROLLBACK')">回滚到激活版本并停灰度</NButton>
+                    <span class="dim">版本列表为空时请先在「系统提示词治理」为该提示词保存新版本。</span>
+                  </div>
+                </NSpin>
+              </div>
+            </div>
+          </div>
+          <AppEmpty v-else size="small" description="还没有可灰度的提示词槽位" hint="前往「系统提示词治理」创建并保存版本后再回来" />
+          <div class="rollout-other">
+            <div v-if="rollout.embedding" class="rollout-meta">
+              <strong>Embedding</strong>
+              <span>当前模型 {{ rollout.embedding.currentModel }}（{{ rollout.embedding.dim }} 维）· 已知模型 {{ (rollout.embedding.knownModels || []).join(' / ') }}</span>
+              <em>{{ rollout.embedding.rollbackNote }}</em>
+            </div>
+            <div v-if="rollout.retrieval" class="rollout-meta">
+              <strong>检索策略</strong>
+              <span>{{ rollout.retrieval.strategyVersion }}（RRF k={{ rollout.retrieval.rrfK }}）</span>
+              <em>{{ rollout.retrieval.note }}</em>
+            </div>
+            <div v-if="rollout.capabilitySchema" class="rollout-meta">
+              <strong>能力 Schema</strong>
+              <span>{{ rollout.capabilitySchema.schemaVersion }} · 校验器 {{ rollout.capabilitySchema.validator }}</span>
+            </div>
+          </div>
+        </template>
+        <AppEmpty v-else size="small" description="灰度信息读取失败" hint="需要系统管理员权限（system:admin）并确认后端 /api/ai/v2/rollout 可用" />
+      </NSpin>
+    </NCard>
+
     <NModal v-model:show="showTestModal" preset="card" title="模型连通测试结果" style="width:min(560px,92vw)" :bordered="false">
       <template v-if="testResult">
         <NAlert :type="testResult.ok ? 'success' : 'error'" :bordered="false" style="margin-bottom:10px">
@@ -636,4 +889,29 @@ onMounted(() => { loadMemories(); loadActionLogs() })
 }
 .log-table td { padding: 8px; border-bottom: 1px solid var(--border-soft); color: var(--ink-secondary); }
 .log-table .dim { color: var(--ink-muted); font-size: 11.5px; }
+.eval-detail { margin-top: 12px; padding: 10px 12px; background: var(--paper-bg-soft); border: 1px solid var(--border-soft); border-radius: var(--radius-sm); }
+.eval-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 13px; }
+.eval-metrics { display: flex; flex-wrap: wrap; gap: 6px 10px; margin-bottom: 8px; }
+.eval-metric { font-size: 11.5px; color: var(--ink-secondary); background: var(--paper-card); border: 1px solid var(--border-soft); border-radius: var(--radius-xs); padding: 3px 7px; word-break: break-all; }
+.eval-metric em { font-style: normal; color: var(--ink-muted); margin-right: 4px; }
+.eval-cases { display: flex; flex-direction: column; gap: 5px; }
+.eval-case { border: 1px solid var(--border-soft); border-radius: var(--radius-xs); background: var(--paper-card); padding: 5px 8px; }
+.eval-case summary { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 12px; color: var(--ink-primary); }
+.json-pre { margin: 6px 0 2px; padding: 8px; max-height: 240px; overflow: auto; font-size: 11px; line-height: 1.55; background: var(--paper-bg-soft); border-radius: var(--radius-xs); white-space: pre-wrap; word-break: break-all; }
+.rollout-list { display: flex; flex-direction: column; gap: 8px; }
+.rollout-row { padding: 9px 12px; background: var(--paper-bg-soft); border: 1px solid var(--border-soft); border-radius: var(--radius-sm); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.rollout-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.rollout-title { display: flex; align-items: baseline; gap: 8px; border: 0; background: transparent; padding: 0; cursor: pointer; text-align: left; flex-wrap: wrap; }
+.rollout-title strong { font-size: 13px; color: var(--ink-primary); font-weight: 600; }
+.rollout-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+.rollout-panel { flex-basis: 100%; margin-top: 4px; padding-top: 8px; border-top: 1px dashed var(--border-soft); }
+.rollout-form { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.rollout-pct { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--ink-secondary); }
+.rollout-pct input { width: 64px; padding: 3px 6px; border: 1px solid var(--border-soft); border-radius: var(--radius-xs); background: var(--paper-card); color: var(--ink-primary); font-size: 12px; }
+.rollout-ops { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.rollout-other { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--border-soft); display: flex; flex-direction: column; gap: 8px; }
+.rollout-meta { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--ink-secondary); }
+.rollout-meta strong { font-size: 12px; color: var(--ink-primary); }
+.rollout-meta em { font-style: normal; font-size: 11px; color: var(--ink-muted); line-height: 1.6; }
+.rollout-ops .dim, .rollout-title .dim { color: var(--ink-muted); font-size: 11px; }
 </style>

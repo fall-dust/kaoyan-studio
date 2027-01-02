@@ -47,11 +47,15 @@ public class LocalVectorIndexGateway implements VectorIndexGateway {
         args.add(q.uid());
         args.addAll(q.activeRevisionIds());
         if (q.subsystemId() != null) args.add(q.subsystemId());
+        String sharedIn = "";
+        if (q.sharedDocIds() != null && !q.sharedDocIds().isEmpty()) {
+            sharedIn = " OR v.doc_id IN (" + String.join(",", q.sharedDocIds().stream().map(String::valueOf).toList()) + ") ";
+        }
         String sql = "SELECT v.chunk_id AS chunkId, v.doc_id AS docId, v.revision_id AS revisionId, "
                 + "v.uid AS uid, v.scope_type AS scopeType, v.vec_json AS vec, "
                 + "d.subsystem_id AS subsystemId "
                 + "FROM studio_kb_vector v JOIN studio_kb_document d ON d.id=v.doc_id "
-                + "WHERE (v.scope_type='SYSTEM' OR (v.uid=? AND v.scope_type='USER')) "
+                + "WHERE (v.scope_type='SYSTEM' OR (v.uid=? AND v.scope_type='USER')" + sharedIn + ") "
                 + "AND v.revision_id IN (" + placeholders + ") "
                 + "AND d.delete_state='NORMAL' "
                 + (q.subsystemId() == null ? "" : "AND d.subsystem_id=? ");

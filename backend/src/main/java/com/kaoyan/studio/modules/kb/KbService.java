@@ -3,7 +3,9 @@ package com.kaoyan.studio.modules.kb;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kaoyan.studio.common.BizException;
 import com.kaoyan.studio.common.CurrentUser;
+import com.kaoyan.studio.modules.kb.v2.EmbeddingService;
 import com.kaoyan.studio.security.PermissionCatalog;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -17,6 +19,10 @@ import java.security.MessageDigest;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 知识文档服务：文档生命周期 + 可见性校验 + 配额 + 分块落库。
@@ -30,8 +36,10 @@ public class KbService {
     private static final int MAX_DOCS_PER_USER = 2000;
     /** 单文件上限：与 spring.servlet.multipart.max-file-size 对齐（100MB） */
     private static final long MAX_FILE_BYTES = 100L * 1024 * 1024;
-    /** 单文档字符上限（MEDIUMTEXT 16MB 内留足余量，超出截断） */
-    private static final int MAX_CHARS = 1_500_000;
+    /** 单文档字符上限（MEDIUMTEXT 16MB 内留足余量）；超出不做静默截断，统一在正文开头标记「部分导入」及缺失范围（方案 9.7） */
+    static final int MAX_CHARS = 1_500_000;
+    /** 后台解析队列上限：超出后明确失败，避免无限堆积吃光内存 */
+    private static final int PARSE_QUEUE_CAPACITY = 64;
 
     private final JdbcTemplate jdbc;
     private final KbParseService parseService;
@@ -41,13 +49,20 @@ public class KbService {
     private final KbFolderService folderService;
     private final com.kaoyan.studio.modules.kb.v2.KbRevisionService revisionService;
     private final com.kaoyan.studio.modules.kb.v2.KbOutboxService outboxService;
-    /** 大文件解析池：上传立即返回，解析在后台跑，避免 HTTP 超时；并发 2 控制内存峰值 */
-    private final java.util.concurrent.ExecutorService parsePool =
-            java.util.concurrent.Executors.newFixedThreadPool(2, r -> {
+    /** 大文件解析池：上传立即返回，解析在后台跑，避免 HTTP 超时；并发 2 控制内存峰值，队列有界 */
+    private final ThreadPoolExecutor parsePool = new ThreadPoolExecutor(
+            2, 2, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>(PARSE_QUEUE_CAPACITY), r -> {
                 Thread t = new Thread(r, "kb-parse");
                 t.setDaemon(true);
                 return t;
-            });
+            }, new ThreadPoolExecutor.AbortPolicy());
+    /** 可选注入：单篇重建后把文档送入 V2 向量索引流水线（测试中可缺省） */
+    private EmbeddingService embeddingService;
+
+    @Autowired(required = false)
+    public void setEmbeddingService(EmbeddingService embeddingService) {
+        this.embeddingService = embeddingService;
+    }
 
     public KbService(JdbcTemplate jdbc, KbParseService parseService, KbChunkService chunkService,
                      @Value("${kaoyan.upload-dir}") String uploadDir,
@@ -100,6 +115,7 @@ public class KbService {
         out.put("publicChunks", count("SELECT COUNT(*) FROM studio_kb_chunk c JOIN studio_kb_document d ON d.id=c.doc_id WHERE d.scope_type='SYSTEM' AND d.source_type<>'BUSINESS' AND d.status='READY' AND d.delete_state='NORMAL'"));
         out.put("failedDocs", count("SELECT COUNT(*) FROM studio_kb_document WHERE uid=? AND source_type<>'BUSINESS' AND status='FAILED' AND delete_state='NORMAL'", uid));
         out.put("bizChunks", count("SELECT COUNT(*) FROM studio_kb_chunk c JOIN studio_kb_document d ON d.id=c.doc_id WHERE d.uid=? AND d.source_type='BUSINESS' AND d.status='READY' AND d.delete_state='NORMAL'", uid));
+        out.put("sharedDocs", count("SELECT COUNT(*) FROM studio_kb_document d WHERE d.delete_state='NORMAL' AND d.source_type<>'BUSINESS' AND d.uid<>? AND d.scope_type<>'SYSTEM' AND d.id IN (SELECT s.doc_id FROM studio_kb_share s WHERE (s.grantee_type='USER' AND s.grantee_id=?) OR (s.grantee_type='ROLE' AND s.grantee_id IN (SELECT r.code FROM studio_sys_role r JOIN studio_sys_user_role ur ON ur.role_id=r.id WHERE ur.user_id=?)))", uid, uid, uid));
         Map<String, Object> sources = new LinkedHashMap<>();
         for (Map<String, Object> r : jdbc.queryForList(
                 "SELECT ref_type AS refType, COUNT(*) AS cnt FROM studio_kb_source WHERE uid=? GROUP BY ref_type", uid)) {
@@ -123,10 +139,20 @@ public class KbService {
         StringBuilder where = new StringBuilder(" WHERE d.source_type<>'BUSINESS' AND d.delete_state='NORMAL' ");
         List<Object> args = new ArrayList<>();
         String sc = scope == null ? "all" : scope.trim().toLowerCase();
+        Set<Long> sharedIds = KbShareService.sharedDocIds(jdbc, uid);
+        String sharedIn = sharedIds.isEmpty() ? "" : " OR d.id IN (" + String.join(",", sharedIds.stream().map(String::valueOf).toList()) + ") ";
         switch (sc) {
             case "mine" -> { where.append(" AND d.uid=? "); args.add(uid); }
             case "system" -> where.append(" AND d.scope_type='SYSTEM' ");
-            default -> { where.append(" AND (d.uid=? OR d.scope_type='SYSTEM') "); args.add(uid); }
+            case "shared" -> {
+                if (sharedIds.isEmpty()) {
+                    where.append(" AND 1=0 ");
+                } else {
+                    where.append(" AND d.id IN (").append(String.join(",", sharedIds.stream().map(String::valueOf).toList())).append(") AND d.uid<>? ");
+                    args.add(uid);
+                }
+            }
+            default -> { where.append(" AND (d.uid=? OR d.scope_type='SYSTEM'").append(sharedIn).append(") "); args.add(uid); }
         }
         if (subsystemId != null) { where.append(" AND d.subsystem_id=? "); args.add(subsystemId); }
         if (folderId != null && folderId > 0) {
@@ -186,16 +212,21 @@ public class KbService {
             throw new BizException(404, "文档已删除（7 天内可恢复）");
         }
         boolean isPublic = "SYSTEM".equals(String.valueOf(row.get("scope_type")));
-        if (!isPublic && !Objects.equals(row.get("uid") == null ? null : String.valueOf(row.get("uid")), uid())) {
-            throw new BizException(403, "无权访问他人的知识文档");
+        boolean isOwner = Objects.equals(row.get("uid") == null ? null : String.valueOf(row.get("uid")), uid());
+        boolean shared = !isPublic && !isOwner && KbShareService.sharedDocIds(jdbc, uid()).contains(id);
+        if (!isPublic && !isOwner && !shared) {
+            throw new BizException(403, "无权访问他人的知识文档（所有者未向你共享）");
         }
         return row;
     }
 
     private Map<String, Object> requireWritable(long id) {
         Map<String, Object> row = requireReadable(id);
-        if (!Objects.equals(String.valueOf(row.get("uid")), uid()) && !hasPerm(PermissionCatalog.CONTENT_WRITE)) {
-            throw new BizException(403, "只能修改本人的知识文档（公共知识需 content:write）");
+        String uid = uid();
+        boolean isOwner = Objects.equals(String.valueOf(row.get("uid")), uid);
+        boolean sharedWrite = !isOwner && KbShareService.writableSharedDocIds(jdbc, uid).contains(id);
+        if (!isOwner && !sharedWrite && !hasPerm(PermissionCatalog.CONTENT_WRITE)) {
+            throw new BizException(403, "只能修改本人的知识文档或获授「可写」共享的文档（公共知识需 content:write）");
         }
         return row;
     }
@@ -282,22 +313,45 @@ public class KbService {
         Long newId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
         long docId = newId == null ? 0 : newId;
         String contentType = file.getContentType();
-        parsePool.submit(() -> {
-            try {
-                KbParseService.Parsed parsed = parseService.parse(orig, contentType, bytes);
-                String content = parsed.markdown();
-                if (content.length() > MAX_CHARS) content = content.substring(0, MAX_CHARS);
-                String title = parsed.title() == null || parsed.title().isBlank() ? stripExt(orig) : parsed.title();
-                jdbc.update("UPDATE studio_kb_document SET title=?, content_md=?, char_count=?, content_hash=? WHERE id=?",
-                        title, content, content.length(), sha256(content), docId);
-                reindexDoc(docId, content);
-            } catch (Exception e) {
-                String msg = String.valueOf(e.getMessage());
-                jdbc.update("UPDATE studio_kb_document SET status='FAILED', error_msg=? WHERE id=?",
-                        msg.length() > 480 ? msg.substring(0, 480) : msg, docId);
-            }
-        });
+        submitParse(docId, orig, contentType, bytes);
         return detail(docId);
+    }
+
+    /** 提交后台解析任务：并发 2、队列有界；解析完成后统一执行长度策略（超长标「部分导入」而非静默截断）并重建分块与向量索引。 */
+    private void submitParse(long docId, String orig, String contentType, byte[] bytes) {
+        try {
+            parsePool.submit(() -> {
+                try {
+                    KbParseService.Parsed parsed = parseService.parse(orig, contentType, bytes);
+                    String content = applyLengthPolicy(parsed.markdown());
+                    String title = parsed.title() == null || parsed.title().isBlank() ? stripExt(orig) : parsed.title();
+                    jdbc.update("UPDATE studio_kb_document SET title=?, content_md=?, char_count=?, content_hash=? WHERE id=?",
+                            title, content, content.length(), sha256(content), docId);
+                    reindexDoc(docId, content);
+                } catch (Exception e) {
+                    String msg = String.valueOf(e.getMessage());
+                    jdbc.update("UPDATE studio_kb_document SET status='FAILED', error_msg=? WHERE id=?",
+                            msg.length() > 480 ? msg.substring(0, 480) : msg, docId);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            String msg = "解析队列已满（最多排队 " + PARSE_QUEUE_CAPACITY + " 篇），请稍后点「重新解析」重试";
+            jdbc.update("UPDATE studio_kb_document SET status='FAILED', error_msg=? WHERE id=?", msg, docId);
+            throw new BizException(503, msg);
+        }
+    }
+
+    /**
+     * 超长内容策略（方案 9.7：不得静默截断后仍显示完整成功）：超出单文档上限时保留前缀，并在正文开头写明总长度与缺失范围。
+     * 已有「部分导入」标记（如 OCR 超页数）时不再重复叠加前缀。
+     */
+    static String applyLengthPolicy(String content) {
+        if (content == null) return "";
+        if (content.length() <= MAX_CHARS) return content;
+        String notice = "> 部分导入：原文共 " + content.length() + " 字符，超出单文档上限 " + MAX_CHARS
+                + " 字符；仅导入第 1–" + MAX_CHARS + " 字符，缺失范围：第 " + (MAX_CHARS + 1) + "–" + content.length() + " 字符。\n\n";
+        String head = content.substring(0, MAX_CHARS);
+        return content.startsWith("> 部分导入") ? content.substring(0, 0) + notice + head : notice + head;
     }
 
     /** 目录路径规范化：去首尾斜杠、拒绝 ..、限制 255 字符，避免越权路径与脏数据 */
@@ -323,13 +377,116 @@ public class KbService {
         return base.isBlank() ? name : base;
     }
 
-    @Transactional
+    /**
+     * 重新解析 / 重建：
+     * ① 上传类文档（source_type=UPLOAD 且存有原文件）重新读取原文件走完整解析链路（失败文档也能借此恢复，扫描 PDF 会重新走 OCR）；
+     * ② 粘贴/无原文件的文档退回用现有正文重新切块。
+     * 不加 @Transactional：先提交 PARSING 状态，后台线程才能读到；也保证失败态不会回滚。
+     */
     public Map<String, Object> reparse(long id) {
         Map<String, Object> row = requireWritable(id);
+        if ("UPLOAD".equals(String.valueOf(row.get("source_type"))) && row.get("file_id") != null) {
+            StoredFile sf = readStoredFile(((Number) row.get("file_id")).longValue());
+            if (sf != null) {
+                jdbc.update("UPDATE studio_kb_document SET status='PARSING', error_msg=NULL WHERE id=?", id);
+                submitParse(id, sf.origName(), sf.mime(), sf.bytes());
+                return detail(id);
+            }
+        }
         Object content = row.get("content_md");
-        if (content == null || String.valueOf(content).isBlank()) throw new BizException(400, "该文档没有可重建的原文");
-        reindexDoc(id, String.valueOf(content));
+        if (content == null || String.valueOf(content).isBlank()) {
+            throw new BizException(400, "该文档既没有可读取的原始上传文件，也没有可重建的正文，请重新上传");
+        }
+        String applied = applyLengthPolicy(String.valueOf(content));
+        jdbc.update("UPDATE studio_kb_document SET content_md=?, char_count=? WHERE id=?", applied, applied.length(), id);
+        reindexDoc(id, applied);
         return detail(id);
+    }
+
+    private record StoredFile(String origName, String mime, byte[] bytes) {
+    }
+
+    /** 从上传目录读取原文件（仅接受 uploadDir 内的相对路径，防目录穿越）。 */
+    private StoredFile readStoredFile(long fileId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT original_name, rel_path, mime FROM studio_sys_file WHERE id=?", fileId);
+        if (rows.isEmpty()) return null;
+        Map<String, Object> r = rows.get(0);
+        String rel = r.get("rel_path") == null ? "" : String.valueOf(r.get("rel_path"));
+        if (rel.isBlank() || rel.contains("..") || rel.startsWith("/") || rel.startsWith("\\")) return null;
+        try {
+            File root = new File(uploadDir).getCanonicalFile();
+            File f = new File(root, rel).getCanonicalFile();
+            if (!f.getPath().startsWith(root.getPath() + File.separator) || !f.isFile()) return null;
+            if (f.length() <= 0 || f.length() > MAX_FILE_BYTES) return null;
+            String orig = r.get("original_name") == null ? f.getName() : String.valueOf(r.get("original_name"));
+            String mime = r.get("mime") == null ? "" : String.valueOf(r.get("mime"));
+            return new StoredFile(orig, mime, java.nio.file.Files.readAllBytes(f.toPath()));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * 启动恢复（切片 20）：
+     * ① 上次进程退出时卡在 PARSING 的上传文档 → 若原文件还在则重新入队解析，否则明确置 FAILED；
+     * ② 修复前因 OCR 未启用/无文字层而失败的上传文档 → 当 OCR 已配置时自动重试一次（有原文件才重试）。
+     *
+     * @return 本次重新入队的文档数
+     */
+    public int recoverStaleParsingOnStartup() {
+        int resumed = 0;
+        List<Map<String, Object>> stale;
+        try {
+            stale = jdbc.queryForList(
+                    "SELECT d.id, d.file_id, COALESCE(f.original_name, d.title) AS orig, COALESCE(f.mime, d.mime) AS mime "
+                            + "FROM studio_kb_document d LEFT JOIN studio_sys_file f ON f.id=d.file_id "
+                            + "WHERE d.delete_state='NORMAL' AND d.status='PARSING' AND d.source_type='UPLOAD'");
+        } catch (Exception e) {
+            return 0;
+        }
+        for (Map<String, Object> r : stale) {
+            long docId = ((Number) r.get("id")).longValue();
+            StoredFile sf = r.get("file_id") == null ? null : readStoredFile(((Number) r.get("file_id")).longValue());
+            if (sf == null) {
+                jdbc.update("UPDATE studio_kb_document SET status='FAILED', error_msg=? WHERE id=? AND status='PARSING'",
+                        "服务重启后未能恢复解析任务：原文件不存在或已丢失，请重新上传。", docId);
+                continue;
+            }
+            String orig = r.get("orig") == null || String.valueOf(r.get("orig")).isBlank() ? sf.origName() : String.valueOf(r.get("orig"));
+            String mime = r.get("mime") == null ? sf.mime() : String.valueOf(r.get("mime"));
+            try {
+                submitParse(docId, orig, mime, sf.bytes());
+                resumed++;
+            } catch (Exception e) {
+                // 队列已满等：保持 PARSING 或已由 submitParse 标 FAILED，下一次启动/手动重试恢复
+            }
+        }
+        if (parseService.ocrEnabled()) {
+            List<Map<String, Object>> failedOcr;
+            try {
+                failedOcr = jdbc.queryForList(
+                        "SELECT d.id, d.file_id FROM studio_kb_document d WHERE d.delete_state='NORMAL' AND d.status='FAILED' "
+                                + "AND d.source_type='UPLOAD' AND d.file_id IS NOT NULL AND ("
+                                + "d.error_msg LIKE '%几乎没有可提取的文字层%' OR d.error_msg LIKE '%未启用 OCR%'"
+                                + " OR d.error_msg LIKE '%OCR 识别失败%')");
+            } catch (Exception e) {
+                failedOcr = List.of();
+            }
+            for (Map<String, Object> r : failedOcr) {
+                long docId = ((Number) r.get("id")).longValue();
+                StoredFile sf = readStoredFile(((Number) r.get("file_id")).longValue());
+                if (sf == null) continue;
+                int claimed = jdbc.update("UPDATE studio_kb_document SET status='PARSING', error_msg=NULL WHERE id=? AND status='FAILED'", docId);
+                if (claimed != 1) continue;
+                try {
+                    submitParse(docId, sf.origName(), sf.mime(), sf.bytes());
+                    resumed++;
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return resumed;
     }
 
     private void assertQuota(String uid) {
@@ -341,7 +498,7 @@ public class KbService {
     private Long saveSysFile(String uid, String orig, byte[] bytes, String mime) {
         try {
             String ext = orig.contains(".") ? orig.substring(orig.lastIndexOf('.')).toLowerCase() : ".bin";
-            if (!ext.matches("\\.(md|markdown|txt|csv|json|html|htm|pdf|docx|sql|yml|yaml|log)$")) ext = ".bin";
+            if (!ext.matches("\\.(md|markdown|txt|csv|json|html|htm|pdf|docx|sql|yml|yaml|log|png|jpg|jpeg|webp|bmp)$")) ext = ".bin";
             String day = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMM"));
             File dir = new File(uploadDir, "kb/" + day);
             if (!dir.exists() && !dir.mkdirs()) return null;
@@ -387,8 +544,21 @@ public class KbService {
                 jdbc.update("INSERT INTO studio_kb_chunk(doc_id, ord, kind, heading, text, char_len) VALUES(?,?,?,?,?,?)",
                         docId, c.ord(), c.kind(), c.heading(), c.text(), c.text().length());
             }
+            String hash = sha256(markdown);
             jdbc.update("UPDATE studio_kb_document SET status='READY', chunk_count=?, error_msg=NULL, content_hash=? WHERE id=?",
-                    chunks.size(), sha256(markdown), docId);
+                    chunks.size(), hash, docId);
+            // 切片 20：上传/新建/编辑/重新解析后的正文同步进入 V2 版本化向量索引（此前只写 V1 分块，Qdrant 里永远没有这些文档）
+            if (embeddingService != null && outboxService != null) {
+                try {
+                    String owner = jdbc.query("SELECT uid FROM studio_kb_document WHERE id=?",
+                            rs -> rs.next() ? rs.getString(1) : null, docId);
+                    if (owner != null && !owner.isBlank()) {
+                        outboxService.emit(owner, docId, "UPSERT", hash, com.kaoyan.studio.modules.kb.v2.KbRevisionService.buildKey(docId, hash, embeddingService.model()));
+                    }
+                } catch (Exception ignored) {
+                    // 索引入队失败不回滚正文落库；可由 /api/kb/v2/reindex 或再次保存补建
+                }
+            }
         } catch (Exception e) {
             String msg = String.valueOf(e.getMessage());
             jdbc.update("UPDATE studio_kb_document SET status='FAILED', error_msg=? WHERE id=?",

@@ -22,13 +22,59 @@ public class KbController {
     private final KbSearchService searchService;
     private final KbIndexService indexService;
     private final KbFolderService folderService;
+    private final KbShareService shareService;
 
     public KbController(KbService kbService, KbSearchService searchService, KbIndexService indexService,
-                        KbFolderService folderService) {
+                        KbFolderService folderService, KbShareService shareService) {
         this.kbService = kbService;
         this.searchService = searchService;
         this.indexService = indexService;
         this.folderService = folderService;
+        this.shareService = shareService;
+    }
+
+    // ==================== 多用户协同：共享授权与公开审核（V93） ====================
+
+    @GetMapping("/share/options")
+    public ApiResult<?> shareOptions() {
+        return ApiResult.ok(shareService.options());
+    }
+
+    @GetMapping("/docs/{id}/shares")
+    @PreAuthorize("hasAuthority('kb:write')")
+    public ApiResult<?> listShares(@PathVariable long id) {
+        return ApiResult.ok(Map.of("items", shareService.listShares(id)));
+    }
+
+    @PostMapping("/docs/{id}/shares")
+    @PreAuthorize("hasAuthority('kb:write')")
+    public ApiResult<?> addShare(@PathVariable long id, @RequestBody Map<String, Object> body) {
+        return ApiResult.ok(Map.of("items", shareService.addShare(id, body)));
+    }
+
+    @DeleteMapping("/docs/{id}/shares/{shareId}")
+    @PreAuthorize("hasAuthority('kb:write')")
+    public ApiResult<?> removeShare(@PathVariable long id, @PathVariable long shareId) {
+        return ApiResult.ok(Map.of("items", shareService.removeShare(id, shareId)));
+    }
+
+    @PostMapping("/docs/{id}/publish-request")
+    @PreAuthorize("hasAuthority('kb:write')")
+    public ApiResult<?> requestPublish(@PathVariable long id, @RequestBody(required = false) Map<String, Object> body) {
+        return ApiResult.ok(shareService.requestPublish(id, body));
+    }
+
+    @GetMapping("/publish-requests")
+    public ApiResult<?> publishRequests(@RequestParam(required = false) String state) {
+        return ApiResult.ok(Map.of("items", shareService.listPublishRequests(state)));
+    }
+
+    @PostMapping("/publish-requests/{id}/review")
+    @PreAuthorize("hasAnyAuthority('content:write','system:admin')")
+    public ApiResult<?> reviewPublish(@PathVariable long id, @RequestBody(required = false) Map<String, Object> body) {
+        boolean approve = body != null && Boolean.TRUE.equals(body.get("approve"));
+        String note = body == null || body.get("note") == null ? null : String.valueOf(body.get("note"));
+        return ApiResult.ok(shareService.reviewPublish(id, approve, note));
     }
 
     // ==================== 目录树 ====================

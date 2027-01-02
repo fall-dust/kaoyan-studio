@@ -16,7 +16,13 @@ public interface VectorIndexGateway {
     }
 
     record VectorQuery(String uid, float[] vector, Long subsystemId,
-                       Set<Long> activeRevisionIds, boolean includeLegacy) {
+                       Set<Long> activeRevisionIds, boolean includeLegacy,
+                       Set<Long> sharedDocIds) {
+        /** 兼容旧调用（无共享文档）：共享集合视为空。 */
+        public VectorQuery(String uid, float[] vector, Long subsystemId,
+                           Set<Long> activeRevisionIds, boolean includeLegacy) {
+            this(uid, vector, subsystemId, activeRevisionIds, includeLegacy, Set.of());
+        }
     }
 
     record VectorPoint(long chunkId, long revisionId, long docId, String uid, String scopeType,

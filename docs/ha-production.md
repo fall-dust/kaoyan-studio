@@ -311,4 +311,4 @@ SSE 24 并发慢流（跨 LB，每流 160 tokens × 45 ms）：
 4. **Qdrant 副本切换未演练**：本机已部署单节点 Qdrant 1.9.2（`E:\0\kaoyan-services\qdrant\vector-svc.exe`，127.0.0.1:6333；安全软件会拦截原名 `qdrant.exe` 写文件故改名）并由切片 16 接入真实 BGE-M3 1024 维向量（`KbV2LiveStackMySqlTest` 实测），但未配置集合副本与多节点集群，停节点切换 **NOT_MEASURED**。
 5. **Windows 优雅停机排空未实测**：Windows `taskkill /F` 是 `TerminateProcess` 硬杀（演练中的「杀进程宕机」正是用它模拟真实崩溃）；`server.shutdown=graceful` 在 Windows 控制台 `TerminateProcess` 下不会执行 `SIGTERM` 钩子，Linux `systemd` `SIGTERM` 下的在途请求排空时长标 `NOT_MEASURED`。
 6. **外部商业大模型成本未产生**：演练全程使用本地 `tools/ha/fake_model_server.py`，外部厂商 API 支出实测为 0；真实生产模型 token 单价成本无真实外部调用数据，标 `NOT_MEASURED`。
-7. **生产上线状态**：第 5 节演练期间未改生产环境；切片 16–19 的 push、生产库 V92 落库与 8788 重启见仓库提交记录与 `.memory/` 运维记录。
+7. **生产上线状态**：第 5 节演练期间未改生产环境；切片 16–19 的 push、生产库 V92 落库与 8788 重启见仓库提交记录与 `.memory/` 运维记录；切片 20（V93 知识库共享与公开审核）已上线并重启生产 8788，状态与边界见 `.memory/log.md`。

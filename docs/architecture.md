@@ -83,7 +83,7 @@
 - 旧 48 张表不增删改、不重命名；旧系统 `8788` 继续运行至最终切换。迁移工具重跑前只清理 `studio_*` 业务表（绝不动 `studio_flyway_schema_history` 与旧表）。
 - 正式切换验收完成且用户确认后，旧表可统一归档；新表可选择保留 `studio_` 前缀或一次性去前缀。
 - **2026-12-29 终态**：旧系统已退役删除；V61 已清除 `kaoyan` 库内全部 33 张旧表（含旧 `flyway_schema_history`）与 4 张零引用 `z_archive_*` 表。当时保留的 `z_archive_studio_view_bank` / `z_archive_studio_view_question` 已于 **V69 一并删除**（复核确认无任何运行期读取方，历史撤回快照靠 `SnapshotStore.restore` 跳过未知表）。旧表数据清理前全量备份在 `数据备份/专项留档/遗留表清理-20261229/`，V69 删除的 5 张表备份在 `运行数据/kaoyan-studio/backups/表清理-20261230/`。
-- **全新空库初始化**：`backend/src/main/resources/db/init/01-schema.sql`（**V91 基线结构快照**，85 张业务表 + Flyway `BASELINE 91` 记录）与 `02-seed.sql`（内置角色、15 项权限、39 条角色-权限矩阵及 1 条系统参数默认值 `account.cancel.cooling-days=3`）；`V1..V91` 迁移基于旧系统数据演进，空库不要直接从 V1 执行，后续结构变更继续追加 `V92+`。每次新增迁移落地后必须重新导出该快照并同步 baseline 版本号（约定见 `db/init/README.md`）。
+- **全新空库初始化**：`backend/src/main/resources/db/init/01-schema.sql`（**V93 基线结构快照**，87 张业务表 + Flyway `BASELINE 93` 记录）与 `02-seed.sql`（内置角色、15 项权限、39 条角色-权限矩阵及 1 条系统参数默认值 `account.cancel.cooling-days=3`）；`V1..V93` 迁移基于旧系统数据演进，空库不要直接从 V1 执行，后续结构变更继续追加 `V94+`。每次新增迁移落地后必须重新导出该快照并同步 baseline 版本号（约定见 `db/init/README.md`）。
 
 ## 5. 端口与切换策略
 - 新后端开发/验收端口 **8789**（旧 8788 全程不动）；前端 Vite 开发端口 **5188** 代理 `/api` 到 8789。
@@ -158,6 +158,16 @@
 ## 13. OCR 解析（切片 19）
 
 - **独立 OCR 服务**：`tools/kb/ocr_server.py`（RapidOCR ONNX Runtime，`rapidocr_onnxruntime`，venv 在 `运行数据/kaoyan-studio/services/ocr/venv`），`POST /ocr {"imageBase64"}` 返回 `{text, lines[{text,score}], engine, elapsedMs}`，`GET /health`，默认 `127.0.0.1:8091`；启动时预加载引擎；已由 `tools/kb/start-kb-services.ps1` / `stop-kb-services.ps1` 纳入本机服务启停。
-- **Java 适配器**：`KbOcrService`（`kaoyan.kb.ocr.url` 配置；未配置/空图/非 200/异常均抛 `OcrUnavailableException`，上层转 `BizException(503)`）；`KbParseService` 扩展支持图片（png/jpg/jpeg/webp/bmp）走 OCR，扫描 PDF（文字层空白或稀疏）逐页 `PDFRenderer` 150 DPI 渲染为 PNG 后 OCR，输出 `## 第 N 页` 分页正文；空页写「（该页未识别出文字）」；超过 `max-pages`（默认 50）在文首写「部分导入」及未识别页码范围，失败页同样在文首标记，全失败报 400；有文字层的 PDF 仍直接走文字层不调 OCR。
+- **Java 适配器**：`KbOcrService`（`kaoyan.kb.ocr.url` 配置；未配置/空图/非 200/异常均抛 `OcrUnavailableException`，上层转 `BizException(503)`）；`KbParseService` 扩展支持图片（png/jpg/jpeg/webp/bmp）走 OCR，扫描 PDF（文字层空白或稀疏）逐页 `PDFRenderer` 150 DPI 渲染为 PNG 后 OCR，输出 `## 第 N 页` 分页正文；空页写「（该页未识别出文字）」；超过 `max-pages`（默认 300）在文首写「部分导入」及未识别页码范围，失败页同样在文首标记，全失败报 400；有文字层的 PDF 仍直接走文字层不调 OCR。
 - **真实实测**：真实 OCR 服务 + 生成的中文试题图片识别出两行文字（置信度 0.9994 / 0.9547，耗时约 1.5 s）；`KbOcrParseTest` 6 例通过（JDK HttpServer 协议桩：图片 OCR、未配置报错含 OCR、OCR 500 转 503、2 页空白 PDF 分页正文且调 2 次、`maxPages=1` 的 3 页 PDF 标「部分导入」与「第 2–3 页」且只调 1 次、有文字层 PDF 不调 OCR）。
-- **边界（未实现）**：OCR 未做版面分析（表格/公式/多栏位置恢复）；未接 `KbService.upload` 全链路 E2E（异步解析池路径未直接测）；扫描 PDF 超过 `max-pages` 的后续页不识别，仅标记缺失范围；OCR 服务与 BGE-M3 同为单进程串行。
+- **边界（未实现）**：OCR 未做版面分析（表格/公式/多栏位置恢复）；扫描 PDF 超过 `max-pages` 的后续页不识别，仅标记缺失范围（切片 20 已把默认上限调到 300 页并在正文标记缺失范围）；OCR 服务与 BGE-M3 同为单进程串行。
+
+## 19. 知识库大修与多用户协同（切片 20，V93）
+
+- **V93 迁移**：新增 `studio_kb_share`（doc_id、grantee_type=USER/ROLE、grantee_id、permission=READ/WRITE、created_by，唯一键 uk_kb_share(doc_id,grantee_type,grantee_id)，索引 idx_kb_share_grantee）与 `studio_kb_publish_request`（公开申请与审核留痕，state=PENDING/APPROVED/REJECTED，idx_kb_publish_doc/idx_kb_publish_state），共新增 2 表；`01-schema.sql` 快照同步为 BASELINE 93（87 张业务表）。
+- **多用户协同**：`KbShareService` 提供按用户/角色共享（READ/WRITE，可撤销，UPSERT 幂等）、仅所有者可管理、公开申请与内容管理员（content:write）/系统管理员审核。审批通过时 scope 改 SYSTEM，清理旧版本/分块/向量/索引任务并把 `active_revision_id` 置空，按文档所有者入队 UPSERT 重建带 SYSTEM 载荷的新版本。共享可见性贯穿 `KbService` 列表/详情/概览（scope=shared）、`HybridRetriever` 关键词 SQL、`LocalVectorIndexGateway` 与 `QdrantVectorIndexGateway` 权限 filter、`KbSearchService`、`KbCitationService.open`（每次打开重新按当前共享关系鉴权，撤销后旧引用即 403）。
+- **解析可用性与恢复**：`KbService` 解析池改为 2 线程 + 有界队列 64（拒绝时文档标 FAILED 并返回 503）；上传/新建/编辑/重新解析在 `reindexDoc` 末尾统一向 V2 outbox 入队 UPSERT（此前只写 V1 分块，Qdrant 永远没有新文档）；`reparse` 对 UPLOAD 文档重新读取 `studio_sys_file` 原文件走完整解析链路（防目录穿越、≤100MB），粘贴文档退回正文重切块；`KbParseService.pdf` 保留 `## 第 N 页` 页码，扫描件 OCR 默认上限 300 页；启动时 `KbIndexStartupReconciler` 恢复卡在 PARSING 的上传文档、在 OCR 已启用时自动重试因「几乎没有可提取的文字层 / 未启用 OCR」失败的文档，并后台重建缺失 content_md 或 active_revision 的业务自动索引（题目/笔记/学习画像，使用临时合成主体，不依赖登录会话）。
+- **大文件不静默截断**：超过 1,500,000 字符的文档在文首写入「> 部分导入：原文共 X 字符，超出单文档上限 1500000 字符；仅导入第 1–1500000 字符，缺失范围：第 1500001–X 字符。」，前端识别该标记并显示「部分导入」醒目标注。
+- **前端可见入口**：文档库新增「共享给我」范围、文件选择支持 png/jpg/jpeg/webp/bmp、共享弹窗（用户/角色、只读/可写、撤销）、普通用户「申请公开」、失败文档「重新解析原文件」、部分导入提示；公共知识治理新增 AI 索引与解析状态卡（向量模型、向量网关可用性、OCR 开关、文档/任务计数）、kb:sync 权限下的「全量重建索引」（含业务自动索引）与公开申请审核列表；AI 工坊（system:admin）新增「离线评测」（运行 OFFLINE_SUITE 七场景套件、历史记录与详情）与「灰度与回滚」（提示词槽位版本列表、金丝雀比例/白名单、停止灰度、切换激活与回滚，以及 Embedding/检索策略/能力 Schema 盘点）；后端配套新增 `GET /api/ai/v2/rollout/prompt/{slotKey}/versions`。
+- **完成标准实测**：`KbShareVisibilityMySqlTest` 3 例（13307 沙箱：共享授权/撤销贯穿列表、混合检索、Local/Qdrant 向量网关与引用重新鉴权；公开申请审核后按所有者入队重建 SYSTEM 版本；1,500,000+ 字符文档标记部分导入与缺失范围）；`V93FlywayMigrationTest` 2 例；前端 `vue-tsc --noEmit` 与 `npm run build` 通过。
+- **边界（未实现）**：P2 跨机双节点、Qdrant 集群副本、MySQL 自动切换、Spring Session 会话本体未做；真实大模型输出的主观判分/AI 精讲量化仍需冻结模型输出（离线套件标 NOT_MEASURED）；模型/Embedding/检索策略/能力 Schema 仍无请求级灰度；OCR 无版面分析；上传仍受 100MB 文件与单文档字符上限约束（超限已显式标记部分导入）；业务自动索引的启动重建需在生产环境以真实题目/笔记数据验证。

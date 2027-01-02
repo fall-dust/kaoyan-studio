@@ -29,10 +29,15 @@ public class KbV2Controller {
     private final KbRevisionService revisions;
     private final EmbeddingService embedding;
     private final JdbcTemplate jdbc;
+    private final KbBusinessSourceService business;
+    private final com.kaoyan.studio.modules.kb.KbParseService parseService;
+    private final VectorIndexGatewayRouter vectorGateway;
 
     public KbV2Controller(HybridRetriever retriever, KbCitationService citations, KbOutboxService outbox,
                           KbIndexWorker worker, KbRevisionService revisions, EmbeddingService embedding,
-                          JdbcTemplate jdbc) {
+                          JdbcTemplate jdbc, KbBusinessSourceService business,
+                          com.kaoyan.studio.modules.kb.KbParseService parseService,
+                          VectorIndexGatewayRouter vectorGateway) {
         this.retriever = retriever;
         this.citations = citations;
         this.outbox = outbox;
@@ -40,6 +45,9 @@ public class KbV2Controller {
         this.revisions = revisions;
         this.embedding = embedding;
         this.jdbc = jdbc;
+        this.business = business;
+        this.parseService = parseService;
+        this.vectorGateway = vectorGateway;
     }
 
     /** 混合检索：返回 retrievalId、[K1]… 引用与明确的知识状态/降级说明。 */
@@ -109,6 +117,14 @@ public class KbV2Controller {
     @PreAuthorize("hasAuthority('kb:sync')")
     public ApiResult<?> reindex(@RequestBody(required = false) Map<String, Object> body) {
         int max = body == null || body.get("max") == null ? 200 : Math.min(2000, Math.max(1, Integer.parseInt(String.valueOf(body.get("max")))));
+        boolean includeBusiness = body == null || body.get("includeBusiness") == null
+                || !Boolean.FALSE.equals(body.get("includeBusiness"));
+        int businessQueued = 0;
+        if (includeBusiness) {
+            // 切片 20：先把全部用户的题目/笔记/画像自动索引重新物化（历史上它们的 content_md 为空、从未进入 V2），
+            // 再统一走下面的向量重建；单用户/单类型失败不影响其余重建。
+            businessQueued = business.enqueueAllUsersBusinessSources().size();
+        }
         List<Map<String, Object>> docs = jdbc.queryForList(
                 "SELECT id, uid, content_hash, content_md FROM studio_kb_document WHERE delete_state='NORMAL' "
                         + "AND content_md IS NOT NULL AND content_md<>'' ORDER BY id LIMIT ?", max);
@@ -125,7 +141,41 @@ public class KbV2Controller {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("embeddingModel", embedding.model());
         out.put("queued", queued);
+        out.put("businessQueued", businessQueued);
         out.put("workerTick", worker.tick().toMap());
+        return ApiResult.ok(out);
+    }
+
+    /** 知识库运行状态（供系统治理页展示与排障）：向量网关、Embedding、OCR 是否就绪，以及索引覆盖情况。 */
+    @GetMapping("/status")
+    public ApiResult<?> status() {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("embeddingModel", embedding.model());
+        out.put("vectorGateway", vectorGateway.name());
+        boolean vectorAvailable;
+        try {
+            vectorAvailable = vectorGateway.available();
+        } catch (Exception e) {
+            vectorAvailable = false;
+        }
+        out.put("vectorAvailable", vectorAvailable);
+        out.put("ocrEnabled", parseService.ocrEnabled());
+        try {
+            out.put("docsActive", jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM studio_kb_document WHERE delete_state='NORMAL' AND active_revision_id IS NOT NULL", Long.class));
+            out.put("docsReady", jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM studio_kb_document WHERE delete_state='NORMAL' AND status='READY'", Long.class));
+            out.put("docsFailed", jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM studio_kb_document WHERE delete_state='NORMAL' AND status='FAILED'", Long.class));
+            out.put("docsParsing", jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM studio_kb_document WHERE delete_state='NORMAL' AND status='PARSING'", Long.class));
+            out.put("jobsPending", jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM studio_kb_index_job WHERE state IN ('PENDING','RUNNING')", Long.class));
+            out.put("jobsDegraded", jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM studio_kb_index_job WHERE state='FAILED' OR (state='RUNNING' AND error_msg IS NOT NULL)", Long.class));
+        } catch (Exception e) {
+            out.put("countsError", e.getMessage());
+        }
         return ApiResult.ok(out);
     }
 
@@ -163,7 +213,8 @@ public class KbV2Controller {
         if (rows.isEmpty()) throw new BizException(404, "文档不存在或已彻底删除");
         Map<String, Object> r = rows.get(0);
         boolean owner = Objects.equals(r.get("uid") == null ? null : String.valueOf(r.get("uid")), uid);
-        if (!owner && !has("content:write")) throw new BizException(403, "只能操作本人的知识文档（公共知识需 content:write）");
+        boolean sharedWrite = !owner && com.kaoyan.studio.modules.kb.KbShareService.writableSharedDocIds(jdbc, uid).contains(docId);
+        if (!owner && !sharedWrite && !has("content:write")) throw new BizException(403, "只能操作本人的知识文档或获授可写共享的文档（公共知识需 content:write）");
     }
 
     private boolean has(String code) {

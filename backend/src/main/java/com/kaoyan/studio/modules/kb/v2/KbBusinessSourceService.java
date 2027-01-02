@@ -1,6 +1,10 @@
 package com.kaoyan.studio.modules.kb.v2;
 
 import com.kaoyan.studio.modules.kb.KbSourceExtractor;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContext;
+import org.springframework.security.core.context.SecurityContextHolder;
+import com.kaoyan.studio.security.StudioPrincipal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -121,6 +125,66 @@ public class KbBusinessSourceService {
             long id = enqueueCurrentUser(uid, t);
             if (id > 0) events.add(id);
         }
+        return events;
+    }
+
+    /**
+     * 切片 20：为指定用户重建全部业务来源（在无登录上下文的后台/启动线程中临时注入该用户的合成身份，
+     * 使 OwnershipGuard 的「只索引本人可读题目」口径保持不变）。返回产生的事件 id 列表。
+     */
+    public List<Long> enqueueAllForUser(String uid) {
+        if (uid == null || uid.isBlank()) return List.of();
+        SecurityContext previous = SecurityContextHolder.getContext();
+        List<Long> events = new ArrayList<>();
+        try {
+            StudioPrincipal principal = new StudioPrincipal(uid, "system-rebuild", "business-rebuild", "",
+                    true, List.of("study:self", "library:own", "kb:read", "kb:write"));
+            SecurityContext temp = SecurityContextHolder.createEmptyContext();
+            temp.setAuthentication(new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()));
+            SecurityContextHolder.setContext(temp);
+            for (String t : List.of(TYPE_QUESTION, TYPE_NOTE, TYPE_STATS)) {
+                long id = enqueueCurrentUser(uid, t);
+                if (id > 0) events.add(id);
+            }
+        } catch (Exception e) {
+            log.warn("后台重建业务来源失败 uid={} err={}", uid, e.toString());
+        } finally {
+            SecurityContextHolder.setContext(previous);
+        }
+        return events;
+    }
+
+    /**
+     * 全量重建所有用户的业务来源（管理员调用 / 启动对账）：包括历史上未物化 content_md、
+     * 或尚未进入 V2 激活版本（active_revision_id 为空）的自动索引文档。
+     */
+    public List<Long> enqueueAllUsersBusinessSources() {
+        List<String> uids;
+        try {
+            uids = jdbc.queryForList(
+                    "SELECT DISTINCT uid FROM studio_kb_document WHERE source_type='BUSINESS' AND delete_state='NORMAL' AND uid IS NOT NULL",
+                    String.class);
+        } catch (Exception e) {
+            return List.of();
+        }
+        List<Long> events = new ArrayList<>();
+        for (String uid : uids) events.addAll(enqueueAllForUser(uid));
+        return events;
+    }
+
+    /** 启动对账用：只挑「业务自动索引文档正文为空或没有 V2 激活版本」的用户重建，避免每次启动全量重渲染。 */
+    public List<Long> reconcileMissingBusinessDocs() {
+        List<String> uids;
+        try {
+            uids = jdbc.queryForList(
+                    "SELECT DISTINCT uid FROM studio_kb_document WHERE source_type='BUSINESS' AND delete_state='NORMAL' "
+                            + "AND uid IS NOT NULL AND (content_md IS NULL OR content_md='' OR active_revision_id IS NULL)",
+                    String.class);
+        } catch (Exception e) {
+            return List.of();
+        }
+        List<Long> events = new ArrayList<>();
+        for (String uid : uids) events.addAll(enqueueAllForUser(uid));
         return events;
     }
 }

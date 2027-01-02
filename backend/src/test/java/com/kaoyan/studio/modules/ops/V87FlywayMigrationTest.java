@@ -143,6 +143,7 @@ st.execute("ALTER TABLE studio_ai_chat_session DROP INDEX idx_acs_stream_lease, 
                         + "DROP COLUMN invalidated_at, DROP COLUMN invalid_reason");
                                 MigrationBaselineSupport.stripV91(st);
         MigrationBaselineSupport.stripV92(st);
+                MigrationBaselineSupport.stripV93(st);
                                 st.execute("UPDATE studio_flyway_schema_history SET version='86' WHERE installed_rank=1");
             }
             flyway(db).migrate();

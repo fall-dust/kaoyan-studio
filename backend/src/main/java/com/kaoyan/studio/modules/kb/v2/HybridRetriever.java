@@ -59,9 +59,16 @@ public class HybridRetriever {
         }
     }
 
-    private static final String VISIBLE = " d.status='READY' AND d.delete_state='NORMAL' "
-            + "AND (d.scope_type='SYSTEM' OR d.uid=?) "
-            + "AND (c.revision_id IS NULL OR c.revision_id=d.active_revision_id) ";
+    /** 可见性 SQL：公共 OR 本人 OR 被共享（切片 20），分享的文档 id 来自服务端 studio_kb_share，绝不信任客户端。 */
+    private static String visibleSql(Set<Long> sharedDocIds) {
+        StringBuilder sb = new StringBuilder(" d.status='READY' AND d.delete_state='NORMAL' "
+                + "AND (d.scope_type='SYSTEM' OR d.uid=? ");
+        if (sharedDocIds != null && !sharedDocIds.isEmpty()) {
+            sb.append("OR d.id IN (").append(String.join(",", sharedDocIds.stream().map(String::valueOf).toList())).append(") ");
+        }
+        sb.append(") AND (c.revision_id IS NULL OR c.revision_id=d.active_revision_id) ");
+        return sb.toString();
+    }
 
     private final JdbcTemplate jdbc;
     private final VectorIndexGateway vector;
@@ -84,11 +91,17 @@ public class HybridRetriever {
         String q = req.query() == null ? "" : req.query().trim();
         if (q.isEmpty()) return new Result(KnowledgeStatus.NO_EVIDENCE, null, List.of(), vector.name(), null);
 
+        Set<Long> sharedDocIds = new LinkedHashSet<>();
+        try {
+            sharedDocIds.addAll(com.kaoyan.studio.modules.kb.KbShareService.sharedDocIds(jdbc, req.uid()));
+        } catch (Exception ignored) {
+        }
+
         // 1) 关键词候选：权限、软删除、激活版本条件全部下推到 SQL
         List<Long> lexical = new ArrayList<>();
         boolean lexicalOk = true;
         try {
-            lexical.addAll(lexicalCandidates(req, q, lim * 3));
+            lexical.addAll(lexicalCandidates(req, q, lim * 3, sharedDocIds));
         } catch (Exception e) {
             lexicalOk = false;
         }
@@ -104,7 +117,7 @@ public class HybridRetriever {
                 Set<Long> active = activeRevisions();
                 float[] qv = embedding.embed(q);
                 VectorIndexGateway.VectorQuery vq = new VectorIndexGateway.VectorQuery(
-                        req.uid(), qv, req.subsystemId(), active, true);
+                        req.uid(), qv, req.subsystemId(), active, true, sharedDocIds);
                 for (VectorIndexGateway.VectorHit h : vector.search(vq, lim * 3)) semantic.add(h.chunkId());
                 vectorOk = true;
             }
@@ -120,7 +133,7 @@ public class HybridRetriever {
         // 3) RRF 融合 + 去重，再按权限重取正文（防止任何一路混入越权 id）
         Map<Long, Double> fused = RrfFusion.fuse(lexical, semantic, RrfFusion.DEFAULT_K);
         List<Long> ordered = new ArrayList<>(fused.keySet());
-        List<Hit> hits = loadHits(req, ordered, fused, q, lim);
+        List<Hit> hits = loadHits(req, ordered, fused, q, lim, sharedDocIds);
 
         KnowledgeStatus status = !vectorOk ? KnowledgeStatus.DEGRADED_LEXICAL
                 : hits.isEmpty() ? KnowledgeStatus.NO_EVIDENCE : KnowledgeStatus.READY;
@@ -135,7 +148,7 @@ public class HybridRetriever {
         return new Result(status, retrievalId, hits, vector.name(), vectorOk ? null : degradation);
     }
 
-    private List<Long> lexicalCandidates(Request req, String q, int lim) {
+    private List<Long> lexicalCandidates(Request req, String q, int lim, Set<Long> sharedDocIds) {
         String scopeCond = switch (req.scope() == null ? "all" : req.scope().toLowerCase()) {
             case "doc" -> " AND c.meta_json IS NULL ";
             case "question" -> " AND JSON_UNQUOTE(JSON_EXTRACT(c.meta_json,'$.refType'))='QUESTION' ";
@@ -148,7 +161,7 @@ public class HybridRetriever {
             try {
                 for (Map<String, Object> r : jdbc.queryForList(
                         "SELECT c.id AS chunkId FROM studio_kb_chunk c JOIN studio_kb_document d ON d.id=c.doc_id "
-                                + "WHERE " + VISIBLE + "AND MATCH(c.heading,c.text) AGAINST (? IN NATURAL LANGUAGE MODE)"
+                                + "WHERE " + visibleSql(sharedDocIds) + "AND MATCH(c.heading,c.text) AGAINST (? IN NATURAL LANGUAGE MODE)"
                                 + scopeCond + subCond + " ORDER BY MATCH(c.heading,c.text) AGAINST (? IN NATURAL LANGUAGE MODE) DESC, c.id DESC LIMIT ?",
                         req.uid(), q, q, lim)) {
                     ids.add(((Number) r.get("chunkId")).longValue());
@@ -161,7 +174,7 @@ public class HybridRetriever {
             String like = "%" + q + "%";
             for (Map<String, Object> r : jdbc.queryForList(
                     "SELECT c.id AS chunkId FROM studio_kb_chunk c JOIN studio_kb_document d ON d.id=c.doc_id "
-                            + "WHERE " + VISIBLE + "AND (c.text LIKE ? OR c.heading LIKE ?)" + scopeCond + subCond
+                            + "WHERE " + visibleSql(sharedDocIds) + "AND (c.text LIKE ? OR c.heading LIKE ?)" + scopeCond + subCond
                             + " ORDER BY LENGTH(c.text) ASC, c.id DESC LIMIT ?",
                     req.uid(), like, like, lim)) {
                 ids.add(((Number) r.get("chunkId")).longValue());
@@ -181,7 +194,7 @@ public class HybridRetriever {
         return ids;
     }
 
-    private List<Hit> loadHits(Request req, List<Long> ordered, Map<Long, Double> fused, String q, int lim) {
+    private List<Hit> loadHits(Request req, List<Long> ordered, Map<Long, Double> fused, String q, int lim, Set<Long> sharedDocIds) {
         if (ordered.isEmpty()) return List.of();
         String placeholders = String.join(",", ordered.stream().map(x -> "?").toList());
         List<Object> args = new ArrayList<>();
@@ -195,7 +208,7 @@ public class HybridRetriever {
                         + "JSON_UNQUOTE(JSON_EXTRACT(c.meta_json,'$.refId')) AS refId, "
                         + "JSON_UNQUOTE(JSON_EXTRACT(c.meta_json,'$.refName')) AS refName "
                         + "FROM studio_kb_chunk c JOIN studio_kb_document d ON d.id=c.doc_id "
-                        + "WHERE " + VISIBLE + "AND c.id IN (" + placeholders + ")", args.toArray())) {
+                        + "WHERE " + visibleSql(sharedDocIds) + "AND c.id IN (" + placeholders + ")", args.toArray())) {
             byId.put(((Number) r.get("chunkId")).longValue(), r);
         }
         List<Hit> out = new ArrayList<>();

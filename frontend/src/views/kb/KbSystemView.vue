@@ -2,8 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { NButton, NInput, NSpin, useMessage, useDialog } from 'naive-ui'
-import { RefreshCw, ShieldCheck, Trash2 } from '@lucide/vue'
-import { kbApi } from '@/api'
+import { RefreshCw, ShieldCheck, Trash2, DatabaseBackup, Check, X } from '@lucide/vue'
+import { kbApi, kbV2Api } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import AppEmpty from '@/components/AppEmpty.vue'
 import KbHeader from './KbHeader.vue'
@@ -18,12 +18,54 @@ const message = useMessage()
 const dialog = useDialog()
 const auth = useAuthStore()
 
-const canWrite = computed(() => (auth.user?.permissions || []).includes('content:write'))
+const perms = computed(() => auth.user?.permissions || [])
+const canWrite = computed(() => perms.value.includes('content:write') || perms.value.includes('system:admin'))
+const canSync = computed(() => perms.value.includes('kb:sync') || perms.value.includes('system:admin'))
 const docs = ref<any[]>([])
 const total = ref(0)
 const loading = ref(false)
 const keyword = ref('')
 const stats = ref<any>({})
+// 切片 20：AI 索引/解析健康状态 + 公开申请审核
+const v2Status = ref<any>(null)
+const statusLoading = ref(false)
+const reindexing = ref(false)
+const requests = ref<any[]>([])
+const requestsLoading = ref(false)
+
+async function loadStatus() {
+  statusLoading.value = true
+  try { v2Status.value = await kbV2Api.status() } catch { /* 状态卡失败不影响治理清单 */ }
+  finally { statusLoading.value = false }
+}
+
+async function loadRequests() {
+  if (!canWrite.value) { requests.value = []; return }
+  requestsLoading.value = true
+  try { requests.value = (await kbApi.publishRequests('PENDING'))?.items || [] }
+  catch { requests.value = [] } finally { requestsLoading.value = false }
+}
+
+async function reindexAll() {
+  reindexing.value = true
+  try {
+    const r = await kbV2Api.reindex(true)
+    message.success(`已排队全量重建：知识文档 ${r?.queued ?? 0} 篇，业务自动索引 ${r?.businessQueued ?? 0} 项；后台 Worker 处理中（向量模型 ${r?.embeddingModel || '—'}）`)
+    await loadStatus()
+  } catch (e: any) {
+    message.error(e?.message || '全量重建失败')
+  } finally { reindexing.value = false }
+}
+
+async function review(r: any, approve: boolean) {
+  try {
+    await kbApi.reviewPublish(Number(r.id), approve)
+    message.success(approve ? `已通过《${r.docTitle || r.docId}》，将重建为全站公共知识` : `已驳回《${r.docTitle || r.docId}》`)
+    await Promise.all([loadRequests(), loadStatus()])
+  } catch (e: any) {
+    message.error(e?.message || '审核失败')
+  }
+}
 
 async function load() {
   loading.value = true
@@ -35,6 +77,7 @@ async function load() {
     docs.value = res?.items || []
     total.value = res?.total || 0
     stats.value = ov || {}
+    await Promise.all([loadStatus(), loadRequests()])
   } catch (e: any) {
     message.error(e?.message || '公共知识加载失败')
   } finally {
@@ -45,10 +88,11 @@ async function load() {
 async function reparse(d: any) {
   try {
     const r = normalizeDoc(await kbApi.reparse(d.id))
-    message.success(`《${r?.title || d.title}》已重建 ${r?.chunkCount ?? 0} 个分块`)
+    if (r?.status === 'PARSING') message.success(`《${r?.title || d.title}》已重新提交后台解析（读取原文件，扫描版走 OCR）`)
+    else message.success(`《${r?.title || d.title}》已重新解析 ${r?.chunkCount ?? 0} 个分块`)
     await load()
   } catch (e: any) {
-    message.error(e?.message || '重建失败')
+    message.error(e?.message || '重新解析失败')
   }
 }
 
@@ -87,6 +131,9 @@ onMounted(load)
         v-model:value="keyword" size="small" placeholder="搜索标题或正文" clearable
         style="width: 190px" @keyup.enter="load"
       />
+      <NButton v-if="canSync" size="small" secondary :loading="reindexing" @click="reindexAll">
+        <template #icon><DatabaseBackup :size="14" /></template>全量重建索引
+      </NButton>
       <NButton size="small" secondary :loading="loading" @click="load">
         <template #icon><RefreshCw :size="14" /></template>刷新
       </NButton>
@@ -108,6 +155,55 @@ onMounted(load)
         <ShieldCheck :size="14" />
         <span v-if="canWrite">你是内容管理员，可以下架或重建任意公共知识文档。</span>
         <span v-else>当前账号只读：可以浏览与重建，但下架需要内容管理员权限（content:write）。</span>
+      </div>
+    </section>
+
+    <!-- AI 索引与解析健康状态（切片 20）：embedding / 向量网关 / OCR / 文档与队列计数 -->
+    <section class="health ks-rise">
+      <header class="health-head">
+        <h2 class="kbx-panel-title"><DatabaseBackup :size="15" />AI 索引与解析状态</h2>
+        <NButton text size="tiny" :loading="statusLoading" @click="loadStatus">刷新状态</NButton>
+      </header>
+      <NSpin :show="statusLoading">
+        <div v-if="v2Status" class="health-grid">
+          <div class="h-item"><span>向量模型</span><b>{{ v2Status.embeddingModel || '—' }}</b></div>
+          <div class="h-item">
+            <span>向量网关</span>
+            <b>{{ v2Status.vectorGateway || '—' }}<em :class="v2Status.vectorAvailable ? 'ok' : 'bad'">{{ v2Status.vectorAvailable ? '可用' : '不可用' }}</em></b>
+          </div>
+          <div class="h-item">
+            <span>扫描件 OCR</span>
+            <b><em :class="v2Status.ocrEnabled ? 'ok' : 'bad'">{{ v2Status.ocrEnabled ? '已启用' : '未启用' }}</em></b>
+          </div>
+          <div class="h-item"><span>激活索引</span><b>{{ fmtNum(v2Status.docsActive) }}<em>篇</em></b></div>
+          <div class="h-item"><span>就绪</span><b>{{ fmtNum(v2Status.docsReady) }}<em>篇</em></b></div>
+          <div class="h-item"><span>解析中</span><b>{{ fmtNum(v2Status.docsParsing) }}<em>篇</em></b></div>
+          <div class="h-item"><span>解析失败</span><b :class="{ bad: Number(v2Status.docsFailed) > 0 }">{{ fmtNum(v2Status.docsFailed) }}<em>篇</em></b></div>
+          <div class="h-item"><span>索引任务</span><b>{{ fmtNum(v2Status.jobsPending) }}<em>待处理</em> · {{ fmtNum(v2Status.jobsDegraded) }}<em>降级</em></b></div>
+        </div>
+        <p v-else class="health-empty">暂无状态数据（需要 kb:read 权限与后端 /api/kb/v2/status 接口）</p>
+      </NSpin>
+    </section>
+
+    <!-- 公开申请审核：普通用户提交，内容管理员通过/驳回 -->
+    <section v-if="canWrite && (requests.length || requestsLoading)" class="kbx-panel reqs">
+      <header class="kbx-panel-head">
+        <h2 class="kbx-panel-title"><ShieldCheck :size="15" />公开申请审核</h2>
+        <span class="kbx-panel-sub">共 {{ requests.length }} 条待审核</span>
+      </header>
+      <div class="rows">
+        <article v-for="r in requests" :key="r.id" class="req-row">
+          <div class="req-main">
+            <strong>{{ r.docTitle || `文档 #${r.docId}` }}</strong>
+            <em>申请人 {{ r.requestedBy || '—' }} · {{ fmtTime(r.createdAt) }}<template v-if="r.note"> · 说明：{{ r.note }}</template></em>
+          </div>
+          <NButton size="tiny" type="primary" secondary @click="review(r, true)">
+            <template #icon><Check :size="12" /></template>通过
+          </NButton>
+          <NButton size="tiny" secondary @click="review(r, false)">
+            <template #icon><X :size="12" /></template>驳回
+          </NButton>
+        </article>
       </div>
     </section>
 
@@ -164,6 +260,25 @@ onMounted(load)
 .sum-note svg { flex: none; color: var(--nav-accent); opacity: .8; }
 
 .list { overflow: hidden; }
+.health {
+  margin-top: 12px; padding: 12px 16px 14px; background: var(--paper-card);
+  border: 1px solid var(--border-soft); border-radius: var(--radius-md); box-shadow: var(--elev-1);
+}
+.health-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.health-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px 14px; }
+.h-item { display: flex; flex-direction: column; gap: 2px; padding: 7px 10px; background: var(--paper-bg-soft); border: 1px solid var(--border-soft); border-radius: var(--radius-xs); min-width: 0; }
+.h-item span { font-size: 10.5px; color: var(--ink-muted); }
+.h-item b { font-size: 13px; font-weight: 600; color: var(--ink-primary); display: flex; align-items: baseline; gap: 4px; flex-wrap: wrap; word-break: break-all; }
+.h-item b em { font-style: normal; font-size: 10.5px; font-weight: 500; color: var(--ink-muted); }
+.h-item b em.ok { color: var(--brand); }
+.h-item b em.bad, .h-item b.bad { color: var(--st-wrong-text); }
+.health-empty { margin: 4px 0 0; font-size: 11.5px; color: var(--ink-muted); }
+.reqs { margin-top: 12px; }
+.req-row { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--border-soft); }
+.req-row:last-child { border-bottom: 0; }
+.req-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.req-main strong { font-size: 13px; font-weight: 500; color: var(--ink-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.req-main em { font-style: normal; font-size: 11px; color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rows { display: flex; flex-direction: column; }
 .row {
   display: grid; grid-template-columns: 34px minmax(0, 1fr) 66px 92px 88px auto;

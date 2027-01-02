@@ -134,6 +134,7 @@ class V90FlywayMigrationTest {
                         + "DROP COLUMN invalidated_at, DROP COLUMN invalid_reason");
                 MigrationBaselineSupport.stripV91(st);
         MigrationBaselineSupport.stripV92(st);
+                MigrationBaselineSupport.stripV93(st);
                 st.execute("UPDATE studio_flyway_schema_history SET version='89' WHERE installed_rank=1");
             }
             flyway(db).migrate();

@@ -57,6 +57,16 @@ public class AiRolloutController {
         return ApiResult.ok(rollout.switchPromptPointer(slotKey, versionId, action, operatorUid()));
     }
 
+    /** 灰度/切换需要选择目标版本：列出该提示词槽位的全部版本（管理端专用，只读）。 */
+    @GetMapping("/prompt/{slotKey}/versions")
+    public ApiResult<?> versions(@PathVariable String slotKey) {
+        return ApiResult.ok(Map.of("items", jdbc.queryForList(
+                "SELECT v.id, v.version_no AS versionNo, v.note, v.created_by AS createdBy, v.created_at AS createdAt, "
+                        + "CASE WHEN v.id=p.current_version_id THEN 1 ELSE 0 END AS active "
+                        + "FROM studio_ai_prompt p JOIN studio_ai_prompt_version v ON v.prompt_id=p.id "
+                        + "WHERE p.slot_key=? ORDER BY v.version_no DESC, v.id DESC", slotKey)));
+    }
+
     private String operatorUid() {
         var p = com.kaoyan.studio.common.CurrentUser.principalOrNull();
         return p == null ? null : p.getUid();

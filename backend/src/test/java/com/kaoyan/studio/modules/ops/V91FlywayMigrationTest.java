@@ -127,6 +127,7 @@ class V91FlywayMigrationTest {
                         + "DROP COLUMN retrieval_id, DROP COLUMN retrieval_degraded, DROP COLUMN retrieval_reason, "
                         + "DROP COLUMN citation_count, DROP COLUMN citation_refs, DROP COLUMN active_revision");
                 MigrationBaselineSupport.stripV92(st);
+                MigrationBaselineSupport.stripV93(st);
                 st.execute("UPDATE studio_flyway_schema_history SET version='90' WHERE installed_rank=1");
             }
             flyway(db).migrate();

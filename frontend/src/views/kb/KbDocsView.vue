@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NButton, NInput, NModal, NSelect, NSpin, NSwitch, useMessage, useDialog } from 'naive-ui'
 import {
-  ChevronRight, FileText, FolderInput, FolderPlus, ListTree, Pencil, Plus, RefreshCw, Search, Trash2, Upload,
+  ChevronRight, FileText, FolderInput, FolderPlus, ListTree, Pencil, Plus, RefreshCw, Search, Share2, Trash2, Upload,
 } from '@lucide/vue'
 import { kbApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
@@ -29,7 +29,7 @@ const asPublic = ref(false)
 const loading = ref(false)
 const docs = ref<any[]>([])
 const total = ref(0)
-const scope = ref<'all' | 'mine' | 'system'>('all')
+const scope = ref<'all' | 'mine' | 'system' | 'shared'>('all')
 const keyword = ref('')
 const searching = computed(() => !!keyword.value.trim())
 
@@ -102,13 +102,14 @@ const dropTarget = ref<number | 'root' | null>(null)
 
 /** 后端按「本目录 + 全部子目录」返回，这里只保留直属文档，子文件夹单独成行，和资源管理器一致 */
 const directDocs = computed(() => {
-  if (searching.value) return docs.value
+  // 共享给我 / 搜索结果不分文件夹归属，整批展示，避免文档落在别人的目录树里被过滤掉
+  if (searching.value || scope.value === 'shared') return docs.value
   const cur = Number(selectedFolderId.value || 0)
   return docs.value.filter(d => Number(d.folderId || 0) === cur)
 })
 
 const childFolders = computed(() => {
-  if (searching.value) return []
+  if (searching.value || scope.value === 'shared') return []
   const cur = Number(selectedFolderId.value || 0)
   return folders.value.filter(f => Number(f.parentId || 0) === cur)
 })
@@ -431,12 +432,113 @@ async function reparseDoc(d: any) {
     const r = normalizeDoc(await kbApi.reparse(Number(d.id)))
     if (Number(current.value?.id) === Number(d.id)) {
       current.value = r
-      chunks.value = await kbApi.chunks(Number(d.id))
+      chunks.value = await kbApi.chunks(Number(d.id)).catch(() => [])
     }
     await loadList()
-    message.success(`已重建 ${r.chunkCount} 个分块`)
+    if (r?.status === 'PARSING') {
+      message.success('已重新提交解析：将读取服务器保存的原文件（扫描版 PDF/图片会走 OCR），稍候自动刷新')
+      startPoll()
+    } else {
+      message.success(`已重新解析，生成 ${r?.chunkCount ?? 0} 个分块`)
+    }
   } catch (e: any) {
-    message.error(e?.message || '重建失败')
+    message.error(e?.message || '重新解析失败')
+  }
+}
+
+/* ================= 多用户协同：共享给我 / 共享授权 / 申请公开（切片 20） ================= */
+const currentShared = computed(() => !!current.value && !current.value.mine && current.value.scopeType !== 'SYSTEM')
+const partialImport = computed(() => String(current.value?.contentMd || '').startsWith('> 部分导入'))
+
+const shareModal = ref(false)
+const shareTarget = ref<any>(null)
+const shareList = ref<any[]>([])
+const shareOptions = ref<{ roles: any[]; users: any[] }>({ roles: [], users: [] })
+const shareLoading = ref(false)
+const shareSaving = ref(false)
+const shareForm = ref<{ granteeType: 'USER' | 'ROLE'; granteeId: string; permission: 'READ' | 'WRITE' }>({
+  granteeType: 'USER', granteeId: '', permission: 'READ',
+})
+
+const shareUserOptions = computed(() => (shareOptions.value.users || []).map((u: any) => ({
+  label: `${u.displayName || u.username}（${u.username}）`, value: String(u.uid),
+})))
+const shareRoleOptions = computed(() => (shareOptions.value.roles || []).map((r: any) => ({
+  label: `${r.name || r.code}（${r.code}）`, value: String(r.code),
+})))
+
+async function openShare(d: any) {
+  shareTarget.value = d
+  shareForm.value = { granteeType: 'USER', granteeId: '', permission: 'READ' }
+  shareModal.value = true
+  shareLoading.value = true
+  try {
+    const [opts, res] = await Promise.all([kbApi.shareOptions(), kbApi.shares(Number(d.id))])
+    shareOptions.value = opts || { roles: [], users: [] }
+    shareList.value = res?.items || []
+  } catch (e: any) {
+    message.error(e?.message || '共享信息加载失败')
+  } finally {
+    shareLoading.value = false
+  }
+}
+
+async function addShare() {
+  if (!shareTarget.value) return
+  if (!shareForm.value.granteeId) {
+    message.warning(shareForm.value.granteeType === 'USER' ? '请选择要共享的用户' : '请选择要共享的角色')
+    return
+  }
+  shareSaving.value = true
+  try {
+    const res = await kbApi.addShare(Number(shareTarget.value.id), {
+      granteeType: shareForm.value.granteeType,
+      granteeId: shareForm.value.granteeId,
+      permission: shareForm.value.permission,
+    })
+    shareList.value = res?.items || []
+    shareForm.value.granteeId = ''
+    message.success('已保存共享授权：对方刷新文档库即可看到这篇文档')
+  } catch (e: any) {
+    message.error(e?.message || '共享失败')
+  } finally {
+    shareSaving.value = false
+  }
+}
+
+async function removeShare(s: any) {
+  if (!shareTarget.value) return
+  try {
+    const res = await kbApi.removeShare(Number(shareTarget.value.id), Number(s.id))
+    shareList.value = res?.items || []
+    message.success('已撤销该共享')
+  } catch (e: any) {
+    message.error(e?.message || '撤销失败')
+  }
+}
+
+const publishModal = ref(false)
+const publishTarget = ref<any>(null)
+const publishNote = ref('')
+const publishSaving = ref(false)
+
+function openPublishRequest(d: any) {
+  publishTarget.value = d
+  publishNote.value = ''
+  publishModal.value = true
+}
+
+async function submitPublishRequest() {
+  if (!publishTarget.value) return
+  publishSaving.value = true
+  try {
+    await kbApi.requestPublish(Number(publishTarget.value.id), publishNote.value.trim() || undefined)
+    publishModal.value = false
+    message.success('已提交公开申请，内容管理员审核通过后会进入全站公共知识库')
+  } catch (e: any) {
+    message.error(e?.message || '申请失败')
+  } finally {
+    publishSaving.value = false
   }
 }
 
@@ -806,7 +908,7 @@ onMounted(async () => {
       </NButton>
     </template>
 
-    <input ref="fileInput" type="file" hidden accept=".md,.markdown,.txt,.csv,.json,.html,.htm,.pdf,.docx" multiple @change="upload(($event.target as HTMLInputElement).files)">
+    <input ref="fileInput" type="file" hidden accept=".md,.markdown,.txt,.csv,.json,.html,.htm,.pdf,.docx,.png,.jpg,.jpeg,.webp,.bmp" multiple @change="upload(($event.target as HTMLInputElement).files)">
     <input ref="folderInput" type="file" hidden multiple webkitdirectory directory @change="upload(($event.target as HTMLInputElement).files, true)">
 
     <div class="explorer">
@@ -829,6 +931,7 @@ onMounted(async () => {
         <div class="seg">
           <button :class="{ on: scope === 'all' }" @click="scope = 'all'">全部</button>
           <button :class="{ on: scope === 'mine' }" @click="scope = 'mine'">我的</button>
+          <button :class="{ on: scope === 'shared' }" @click="scope = 'shared'">共享给我</button>
           <button :class="{ on: scope === 'system' }" @click="scope = 'system'">公共</button>
         </div>
       </div>
@@ -915,6 +1018,8 @@ onMounted(async () => {
                 <span class="cell name">
                   <span class="ico" :class="row.kind">{{ row.type }}</span>
                   <span class="txt">{{ row.name }}</span>
+                  <i v-if="row.kind === 'doc' && Number(row.raw.mine) === 0 && row.raw.scopeType !== 'SYSTEM'" class="row-tag shared" title="别人共享给你的文档，可检索、可引用">共享</i>
+                  <i v-if="row.kind === 'doc' && Number(row.raw.mine) === 0 && row.raw.scopeType === 'SYSTEM'" class="row-tag">公共</i>
                   <i v-if="row.kind === 'doc' && docStatus(row.raw.status).tone !== 'ok'" class="kbx-dot" :class="docStatus(row.raw.status).tone" :title="docStatus(row.raw.status).text" />
                 </span>
                 <span class="cell type">{{ row.type }}</span>
@@ -953,7 +1058,7 @@ onMounted(async () => {
               <button @click="ctxAction('open-doc')"><FileText :size="13" />打开</button>
               <button @click="ctxAction('rename-doc')"><Pencil :size="13" />重命名</button>
               <button @click="ctxAction('move')"><FolderInput :size="13" />移动到…</button>
-              <button @click="ctxAction('reparse')"><RefreshCw :size="13" />重建分块</button>
+              <button @click="ctxAction('reparse')"><RefreshCw :size="13" />重新解析</button>
               <span class="ctx-sep" />
               <button class="danger" @click="ctxAction('delete-doc')"><Trash2 :size="13" />删除</button>
             </template>
@@ -966,7 +1071,8 @@ onMounted(async () => {
             <header class="pv-head">
               <div class="pv-title">
                 <h2>{{ current.title }}</h2>
-                <span v-if="!current.mine" class="badge">公共</span>
+                <span v-if="current.scopeType === 'SYSTEM'" class="badge">公共</span>
+                <span v-else-if="currentShared" class="badge shared">共享给我</span>
               </div>
               <p class="pv-meta">
                 <span>{{ current.folderPath || '根目录' }}</span>
@@ -981,13 +1087,26 @@ onMounted(async () => {
                 <button :class="{ on: tab === 'chunks' }" @click="tab = 'chunks'">分块 {{ chunks.length }}</button>
                 <button v-if="current.mine" :class="{ on: tab === 'edit' }" @click="tab = 'edit'">编辑</button>
               </div>
-              <button class="op" @click="reparseDoc(current)">重建</button>
+              <div class="pv-ops">
+                <button v-if="current.mine && current.scopeType !== 'SYSTEM' && current.sourceType !== 'BUSINESS'" class="op" title="把这篇文章共享给指定用户或角色，共享后对方可在检索与 AI 引用中看到它" @click="openShare(current)">
+                  <Share2 :size="12" />共享
+                </button>
+                <button v-if="current.mine && current.scopeType !== 'SYSTEM' && !canPublic && current.sourceType !== 'BUSINESS'" class="op" title="申请收录为全站公共知识，由内容管理员审核" @click="openPublishRequest(current)">申请公开</button>
+                <button class="op" title="重新读取原文件解析（扫描版 PDF / 图片走 OCR，失败文档也会自动重试）" :disabled="current.status === 'PARSING'" @click="reparseDoc(current)">重新解析</button>
+              </div>
             </div>
             <div class="pv-body">
               <template v-if="tab === 'read'">
                 <div v-if="current.status === 'FAILED'" class="fail-note">
                   <strong>解析失败</strong>
                   <p>{{ current.errorMsg || '原文件无法解析，可重新上传或改用 Markdown 粘贴。' }}</p>
+                  <button class="fail-retry" @click="reparseDoc(current)">
+                    <RefreshCw :size="12" />重新解析原文件
+                  </button>
+                </div>
+                <div v-if="partialImport" class="partial-note">
+                  <strong>部分导入</strong>
+                  <p>原文超过单文档上限，仅导入前一段内容；缺失范围已写在正文开头。可拆分为多篇文档上传以完整入库。</p>
                 </div>
                 <MarkdownView v-if="current.contentMd" :text="current.contentMd" />
                 <AppEmpty v-else size="small" description="这篇文档还没有正文" hint="重新上传或粘贴正文后再试" />
@@ -1001,7 +1120,7 @@ onMounted(async () => {
                   </header>
                   <p>{{ c.text }}</p>
                 </article>
-                <AppEmpty v-if="!chunks.length" size="small" description="没有分块" hint="点「重建」重新解析这篇文档" />
+                <AppEmpty v-if="!chunks.length" size="small" description="没有分块" hint="点「重新解析」重新读取原文件生成分块" />
               </div>
               <div v-else class="edit">
                 <NInput v-model:value="editTitle" placeholder="文档标题" />
@@ -1086,6 +1205,60 @@ onMounted(async () => {
         <div class="modal-ops">
           <NButton size="small" @click="moveModal = false">取消</NButton>
           <NButton size="small" type="primary" @click="submitMove">移动</NButton>
+        </div>
+      </template>
+    </NModal>
+
+    <!-- 共享给别人：按用户或角色授权，可读/可写，可随时撤销 -->
+    <NModal v-model:show="shareModal" preset="card" style="width: 560px" :title="`共享「${shareTarget?.title || ''}」`">
+      <div class="share-box">
+        <p class="share-tip">被共享的用户会在「文档库 → 共享给我」里看到这篇文档，并能通过检索与 AI 引用访问；角色共享对该角色下所有账号生效。</p>
+        <div class="share-form">
+          <NSelect
+            v-model:value="shareForm.granteeType" :options="[{ label: '用户', value: 'USER' }, { label: '角色', value: 'ROLE' }]"
+            size="small" style="width: 92px" @update:value="shareForm.granteeId = ''"
+          />
+          <NSelect
+            v-if="shareForm.granteeType === 'USER'"
+            v-model:value="shareForm.granteeId" :options="shareUserOptions" filterable placeholder="选择用户" size="small" style="flex: 1; min-width: 0"
+          />
+          <NSelect
+            v-else
+            v-model:value="shareForm.granteeId" :options="shareRoleOptions" filterable placeholder="选择角色" size="small" style="flex: 1; min-width: 0"
+          />
+          <NSelect
+            v-model:value="shareForm.permission"
+            :options="[{ label: '只读', value: 'READ' }, { label: '可写', value: 'WRITE' }]"
+            size="small" style="width: 88px"
+          />
+          <NButton size="small" type="primary" :loading="shareSaving" @click="addShare">授权</NButton>
+        </div>
+        <NSpin :show="shareLoading">
+          <ul v-if="shareList.length" class="share-list">
+            <li v-for="s in shareList" :key="s.id">
+              <span class="share-kind">{{ s.granteeType === 'ROLE' ? '角色' : '用户' }}</span>
+              <strong>{{ s.granteeName || s.granteeLabel || s.granteeId }}</strong>
+              <span class="share-id">{{ s.granteeId }}</span>
+              <span class="share-perm" :class="{ write: s.permission === 'WRITE' }">{{ s.permission === 'WRITE' ? '可写' : '只读' }}</span>
+              <span class="share-by">{{ s.createdBy || '' }}</span>
+              <button class="op danger" @click="removeShare(s)">撤销</button>
+            </li>
+          </ul>
+          <p v-else-if="!shareLoading" class="share-empty">还没有共享给任何人或角色。选择用户或角色后点「授权」即可。</p>
+        </NSpin>
+      </div>
+    </NModal>
+
+    <!-- 普通用户申请把私有文档公开到全站公共知识 -->
+    <NModal v-model:show="publishModal" preset="card" style="width: 460px" :title="`申请公开「${publishTarget?.title || ''}」`">
+      <div class="publish-box">
+        <p class="share-tip">提交后由内容管理员（content:write）在「公共知识治理 → 公开申请」中审核；审核通过后会重建为全站公共知识，所有用户与 AI 都能检索引用。</p>
+        <NInput v-model:value="publishNote" type="textarea" :rows="3" maxlength="200" show-count placeholder="给审核人的说明（可选）：文档来源、适用科目等" />
+      </div>
+      <template #footer>
+        <div class="modal-ops">
+          <NButton size="small" @click="publishModal = false">取消</NButton>
+          <NButton size="small" type="primary" :loading="publishSaving" @click="submitPublishRequest">提交申请</NButton>
         </div>
       </template>
     </NModal>
@@ -1271,6 +1444,43 @@ onMounted(async () => {
 .preview { border-left: 1px solid var(--border-soft); display: flex; flex-direction: column; overflow: hidden; }
 .pv-head { padding: 12px 14px 9px; border-bottom: 1px solid var(--border-soft); flex: none; }
 .pv-title { display: flex; align-items: center; gap: 7px; }
+.badge.shared { color: var(--brand); border-color: var(--brand-border); background: var(--brand-soft); }
+.pv-ops { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
+.row-tag {
+  flex: none; font-style: normal; font-size: 9.5px; line-height: 1; padding: 2px 5px;
+  border-radius: var(--radius-xs); border: 1px solid var(--border-soft); color: var(--ink-muted); background: var(--paper-bg-soft);
+}
+.row-tag.shared { color: var(--brand); border-color: var(--brand-border); background: var(--brand-soft); }
+.op:disabled { opacity: .45; cursor: not-allowed; }
+.op.danger:hover { color: var(--st-wrong-text); border-color: var(--st-wrong-border); background: var(--st-wrong-bg); }
+.partial-note {
+  margin-bottom: 12px; padding: 9px 12px; border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--st-busy-bg, #fdf3dc) 82%, transparent);
+  border: 1px solid var(--border-soft); color: var(--ink-secondary);
+}
+.partial-note strong { font-size: 12px; color: var(--ink-primary); }
+.partial-note p { margin: 3px 0 0; font-size: 11px; line-height: 1.7; }
+.fail-retry {
+  display: inline-flex; align-items: center; gap: 4px; margin-top: 8px;
+  border: 1px solid var(--st-wrong-border); background: transparent; color: var(--st-wrong-text);
+  cursor: pointer; font-size: 11px; padding: 3px 9px; border-radius: var(--radius-xs);
+}
+.fail-retry:hover { background: var(--paper-card); }
+.share-box, .publish-box { display: flex; flex-direction: column; gap: 10px; }
+.share-tip { margin: 0; font-size: 12px; line-height: 1.7; color: var(--ink-muted); }
+.share-form { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.share-list { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.share-list li {
+  display: flex; align-items: center; gap: 8px; padding: 7px 10px; font-size: 12px;
+  background: var(--paper-bg-soft); border: 1px solid var(--border-soft); border-radius: var(--radius-xs);
+}
+.share-kind { font-size: 10px; color: var(--ink-muted); border: 1px solid var(--border-soft); border-radius: 3px; padding: 1px 4px; flex: none; }
+.share-list strong { color: var(--ink-primary); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-id { color: var(--ink-muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-perm { margin-left: auto; font-size: 10.5px; color: var(--ink-muted); flex: none; }
+.share-perm.write { color: var(--brand); font-weight: 600; }
+.share-by { font-size: 10.5px; color: var(--ink-muted); flex: none; }
+.share-empty { margin: 6px 0 0; font-size: 12px; color: var(--ink-muted); }
 .pv-title h2 {
   margin: 0; font-family: var(--font-serif); font-size: 15px; font-weight: 600; color: var(--ink-primary);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

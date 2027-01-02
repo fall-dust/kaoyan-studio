@@ -43,8 +43,13 @@ public class KbParseService {
     private KbOcrService ocr;
 
     /** 扫描版 PDF 最多 OCR 的页数（超过部分标记为未识别，不静默截断）。 */
-    @Value("${kaoyan.kb.ocr.max-pages:50}")
-    private int maxOcrPages = 50;
+    @Value("${kaoyan.kb.ocr.max-pages:300}")
+    private int maxOcrPages = 300;
+
+    /** OCR 适配器是否已配置（启动恢复时用它决定是否重试修复前因 OCR 缺失失败的上传文档）。 */
+    public boolean ocrEnabled() {
+        return ocr != null && ocr.enabled();
+    }
 
     @Value("${kaoyan.kb.ocr.pdf-dpi:150}")
     private int ocrDpi = 150;
@@ -139,21 +144,36 @@ public class KbParseService {
             PDFTextStripper stripper = new PDFTextStripper();
             stripper.setSortByPosition(true);
             stripper.setLineSeparator("\n");
-            String raw = stripper.getText(doc);
-            StringBuilder sb = new StringBuilder();
-            for (String line : raw.split("\n")) {
-                String t = line.trim();
-                if (t.isEmpty()) continue;
-                // 纯页码 / 形如 "- 12 -" 的页脚直接丢弃
-                if (t.matches("^[-—\\s]*\\d{1,4}[-—\\s]*$")) continue;
-                sb.append(t).append('\n');
+            // 切片 20：文字层 PDF 也逐页抽取并保留「## 第 N 页」定位，便于引用定位到页
+            java.util.List<String> pageTexts = new java.util.ArrayList<>();
+            int totalChars = 0;
+            for (int p = 1; p <= pages; p++) {
+                stripper.setStartPage(p);
+                stripper.setEndPage(p);
+                String raw = stripper.getText(doc);
+                StringBuilder sb = new StringBuilder();
+                for (String line : raw.split("\n")) {
+                    String t = line.trim();
+                    if (t.isEmpty()) continue;
+                    // 纯页码 / 形如 "- 12 -" 的页脚直接丢弃
+                    if (t.matches("^[-—\\s]*\\d{1,4}[-—\\s]*$")) continue;
+                    sb.append(t).append('\n');
+                }
+                String pt = sb.toString().trim();
+                pageTexts.add(pt);
+                totalChars += pt.length();
             }
-            String text = sb.toString().trim();
             // 扫描件/纯图片 PDF：PDFBox 抽不到文字层 → 逐页渲染后走 OCR（切片 19）
-            if (text.isBlank() || (pages >= 3 && text.length() < Math.max(40, pages * 2))) {
+            if (totalChars == 0 || (pages >= 3 && totalChars < Math.max(40, pages * 2))) {
                 return ocrPdf(doc, pages);
             }
-            return text;
+            StringBuilder out = new StringBuilder();
+            for (int p = 1; p <= pages; p++) {
+                String pt = pageTexts.get(p - 1);
+                if (pt.isBlank()) continue;
+                out.append("## 第 ").append(p).append(" 页\n\n").append(pt).append("\n\n");
+            }
+            return out.toString().trim();
         } catch (BizException e) {
             throw e;
         } catch (Exception e) {

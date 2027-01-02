@@ -46,6 +46,13 @@ public class EmbeddingService {
             for (String t : texts) out.add(embed(t));
             return out;
         }
+
+        /** 带进度回调的批量向量化（每完成一个分片回调一次已处理条数），供 Worker 续租心跳与进度展示。 */
+        default List<float[]> embedAll(List<String> texts, java.util.function.IntConsumer onProgress) {
+            List<float[]> out = embedAll(texts);
+            if (onProgress != null) onProgress.accept(texts == null ? 0 : texts.size());
+            return out;
+        }
     }
 
     /** 默认 provider：本地哈希投影。 */
@@ -108,14 +115,20 @@ public class EmbeddingService {
         private final String baseUrl;
         private final String model;
         private final int dim;
+        private final int batchTimeoutMs;
         private final HttpClient http;
         private final ObjectMapper mapper = new ObjectMapper();
 
         public BgeM3HttpProvider(String baseUrl, String model, int dim, int timeoutMs) {
+            this(baseUrl, model, dim, timeoutMs, 180000);
+        }
+
+        public BgeM3HttpProvider(String baseUrl, String model, int dim, int timeoutMs, int batchTimeoutMs) {
             String u = baseUrl == null || baseUrl.isBlank() ? "http://127.0.0.1:8090" : baseUrl.trim();
             this.baseUrl = u.endsWith("/") ? u.substring(0, u.length() - 1) : u;
             this.model = model == null || model.isBlank() ? MODEL : model.trim();
             this.dim = dim > 0 ? dim : DIM;
+            this.batchTimeoutMs = batchTimeoutMs > 0 ? batchTimeoutMs : 180000;
             this.http = HttpClient.newBuilder()
                     .connectTimeout(Duration.ofMillis(Math.max(200, timeoutMs)))
                     .build();
@@ -138,10 +151,16 @@ public class EmbeddingService {
 
         @Override
         public List<float[]> embedAll(List<String> texts) {
+            return embedAll(texts, null);
+        }
+
+        @Override
+        public List<float[]> embedAll(List<String> texts, java.util.function.IntConsumer onProgress) {
             if (texts == null || texts.isEmpty()) return List.of();
             List<float[]> out = new ArrayList<>(texts.size());
             for (int i = 0; i < texts.size(); i += MAX_BATCH) {
                 out.addAll(requestBatch(texts.subList(i, Math.min(texts.size(), i + MAX_BATCH))));
+                if (onProgress != null) onProgress.accept(Math.min(texts.size(), i + MAX_BATCH));
             }
             return out;
         }
@@ -151,7 +170,7 @@ public class EmbeddingService {
                 Map<String, Object> body = new LinkedHashMap<>();
                 body.put("texts", batch);
                 HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/embed"))
-                        .timeout(Duration.ofSeconds(30))
+                        .timeout(Duration.ofMillis(batchTimeoutMs))
                         .header("Content-Type", "application/json")
                         .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body), StandardCharsets.UTF_8))
                         .build();
@@ -192,15 +211,20 @@ public class EmbeddingService {
     }
 
     /** Spring 装配入口：按配置选择 provider（默认 hash；bge-m3 时连接本地独立 Embedding 服务）。 */
+    public EmbeddingService(String providerName, String url, String model, int dim, int timeoutMs) {
+        this(providerName, url, model, dim, timeoutMs, 180000);
+    }
+
     @Autowired
     public EmbeddingService(@Value("${kaoyan.kb.embedding.provider:hash}") String providerName,
                             @Value("${kaoyan.kb.embedding.url:http://127.0.0.1:8090}") String url,
                             @Value("${kaoyan.kb.embedding.model:bge-m3}") String model,
                             @Value("${kaoyan.kb.embedding.dim:1024}") int dim,
-                            @Value("${kaoyan.kb.embedding.timeout-ms:3000}") int timeoutMs) {
+                            @Value("${kaoyan.kb.embedding.timeout-ms:3000}") int timeoutMs,
+                            @Value("${kaoyan.kb.embedding.batch-timeout-ms:180000}") int batchTimeoutMs) {
         String p = providerName == null ? "" : providerName.trim().toLowerCase(Locale.ROOT);
         if ("bge-m3".equals(p) || "bge_m3".equals(p) || "http".equals(p)) {
-            this.provider = new BgeM3HttpProvider(url, model, dim, timeoutMs);
+            this.provider = new BgeM3HttpProvider(url, model, dim, timeoutMs, batchTimeoutMs);
         } else {
             this.provider = new LocalHashEmbeddingProvider();
         }
@@ -224,7 +248,12 @@ public class EmbeddingService {
 
     /** 批量向量化（Worker 建索引时一次提交，BGE-M3 provider 会分片走 HTTP 批量接口）。 */
     public List<float[]> embedAll(List<String> texts) {
-        List<float[]> out = provider.embedAll(texts);
+        return embedAll(texts, null);
+    }
+
+    /** 带分片进度回调的批量向量化：回调参数为已处理条数。 */
+    public List<float[]> embedAll(List<String> texts, java.util.function.IntConsumer onProgress) {
+        List<float[]> out = provider.embedAll(texts, onProgress);
         if (out.size() != texts.size()) throw new EmbeddingUnavailableException("Embedding 批量返回数量异常");
         for (float[] v : out) {
             if (v == null || v.length != provider.dim()) throw new EmbeddingUnavailableException("Embedding 返回维度异常");

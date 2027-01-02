@@ -143,6 +143,7 @@ public class AiRolloutService {
                         + "FROM studio_ai_prompt p LEFT JOIN studio_ai_prompt_version v ON v.id=p.current_version_id ORDER BY p.id")) {
             Map<String, Object> m = new LinkedHashMap<>();
             String slot = String.valueOf(p.get("slot_key"));
+            m.put("promptId", p.get("id"));
             m.put("slotKey", slot);
             m.put("title", p.get("title"));
             m.put("activeVersionId", p.get("current_version_id"));

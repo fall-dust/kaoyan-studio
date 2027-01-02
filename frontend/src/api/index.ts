@@ -442,6 +442,19 @@ export const kbApi = {
   sources: () => apiGet<any>('/api/kb/sources'),
   sync: (kind: 'INCR' | 'FULL') => apiPost<any>('/api/kb/sync', { kind }),
   jobs: () => apiGet<any[]>('/api/kb/jobs'),
+  // 多用户协同（切片 20 / V93）：共享授权与公开审核
+  shareOptions: () => apiGet<{ roles: any[]; users: any[] }>('/api/kb/share/options'),
+  shares: (id: number) => apiGet<{ items: any[] }>(`/api/kb/docs/${id}/shares`),
+  addShare: (id: number, data: { granteeType: 'USER' | 'ROLE'; granteeId: string; permission: 'READ' | 'WRITE' }) =>
+    apiPost<{ items: any[] }>(`/api/kb/docs/${id}/shares`, data),
+  removeShare: (id: number, shareId: number) =>
+    apiDelete<{ items: any[] }>(`/api/kb/docs/${id}/shares/${shareId}`),
+  requestPublish: (id: number, note?: string) =>
+    apiPost<any>(`/api/kb/docs/${id}/publish-request`, { note }),
+  publishRequests: (state?: string) =>
+    apiGet<{ items: any[] }>('/api/kb/publish-requests', state ? { state } : undefined),
+  reviewPublish: (id: number, approve: boolean, note?: string) =>
+    apiPost<any>(`/api/kb/publish-requests/${id}/review`, { approve, note }),
 }
 
 // AI 能力与记忆：能力清单、影响面预览、执行、审计、长期记忆
@@ -611,6 +624,10 @@ export const kbV2Api = {
     apiGet<Record<string, any>>(`/api/kb/v2/references/${encodeURIComponent(retrievalId)}/${no}`),
   restore: (docId: number) => apiPost<Record<string, any>>(`/api/kb/v2/docs/${docId}/restore`, {}),
   purge: (max?: number) => apiPost<Record<string, any>>('/api/kb/v2/purge', { max }),
+  // 切片 20：索引与解析健康状态、全量重建（含业务自动索引）
+  status: () => apiGet<Record<string, any>>('/api/kb/v2/status'),
+  reindex: (includeBusiness = true) =>
+    apiPost<Record<string, any>>('/api/kb/v2/reindex', { includeBusiness }),
 }
 
 // 学习闭环 V2（切片 4）：证据化薄弱诊断、确认制学习计划；新计划确认统一走 aiRunV2Api（kind=study_plan）
@@ -707,9 +724,23 @@ export const aiTraceApi = {
 }
 
 export const aiEvalApi = {
-  run: (kind: 'OBJECTIVE_GRADING' | 'CAPABILITY_SAFETY') => apiPost<Record<string, any>>('/api/ai/v2/evaluations', { kind }),
+  run: (kind: 'OBJECTIVE_GRADING' | 'CAPABILITY_SAFETY' | 'OFFLINE_SUITE') =>
+    apiPost<Record<string, any>>('/api/ai/v2/evaluations', { kind }),
   list: () => apiGet<{ items: any[] }>('/api/ai/v2/evaluations'),
   detail: (id: number) => apiGet<Record<string, any>>(`/api/ai/v2/evaluations/${id}`),
+}
+
+// 灰度发布与回滚（切片 17 / 20 界面接入）：仅系统管理员
+export const aiRolloutApi = {
+  overview: () => apiGet<Record<string, any>>('/api/ai/v2/rollout'),
+  promptVersions: (slotKey: string) =>
+    apiGet<{ items: any[] }>(`/api/ai/v2/rollout/prompt/${encodeURIComponent(slotKey)}/versions`),
+  canary: (slotKey: string, data: { versionId: number; percent: number; canaryUids?: string[] }) =>
+    apiPost<Record<string, any>>(`/api/ai/v2/rollout/prompt/${encodeURIComponent(slotKey)}/canary`, data),
+  stopCanary: (slotKey: string) =>
+    apiPost<Record<string, any>>(`/api/ai/v2/rollout/prompt/${encodeURIComponent(slotKey)}/stop`, {}),
+  switchPointer: (slotKey: string, data: { versionId: number; action: 'SWITCH' | 'PROMOTE' | 'ROLLBACK' }) =>
+    apiPost<Record<string, any>>(`/api/ai/v2/rollout/prompt/${encodeURIComponent(slotKey)}/switch`, data),
 }
 
 // 我的科目与固定题型字典
