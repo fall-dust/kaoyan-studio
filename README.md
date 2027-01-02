@@ -371,6 +371,7 @@ cd tools; ./spring.ps1 start
 | `KAOYAN_STUDIO_PORT` `KAOYAN_DB_NAME` `KAOYAN_STUDIO_DATA_DIR` 等 | 可选覆盖端口与数据目录 |
 | `KAOYAN_NODE_ID`（`kaoyan.node.id`） | 可选实例标识；多节点部署建议逐节点显式指定，用于 `X-Studio-Node` 响应头与 `/api/health` |
 | `KAOYAN_DB_POOL_MAX` / `KAOYAN_DB_POOL_MIN_IDLE` / `KAOYAN_SERVER_SHUTDOWN` | Hikari 连接池上限/最小空闲（默认 16/2）与优雅停机开关（默认 `graceful`）；多节点说明见 `docs/ha-production.md` |
+| `KAOYAN_MAX_FILE_SIZE` / `KAOYAN_MAX_REQUEST_SIZE` | 知识库上传单文件/单请求上限，默认 `500MB` / `520MB`；`KbService` 流式落盘、nginx 示例 `client_max_body_size 520m` 与之一致 |
 | `KAOYAN_KB_EMBEDDING_PROVIDER` `KAOYAN_KB_EMBEDDING_URL` `KAOYAN_KB_EMBEDDING_MODEL` `KAOYAN_KB_EMBEDDING_DIM` `KAOYAN_KB_EMBEDDING_TIMEOUT_MS` | 知识库 Embedding：默认 `hash`（本地 96 维零依赖）；设 `bge-m3` 走本地独立 BGE-M3 服务（127.0.0.1:8090，1024 维，`tools/kb/bge_m3_server.py`）。`tools/start-backend.ps1` 已默认注入 `bge-m3` 与本地地址 |
 | `KAOYAN_KB_QDRANT_URL` `KAOYAN_KB_QDRANT_COLLECTION` `KAOYAN_KB_QDRANT_API_KEY` | 知识库向量库：留空用 MySQL 派生表 `local-mysql`；设 `http://127.0.0.1:6333` 走本地 Qdrant（集合首次使用时自建，维度=当前 Embedding 维度）。独立服务用 `tools/kb/start-kb-services.ps1` 启停 |
 | `KAOYAN_KB_OCR_URL` `KAOYAN_KB_OCR_TIMEOUT_MS` `KAOYAN_KB_OCR_MAX_PAGES` `KAOYAN_KB_OCR_PDF_DPI` | 知识库 OCR：留空时扫描 PDF/图片导入报「未配置 OCR」；设 `http://127.0.0.1:8091` 走本地 RapidOCR 服务（`tools/kb/ocr_server.py`，venv 在 `运行数据/kaoyan-studio/services/ocr/venv`）。扫描 PDF 逐页 OCR，超 `max-pages`（默认 300）或个别页无文字时在正文标记「部分导入」及缺失范围 |

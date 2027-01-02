@@ -7,7 +7,7 @@
 | `bootstrap.sh` | **一条命令部署**：检测 Docker、生成 `.env`（随机密钥、权限 600）、构建镜像、拉起整套栈、等健康并打印访问信息 |
 | `Dockerfile.backend` | 多阶段：`maven:3.9-eclipse-temurin-21` 打包 → `eclipse-temurin:21-jre-jammy` 运行；运行数据全挂 `/data` |
 | `Dockerfile.frontend` | 多阶段：`node:22` 执行 `npm ci && npm run build` → `nginx:1.27-alpine` 托管 `dist` 并反代 `/api` `/uploads` `/reports` |
-| `nginx.site.conf` | 站点配置：SPA 回退、SSE 不缓冲、上传 120MB、安全响应头、静态长缓存 |
+| `nginx.site.conf` | 站点配置：SPA 回退、SSE 不缓冲、上传 520MB（单文件 500MB）、安全响应头、静态长缓存 |
 | `nginx.tls.conf` | HTTPS 变体：443 + HTTP/2、80→https 301（保留 `/healthz` 探活）、HSTS；用法见 §8 |
 | `docker-compose.yml` | 三服务编排 + 健康检查 + 数据卷；`db` 首启直接导入 `db/init` 的 V89 基线快照 |
 | `.env.example` | 变量模板（数据库密码、owner 初始密码、AI 主密钥等），复制为 `.env` 使用 |

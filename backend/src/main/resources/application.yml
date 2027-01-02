@@ -9,6 +9,11 @@ server:
         same-site: lax
   compression:
     enabled: true
+  tomcat:
+    # 500MB 上传在较慢网络下可能持续数分钟，放宽传输超时
+    connection-timeout: 600s
+    # 超过限制的上传中断连接时允许 Tomcat 吞掉更多未读请求体，避免直接 RST 而拿不到 JSON 错误
+    max-swallow-size: 520MB
   # 多节点滚动重启默认优雅停机，避免直接掐断在途请求
   shutdown: ${KAOYAN_SERVER_SHUTDOWN:graceful}
 
@@ -33,8 +38,8 @@ spring:
     locations: classpath:db/migration
   servlet:
     multipart:
-      max-file-size: 100MB
-      max-request-size: 120MB
+      max-file-size: ${KAOYAN_MAX_FILE_SIZE:500MB}
+      max-request-size: ${KAOYAN_MAX_REQUEST_SIZE:520MB}
   mvc:
     async:
       request-timeout: 600000

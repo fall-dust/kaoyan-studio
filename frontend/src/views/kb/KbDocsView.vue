@@ -47,6 +47,7 @@ const uploading = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
 const folderInput = ref<HTMLInputElement | null>(null)
 const uploadProgress = ref({ done: 0, total: 0 })
+const uploadPercent = ref(0)
 let pollTimer: number | null = null
 
 /* ================= 文件夹树 ================= */
@@ -656,8 +657,16 @@ async function upload(files: FileList | null, keepFolder = false) {
   let fail = 0
   try {
     for (const f of list) {
+      uploadPercent.value = 0
+      if (f.size > 500 * 1024 * 1024) {
+        fail++
+        message.error(`${f.name}：单个文件不能超过 500MB`)
+        uploadProgress.value = { done: ok + fail, total: list.length }
+        continue
+      }
       try {
-        await kbApi.uploadDoc(f, canPublic.value && asPublic.value ? 'SYSTEM' : 'USER', keepFolder ? relDir(f) : '', selectedFolderId.value)
+        await kbApi.uploadDoc(f, canPublic.value && asPublic.value ? 'SYSTEM' : 'USER', keepFolder ? relDir(f) : '', selectedFolderId.value,
+          (p) => { uploadPercent.value = p })
         ok++
       } catch (e: any) {
         fail++
@@ -673,6 +682,7 @@ async function upload(files: FileList | null, keepFolder = false) {
   } finally {
     uploading.value = false
     uploadProgress.value = { done: 0, total: 0 }
+    uploadPercent.value = 0
     if (fileInput.value) fileInput.value.value = ''
     if (folderInput.value) folderInput.value.value = ''
   }
@@ -1141,7 +1151,7 @@ onMounted(async () => {
       <!-- 状态栏 -->
       <footer class="statusbar">
         <span>{{ rows.length }} 个项目<template v-if="selectedCount"> · 已选中 {{ selectedCount }} 个</template></span>
-        <span v-if="uploadProgress.total" class="uploading">正在上传 {{ uploadProgress.done }}/{{ uploadProgress.total }}</span>
+        <span v-if="uploadProgress.total" class="uploading">正在上传 {{ uploadProgress.done }}/{{ uploadProgress.total }}<template v-if="uploadPercent > 0"> · {{ uploadPercent }}%</template></span>
         <span v-else class="status-hint">{{ currentFolder ? currentFolder.name : '全部文档' }} · 共 {{ searching ? rows.length : total }} 篇可检索文档</span>
       </footer>
     </div>

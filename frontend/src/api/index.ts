@@ -428,13 +428,19 @@ export const kbApi = {
   createDoc: (data: { title: string; contentMd: string; labels?: string[]; scope?: 'USER' | 'SYSTEM' }) => apiPost<any>('/api/kb/docs', data),
   updateDoc: (id: number, data: { title?: string; contentMd?: string }) => apiPut<any>(`/api/kb/docs/${id}`, data),
   deleteDoc: (id: number) => apiDelete(`/api/kb/docs/${id}`),
-  uploadDoc: (file: File, scope: 'USER' | 'SYSTEM' = 'USER', folder?: string, folderId?: number | null) => {
+  uploadDoc: (file: File, scope: 'USER' | 'SYSTEM' = 'USER', folder?: string, folderId?: number | null, onUploadProgress?: (percent: number) => void) => {
     const fd = new FormData()
     fd.append('file', file)
     fd.append('scope', scope)
     if (folder) fd.append('folder', folder)
     if (folderId) fd.append('folderId', String(folderId))
-    return apiPost<any>('/api/kb/docs/upload', fd)
+    // 500MB 大文件在慢网络下耗时可能远超默认 180s，这里不设客户端超时并回传真实上传百分比
+    return apiPost<any>('/api/kb/docs/upload', fd, {
+      timeout: 0,
+      onUploadProgress: (e: any) => {
+        if (onUploadProgress && e?.total) onUploadProgress(Math.min(100, Math.max(0, Math.round((e.loaded * 100) / e.total))))
+      },
+    })
   },
   reparse: (id: number) => apiPost<any>(`/api/kb/docs/${id}/reparse`, {}),
   search: (params: { q: string; scope?: string; limit?: number }) =>

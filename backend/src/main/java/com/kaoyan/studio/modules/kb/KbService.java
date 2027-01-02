@@ -34,8 +34,8 @@ public class KbService {
 
     /** 单用户文档上限（文件夹批量上传时按目录收资料，放宽到 2000 篇） */
     private static final int MAX_DOCS_PER_USER = 2000;
-    /** 单文件上限：与 spring.servlet.multipart.max-file-size 对齐（100MB） */
-    private static final long MAX_FILE_BYTES = 100L * 1024 * 1024;
+    /** 单文件上限：与 spring.servlet.multipart.max-file-size 及 nginx client_max_body_size 对齐（500MB） */
+    private static final long MAX_FILE_BYTES = 500L * 1024 * 1024;
     /** 单文档字符上限（MEDIUMTEXT 16MB 内留足余量）；超出不做静默截断，统一在正文开头标记「部分导入」及缺失范围（方案 9.7） */
     static final int MAX_CHARS = 1_500_000;
     /** 后台解析队列上限：超出后明确失败，避免无限堆积吃光内存 */
@@ -291,12 +291,7 @@ public class KbService {
         }
         assertQuota(uid);
         String orig = file.getOriginalFilename() == null ? "文档.md" : file.getOriginalFilename();
-        byte[] bytes;
-        try {
-            bytes = file.getBytes();
-        } catch (Exception e) {
-            throw new BizException(400, "读取上传文件失败：" + e.getMessage());
-        }
+        String contentType = file.getContentType();
         String scope = "SYSTEM".equalsIgnoreCase(scopeReq) && hasPerm(PermissionCatalog.CONTENT_WRITE) ? "SYSTEM" : "USER";
         String folder = normalizeFolder(folderPath);
         // 上传文件夹时按相对路径自动补齐目录树（挂在当前选中目录下）
@@ -305,24 +300,31 @@ public class KbService {
             String abs = targetFolder == null ? folder : folderService.pathOf(targetFolder) + "/" + folder;
             targetFolder = folderService.ensurePath(abs);
         }
-        Long fileId = saveSysFile(uid, orig, bytes, file.getContentType());
-        String mime = file.getContentType() == null ? "" : file.getContentType();
+        // 500MB 大文件：直接流式写入磁盘，不在上传请求线程里把整份文件读进 byte[] 堆内存
+        SavedFile saved = saveSysFile(uid, orig, file, contentType);
+        String mime = contentType == null ? "" : contentType;
         jdbc.update("INSERT INTO studio_kb_document(uid, subsystem_id, scope_type, title, source_type, folder_path, folder_id, file_id, mime, size_bytes, status, char_count) " +
                         "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                uid, subsystemId, scope, stripExt(orig), "UPLOAD", folder, targetFolder, fileId, mime, bytes.length, "PARSING", 0);
+                uid, subsystemId, scope, stripExt(orig), "UPLOAD", folder, targetFolder, saved.id(), mime, saved.size(), "PARSING", 0);
         Long newId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
         long docId = newId == null ? 0 : newId;
-        String contentType = file.getContentType();
-        submitParse(docId, orig, contentType, bytes);
+        submitParse(docId, orig, contentType, saved.path());
         return detail(docId);
     }
 
-    /** 提交后台解析任务：并发 2、队列有界；解析完成后统一执行长度策略（超长标「部分导入」而非静默截断）并重建分块与向量索引。 */
-    private void submitParse(long docId, String orig, String contentType, byte[] bytes) {
+    /** 提交后台解析任务：并发 2、队列有界；仅在解析线程按需读取原文件，解析完成后执行长度策略并重建分块与向量索引。 */
+    private void submitParse(long docId, String orig, String contentType, java.nio.file.Path filePath) {
         try {
             parsePool.submit(() -> {
                 try {
+                    byte[] bytes;
+                    try {
+                        bytes = java.nio.file.Files.readAllBytes(filePath);
+                    } catch (Exception e) {
+                        throw new BizException(400, "读取原文件失败：" + e.getMessage());
+                    }
                     KbParseService.Parsed parsed = parseService.parse(orig, contentType, bytes);
+                    bytes = null;
                     String content = applyLengthPolicy(parsed.markdown());
                     String title = parsed.title() == null || parsed.title().isBlank() ? stripExt(orig) : parsed.title();
                     jdbc.update("UPDATE studio_kb_document SET title=?, content_md=?, char_count=?, content_hash=? WHERE id=?",
@@ -389,7 +391,7 @@ public class KbService {
             StoredFile sf = readStoredFile(((Number) row.get("file_id")).longValue());
             if (sf != null) {
                 jdbc.update("UPDATE studio_kb_document SET status='PARSING', error_msg=NULL WHERE id=?", id);
-                submitParse(id, sf.origName(), sf.mime(), sf.bytes());
+                submitParse(id, sf.origName(), sf.mime(), sf.path());
                 return detail(id);
             }
         }
@@ -403,10 +405,10 @@ public class KbService {
         return detail(id);
     }
 
-    private record StoredFile(String origName, String mime, byte[] bytes) {
+    private record StoredFile(String origName, String mime, java.nio.file.Path path, long size) {
     }
 
-    /** 从上传目录读取原文件（仅接受 uploadDir 内的相对路径，防目录穿越）。 */
+    /** 从上传目录读取原文件元信息（仅接受 uploadDir 内的相对路径，防目录穿越；不在此处把大文件读进堆）。 */
     private StoredFile readStoredFile(long fileId) {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT original_name, rel_path, mime FROM studio_sys_file WHERE id=?", fileId);
@@ -421,7 +423,7 @@ public class KbService {
             if (f.length() <= 0 || f.length() > MAX_FILE_BYTES) return null;
             String orig = r.get("original_name") == null ? f.getName() : String.valueOf(r.get("original_name"));
             String mime = r.get("mime") == null ? "" : String.valueOf(r.get("mime"));
-            return new StoredFile(orig, mime, java.nio.file.Files.readAllBytes(f.toPath()));
+            return new StoredFile(orig, mime, f.toPath(), f.length());
         } catch (Exception e) {
             return null;
         }
@@ -456,7 +458,7 @@ public class KbService {
             String orig = r.get("orig") == null || String.valueOf(r.get("orig")).isBlank() ? sf.origName() : String.valueOf(r.get("orig"));
             String mime = r.get("mime") == null ? sf.mime() : String.valueOf(r.get("mime"));
             try {
-                submitParse(docId, orig, mime, sf.bytes());
+                submitParse(docId, orig, mime, sf.path());
                 resumed++;
             } catch (Exception e) {
                 // 队列已满等：保持 PARSING 或已由 submitParse 标 FAILED，下一次启动/手动重试恢复
@@ -480,7 +482,7 @@ public class KbService {
                 int claimed = jdbc.update("UPDATE studio_kb_document SET status='PARSING', error_msg=NULL WHERE id=? AND status='FAILED'", docId);
                 if (claimed != 1) continue;
                 try {
-                    submitParse(docId, sf.origName(), sf.mime(), sf.bytes());
+                    submitParse(docId, sf.origName(), sf.mime(), sf.path());
                     resumed++;
                 } catch (Exception ignored) {
                 }
@@ -495,23 +497,46 @@ public class KbService {
         }
     }
 
-    private Long saveSysFile(String uid, String orig, byte[] bytes, String mime) {
+    private record SavedFile(Long id, java.nio.file.Path path, long size) {
+    }
+
+    /** 流式保存上传文件到磁盘，避免 500MB 文件在上传请求线程占用同等堆内存。 */
+    private SavedFile saveSysFile(String uid, String orig, MultipartFile file, String mime) {
+        java.nio.file.Path target = null;
         try {
             String ext = orig.contains(".") ? orig.substring(orig.lastIndexOf('.')).toLowerCase() : ".bin";
             if (!ext.matches("\\.(md|markdown|txt|csv|json|html|htm|pdf|docx|sql|yml|yaml|log|png|jpg|jpeg|webp|bmp)$")) ext = ".bin";
             String day = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMM"));
             File dir = new File(uploadDir, "kb/" + day);
-            if (!dir.exists() && !dir.mkdirs()) return null;
+            if (!dir.exists() && !dir.mkdirs()) throw new java.io.IOException("无法创建上传目录：" + dir.getAbsolutePath());
             String newName = UUID.randomUUID().toString().replace("-", "") + ext;
-            java.nio.file.Files.write(new File(dir, newName).toPath(), bytes);
+            target = new File(dir, newName).toPath();
+            try (java.io.InputStream in = file.getInputStream()) {
+                java.nio.file.Files.copy(in, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            long size = java.nio.file.Files.size(target);
+            if (size <= 0) throw new BizException(400, "上传文件为空");
+            if (size > MAX_FILE_BYTES) {
+                throw new BizException(400, "单个文件不能超过 " + (MAX_FILE_BYTES / 1024 / 1024) + "MB（当前 " + (size / 1024 / 1024) + "MB）");
+            }
             String relPath = "kb/" + day + "/" + newName;
             jdbc.update("INSERT INTO studio_sys_file(uid, original_name, rel_path, mime, size_bytes) VALUES(?,?,?,?,?)",
-                    uid, orig, relPath, mime == null ? "" : mime, (long) bytes.length);
-            return jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+                    uid, orig, relPath, mime == null ? "" : mime, size);
+            Long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+            if (id == null) throw new java.io.IOException("文件记录写入失败");
+            return new SavedFile(id, target, size);
+        } catch (BizException e) {
+            cleanupPartial(target);
+            throw e;
         } catch (Exception e) {
-            // 文件落盘失败不阻断知识入库：正文已解析进 content_md
-            return null;
+            cleanupPartial(target);
+            throw new BizException(500, "保存上传文件失败：" + e.getMessage());
         }
+    }
+
+    private static void cleanupPartial(java.nio.file.Path target) {
+        if (target == null) return;
+        try { java.nio.file.Files.deleteIfExists(target); } catch (Exception ignored) { }
     }
 
     private long insertDoc(String uid, String title, String content, String sourceType, Long fileId,

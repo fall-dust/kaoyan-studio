@@ -45,7 +45,7 @@ public class GlobalExceptionHandler {
         return ResponseEntity.badRequest().contentType(MediaType.APPLICATION_JSON).body(ApiResult.fail(400, "请求体格式不正确"));
     }
 
-    @org.springframework.beans.factory.annotation.Value("${spring.servlet.multipart.max-file-size:100MB}")
+    @org.springframework.beans.factory.annotation.Value("${spring.servlet.multipart.max-file-size:500MB}")
     private String maxFileSize;
 
     @ExceptionHandler(org.springframework.web.multipart.MultipartException.class)
