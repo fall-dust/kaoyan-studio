@@ -54,6 +54,14 @@ public class StudySessionService {
         this.gradingTraceService = gradingTraceService;
     }
 
+    /** 业务来源进 outbox（切片 16）：新作答改变学习画像后，在判分事务内排一条 STATS 索引事件。 */
+    private com.kaoyan.studio.modules.kb.v2.KbBusinessSourceService kbBusinessSources;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setKbBusinessSources(com.kaoyan.studio.modules.kb.v2.KbBusinessSourceService kbBusinessSources) {
+        this.kbBusinessSources = kbBusinessSources;
+    }
+
     public StudySessionService(JdbcTemplate jdbc, QuestionMapper questionMapper, AiService aiService,
                                ViewService viewService, OwnershipGuard guard, ObjectMapper objectMapper,
                                PlatformTransactionManager transactionManager,
@@ -522,6 +530,7 @@ public class StudySessionService {
         String attemptScene = isFirst ? "FIRST" : ("REDO".equals(str(s.get("kind"))) ? "REDO" : "STUDY");
         boolean doSeal = isFirst && (seal || finish && Boolean.TRUE.equals(body.get("autoSeal")));
         List<Map<String, Object>> poolResults = new ArrayList<>();
+        boolean[] statsChanged = {false};
         txTemplate.executeWithoutResult(tx -> {
             String uid = CurrentUser.uid();
             for (Map<String, Object> c : computed) {
@@ -531,6 +540,7 @@ public class StudySessionService {
                 // 每次真实作答按次留档到统一作答历史（首刷 FIRST / 整卷重刷 REDO / 研习 STUDY），
                 // 供题卡「历史」页签与复现「作答历史」抽屉逐条追溯；作答原文一经留档不可改。
                 if (Boolean.TRUE.equals(c.get("newAnswer"))) {
+                    statsChanged[0] = true;
                     jdbc.update("INSERT INTO studio_practice_attempt(uid, question_id, drill_view_id, scene, content_md, images_json, verdict, score, ai_review_json) " +
                                     "VALUES(?,?,NULL,?,?,NULL,?,?,CAST(? AS JSON))",
                             uid, qid, attemptScene, c.get("ua"),
@@ -556,6 +566,10 @@ public class StudySessionService {
                     complete ? "GRADED" : "IN_PROGRESS", complete ? "GRADED" : "IN_PROGRESS", sessionId);
             if (doSeal) {
                 jdbc.update("UPDATE studio_study_session SET sealed=1, status='GRADED', submitted_at=COALESCE(submitted_at, NOW(3)) WHERE id=? AND kind='FIRST' AND sealed=0", sessionId);
+            }
+            // 同一事务内把学习画像变更排进 outbox（只有新作答才改变画像，重算/重判不产生事件）
+            if (statsChanged[0] && kbBusinessSources != null) {
+                kbBusinessSources.enqueueCurrentUser(uid, com.kaoyan.studio.modules.kb.v2.KbBusinessSourceService.TYPE_STATS);
             }
         });
         Map<String, Object> d = detail(sessionId);

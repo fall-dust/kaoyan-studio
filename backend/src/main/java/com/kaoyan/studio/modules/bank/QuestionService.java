@@ -32,6 +32,14 @@ public class QuestionService {
     private final SubjectDictService subjectDictService;
     private final TagService tagService;
 
+    /** 业务来源进 outbox（切片 16）：setter 注入保持构造器兼容；未注入（非 Spring 单测）时跳过。 */
+    private com.kaoyan.studio.modules.kb.v2.KbBusinessSourceService kbBusinessSources;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setKbBusinessSources(com.kaoyan.studio.modules.kb.v2.KbBusinessSourceService kbBusinessSources) {
+        this.kbBusinessSources = kbBusinessSources;
+    }
+
     public QuestionService(QuestionMapper questionMapper, QuestionUserMetaMapper metaMapper,
                            BankService bankService, JdbcTemplate jdbc, ObjectMapper objectMapper,
                            OwnershipGuard guard, com.kaoyan.studio.modules.undo.UndoService undoService,
@@ -417,6 +425,10 @@ public class QuestionService {
         if (selectedBankIds != null) {
             // 单选语义：传了 bankIds 即以该题的唯一归属替换原归属（空数组=移出为「未分库」）
             bankService.replaceMembership(body.getId(), selectedBankIds.isEmpty() ? null : selectedBankIds.get(0));
+        }
+        // 同一事务内把题目来源变更排进 outbox，由知识 Worker 版本化重建题目索引
+        if (kbBusinessSources != null) {
+            kbBusinessSources.enqueueCurrentUser(uid, com.kaoyan.studio.modules.kb.v2.KbBusinessSourceService.TYPE_QUESTION);
         }
         return body;
     }

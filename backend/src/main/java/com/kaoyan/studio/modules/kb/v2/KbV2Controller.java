@@ -100,6 +100,35 @@ public class KbV2Controller {
         return ApiResult.ok(worker.tick().toMap());
     }
 
+    /**
+     * 批量重建索引（切换 Embedding 模型 / 迁移向量后端后调用）：
+     * 为全部未删除文档按「当前 Embedding 模型」排 REBUILD 事件，由 Worker 逐个版本化重建并原子激活；
+     * 旧版本在新版本 READY 并激活前持续可查。返回本轮排队数量与一次 Worker tick 结果。
+     */
+    @PostMapping("/reindex")
+    @PreAuthorize("hasAuthority('kb:sync')")
+    public ApiResult<?> reindex(@RequestBody(required = false) Map<String, Object> body) {
+        int max = body == null || body.get("max") == null ? 200 : Math.min(2000, Math.max(1, Integer.parseInt(String.valueOf(body.get("max")))));
+        List<Map<String, Object>> docs = jdbc.queryForList(
+                "SELECT id, uid, content_hash, content_md FROM studio_kb_document WHERE delete_state='NORMAL' "
+                        + "AND content_md IS NOT NULL AND content_md<>'' ORDER BY id LIMIT ?", max);
+        int queued = 0;
+        for (Map<String, Object> d : docs) {
+            long docId = ((Number) d.get("id")).longValue();
+            String uid = d.get("uid") == null ? null : String.valueOf(d.get("uid"));
+            String hash = EmbeddingService.sha256(d.get("content_md") == null ? "" : String.valueOf(d.get("content_md")));
+            String key = KbRevisionService.buildKey(docId, hash, embedding.model());
+            jdbc.update("UPDATE studio_kb_document SET content_hash=? WHERE id=?", hash, docId);
+            outbox.emit(uid, docId, "REBUILD", hash, key);
+            queued++;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("embeddingModel", embedding.model());
+        out.put("queued", queued);
+        out.put("workerTick", worker.tick().toMap());
+        return ApiResult.ok(out);
+    }
+
     /** 引用点击重新鉴权：只认 retrievalId + 编号，不接受客户端 docId/chunkId。 */
     @GetMapping("/references/{retrievalId}/{no}")
     public ApiResult<?> reference(@PathVariable String retrievalId, @PathVariable int no) {

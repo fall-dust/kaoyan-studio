@@ -16,6 +16,11 @@ $env:KAOYAN_STUDIO_DATA_DIR = "$dataRoot\data"
 $env:KAOYAN_STUDIO_UPLOAD_DIR = "$dataRoot\data\uploads"
 $env:KAOYAN_STUDIO_REPORT_DIR = "$dataRoot\报告"
 $env:KAOYAN_STUDIO_REPORT_ENG_DIR = "$dataRoot\报告\考研英语"
+# 知识库真实检索链路（切片 16）：本地 BGE-M3 Embedding 服务 + 本地 Qdrant。
+# 独立服务由 tools/kb/start-kb-services.ps1 启动；服务不可用时检索自动降级为 DEGRADED_LEXICAL（关键词），不阻断对话。
+if (-not $env:KAOYAN_KB_EMBEDDING_PROVIDER) { $env:KAOYAN_KB_EMBEDDING_PROVIDER = 'bge-m3' }
+if (-not $env:KAOYAN_KB_EMBEDDING_URL) { $env:KAOYAN_KB_EMBEDDING_URL = 'http://127.0.0.1:8090' }
+if (-not $env:KAOYAN_KB_QDRANT_URL) { $env:KAOYAN_KB_QDRANT_URL = 'http://127.0.0.1:6333' }
 
 # 后端只提供 API 与上传/报告文件，不再托管前端静态页面（前端由 start-frontend.ps1 独立提供）
 # 只停本工程（kaoyan-studio-backend）的实例

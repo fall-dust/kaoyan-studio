@@ -1,20 +1,34 @@
 package com.kaoyan.studio.modules.kb.v2;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
- * 本地 Embedding（方案 9.1 / 12.2）：确定性、无网络、无外部模型依赖。
+ * Embedding 门面（方案 9.1 / 12.2）：默认本地确定性哈希投影；配置 {@code kaoyan.kb.embedding.provider=bge-m3}
+ * 后改用本地独立部署的 BGE-M3 服务（{@code tools/kb/bge_m3_server.py}，ONNX Runtime，1024 维，只走本机 HTTP）。
  *
  * <p>SENSITIVE 数据（作答历史、私人笔记、学习画像）默认本地向量化，不外发。
- * 实现为「字符 n-gram 哈希投影 + L2 归一化」：同一文本永远得到同一向量，
- * 语义相近文本因共享 n-gram 而有非零余弦相似度，可支撑单机可恢复阶段的混合检索与降级验证。</p>
+ * 本地哈希 provider：同一文本永远得到同一向量，语义相近文本因共享 n-gram 而有非零余弦相似度；
+ * BGE-M3 provider：真实语义向量，CLS 池化 + L2 归一化，用于生产混合检索。</p>
  *
- * <p>可插拔：{@link EmbeddingProvider} 允许替换为 Ollama bge-m3 等本地模型或远端服务；
- * 替换只影响新索引，向量故障明确降级为关键词检索，不影响知识原文。</p>
+ * <p>可插拔：{@link EmbeddingProvider} 允许替换；替换只影响新索引（buildKey 内含 embeddingModel），
+ * 向量/Embedding 故障明确降级为关键词检索，不影响知识原文。</p>
  */
 @Service
 public class EmbeddingService {
@@ -25,6 +39,13 @@ public class EmbeddingService {
         int dim();
 
         float[] embed(String text);
+
+        /** 批量向量化：默认逐条调用；HTTP provider 可覆写为分片批量请求。 */
+        default List<float[]> embedAll(List<String> texts) {
+            List<float[]> out = new ArrayList<>(texts.size());
+            for (String t : texts) out.add(embed(t));
+            return out;
+        }
     }
 
     /** 默认 provider：本地哈希投影。 */
@@ -75,6 +96,90 @@ public class EmbeddingService {
         }
     }
 
+    /**
+     * BGE-M3 独立服务 provider：POST {url}/embed {"texts":[...]} → {"vectors":[[...]],"dim":1024}。
+     * 只访问本机/内网地址；任何超时、非 200、维度不符都抛 {@link EmbeddingUnavailableException}。
+     */
+    public static class BgeM3HttpProvider implements EmbeddingProvider {
+        public static final String MODEL = "bge-m3";
+        public static final int DIM = 1024;
+        private static final int MAX_BATCH = 32;
+
+        private final String baseUrl;
+        private final String model;
+        private final int dim;
+        private final HttpClient http;
+        private final ObjectMapper mapper = new ObjectMapper();
+
+        public BgeM3HttpProvider(String baseUrl, String model, int dim, int timeoutMs) {
+            String u = baseUrl == null || baseUrl.isBlank() ? "http://127.0.0.1:8090" : baseUrl.trim();
+            this.baseUrl = u.endsWith("/") ? u.substring(0, u.length() - 1) : u;
+            this.model = model == null || model.isBlank() ? MODEL : model.trim();
+            this.dim = dim > 0 ? dim : DIM;
+            this.http = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofMillis(Math.max(200, timeoutMs)))
+                    .build();
+        }
+
+        @Override
+        public String model() {
+            return model;
+        }
+
+        @Override
+        public int dim() {
+            return dim;
+        }
+
+        @Override
+        public float[] embed(String text) {
+            return embedAll(List.of(text == null ? "" : text)).get(0);
+        }
+
+        @Override
+        public List<float[]> embedAll(List<String> texts) {
+            if (texts == null || texts.isEmpty()) return List.of();
+            List<float[]> out = new ArrayList<>(texts.size());
+            for (int i = 0; i < texts.size(); i += MAX_BATCH) {
+                out.addAll(requestBatch(texts.subList(i, Math.min(texts.size(), i + MAX_BATCH))));
+            }
+            return out;
+        }
+
+        private List<float[]> requestBatch(List<String> batch) {
+            try {
+                Map<String, Object> body = new LinkedHashMap<>();
+                body.put("texts", batch);
+                HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/embed"))
+                        .timeout(Duration.ofSeconds(30))
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body), StandardCharsets.UTF_8))
+                        .build();
+                HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
+                if (resp.statusCode() != 200) {
+                    throw new EmbeddingUnavailableException("Embedding 服务返回 " + resp.statusCode());
+                }
+                JsonNode root = mapper.readTree(resp.body());
+                JsonNode vecs = root.path("vectors");
+                if (!vecs.isArray() || vecs.size() != batch.size()) {
+                    throw new EmbeddingUnavailableException("Embedding 服务返回数量不符");
+                }
+                List<float[]> out = new ArrayList<>(batch.size());
+                for (JsonNode n : vecs) {
+                    if (n.size() != dim) throw new EmbeddingUnavailableException("Embedding 维度不符：" + n.size());
+                    float[] v = new float[dim];
+                    for (int k = 0; k < dim; k++) v[k] = (float) n.get(k).asDouble();
+                    out.add(v);
+                }
+                return out;
+            } catch (EmbeddingUnavailableException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new EmbeddingUnavailableException("Embedding 服务不可用");
+            }
+        }
+    }
+
     private final EmbeddingProvider provider;
 
     public EmbeddingService() {
@@ -84,6 +189,21 @@ public class EmbeddingService {
     /** 供测试与外部 provider 注入。 */
     public EmbeddingService(EmbeddingProvider provider) {
         this.provider = provider;
+    }
+
+    /** Spring 装配入口：按配置选择 provider（默认 hash；bge-m3 时连接本地独立 Embedding 服务）。 */
+    @Autowired
+    public EmbeddingService(@Value("${kaoyan.kb.embedding.provider:hash}") String providerName,
+                            @Value("${kaoyan.kb.embedding.url:http://127.0.0.1:8090}") String url,
+                            @Value("${kaoyan.kb.embedding.model:bge-m3}") String model,
+                            @Value("${kaoyan.kb.embedding.dim:1024}") int dim,
+                            @Value("${kaoyan.kb.embedding.timeout-ms:3000}") int timeoutMs) {
+        String p = providerName == null ? "" : providerName.trim().toLowerCase(Locale.ROOT);
+        if ("bge-m3".equals(p) || "bge_m3".equals(p) || "http".equals(p)) {
+            this.provider = new BgeM3HttpProvider(url, model, dim, timeoutMs);
+        } else {
+            this.provider = new LocalHashEmbeddingProvider();
+        }
     }
 
     public String model() {
@@ -97,9 +217,19 @@ public class EmbeddingService {
     public float[] embed(String text) {
         float[] v = provider.embed(text);
         if (v == null || v.length != provider.dim()) {
-            throw new EmbeddingUnavailableException("本地 Embedding 返回维度异常");
+            throw new EmbeddingUnavailableException("Embedding 返回维度异常");
         }
         return v;
+    }
+
+    /** 批量向量化（Worker 建索引时一次提交，BGE-M3 provider 会分片走 HTTP 批量接口）。 */
+    public List<float[]> embedAll(List<String> texts) {
+        List<float[]> out = provider.embedAll(texts);
+        if (out.size() != texts.size()) throw new EmbeddingUnavailableException("Embedding 批量返回数量异常");
+        for (float[] v : out) {
+            if (v == null || v.length != provider.dim()) throw new EmbeddingUnavailableException("Embedding 返回维度异常");
+        }
+        return out;
     }
 
     public static double cosine(float[] a, float[] b) {

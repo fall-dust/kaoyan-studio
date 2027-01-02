@@ -21,6 +21,9 @@ import java.util.UUID;
  * <p>默认不启用；配置 {@code kaoyan.kb.qdrant.url} 后由 {@link VectorIndexGatewayRouter} 选用。
  * 权限 filter 是服务端强制的：should 里只允许「SYSTEM 公共」或「uid=当前用户 且 USER 私有」，
  * 并且 must 强制激活版本；浏览器/模型都无法绕过。</p>
+ *
+ * <p>集合由适配器首次使用时自建（{@code PUT /collections/{name}}，维度取当前 Embedding 维度、距离 Cosine）；
+ * 已存在但维度不一致（切换 Embedding 模型后未重建索引）时明确失败，不静默写入错维度向量。</p>
  */
 public class QdrantVectorIndexGateway implements VectorIndexGateway {
 
@@ -30,6 +33,8 @@ public class QdrantVectorIndexGateway implements VectorIndexGateway {
     private final EmbeddingService embedding;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
     private final ObjectMapper mapper = new ObjectMapper();
+    /** 集合已确认就绪的缓存（按当前维度）；失败下轮重查。 */
+    private volatile Integer readyDim;
 
     public QdrantVectorIndexGateway(String baseUrl, String collection, String apiKey, EmbeddingService embedding) {
         this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
@@ -73,10 +78,44 @@ public class QdrantVectorIndexGateway implements VectorIndexGateway {
         }
     }
 
+    /**
+     * 确保集合存在且维度与当前 Embedding 一致。
+     * 404 → 自建集合；200 → 校验 size；其他状态 → 抛出不可用。
+     */
+    synchronized void ensureCollection() throws VectorUnavailableException {
+        int want = embedding.dim();
+        if (readyDim != null && readyDim == want) return;
+        try {
+            HttpResponse<String> get = http.send(request("/collections/" + collection).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            if (get.statusCode() == 200) {
+                JsonNode size = mapper.readTree(get.body()).path("result").path("config").path("params").path("vectors").path("size");
+                if (!size.isMissingNode() && size.asInt() != want) {
+                    throw new VectorUnavailableException("Qdrant 集合 " + collection + " 维度 " + size.asInt()
+                            + " 与当前 Embedding 维度 " + want + " 不一致，需重建索引（删除集合后重灌）");
+                }
+                readyDim = want;
+                return;
+            }
+            if (get.statusCode() != 404) throw new VectorUnavailableException("Qdrant 集合检查失败：" + get.statusCode());
+            Map<String, Object> body = Map.of("vectors", Map.of("size", want, "distance", "Cosine"));
+            HttpResponse<String> put = http.send(request("/collections/" + collection)
+                    .PUT(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body))).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            if (put.statusCode() != 200) throw new VectorUnavailableException("Qdrant 集合创建失败：" + put.statusCode());
+            readyDim = want;
+        } catch (VectorUnavailableException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new VectorUnavailableException("Qdrant 不可用");
+        }
+    }
+
     @Override
     public List<VectorHit> search(VectorQuery q, int limit) throws VectorUnavailableException {
         if (q.activeRevisionIds() == null || q.activeRevisionIds().isEmpty()) return List.of();
         try {
+            ensureCollection();
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("vector", toList(q.vector()));
             body.put("filter", permissionFilter(q));
@@ -106,8 +145,12 @@ public class QdrantVectorIndexGateway implements VectorIndexGateway {
     public void upsert(List<VectorPoint> points) throws VectorUnavailableException {
         if (points.isEmpty()) return;
         try {
+            ensureCollection();
             List<Object> ps = new ArrayList<>();
             for (VectorPoint p : points) {
+                if (p.vector() == null || p.vector().length != embedding.dim()) {
+                    throw new VectorUnavailableException("向量维度与集合不一致，拒绝写入");
+                }
                 Map<String, Object> payload = new LinkedHashMap<>();
                 payload.put("chunkId", p.chunkId());
                 payload.put("revisionId", p.revisionId());

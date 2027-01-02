@@ -307,7 +307,7 @@ SSE 24 并发慢流（跨 LB，每流 160 tokens × 45 ms）：
 1. **跨实例即时踢下线未达成**：内存 `HttpSession` + `SessionRegistryImpl` 为单机状态，改密/踢下线只即时清理本实例会话（第 5 节有实测状态码证据）。需跨实例即时吊销须先引入 Spring Session（Redis/DB）或网关会话版本校验。
 2. **同机模拟局限**：全部 Spring Boot 节点、MySQL 主备、PITR 实例、LB 代理都在同一台 Windows 物理机回环地址运行。故障域隔离、跨机网络延迟、跨机时钟偏差、真实交换机/网卡故障 **未演练（NOT_MEASURED）**。共享存储也是同机共享目录，未测跨机 NFS/SMB 断连重挂。
 3. **MySQL 主备为同机双实例异步复制**：验证的是 binlog 复制链路、非 SUPER 只读拦截、崩溃后手动提升与代理热切的真实 RPO/RTO 机制；未配置自动脑裂防护（fencing）与 Orchestrator/MHA 级全自动切换。
-4. **Qdrant 副本切换未演练**：本机无 Docker、无运行中的 Qdrant；默认向量路径为共享 MySQL `local-mysql`，跨实例共享本身已实测。
+4. **Qdrant 副本切换未演练**：本机已部署单节点 Qdrant 1.9.2（`E:\0\kaoyan-services\qdrant\vector-svc.exe`，127.0.0.1:6333；安全软件会拦截原名 `qdrant.exe` 写文件故改名）并由切片 16 接入真实 BGE-M3 1024 维向量（`KbV2LiveStackMySqlTest` 实测），但未配置集合副本与多节点集群，停节点切换 **NOT_MEASURED**。
 5. **Windows 优雅停机排空未实测**：Windows `taskkill /F` 是 `TerminateProcess` 硬杀（演练中的「杀进程宕机」正是用它模拟真实崩溃）；`server.shutdown=graceful` 在 Windows 控制台 `TerminateProcess` 下不会执行 `SIGTERM` 钩子，Linux `systemd` `SIGTERM` 下的在途请求排空时长标 `NOT_MEASURED`。
 6. **外部商业大模型成本未产生**：演练全程使用本地 `tools/ha/fake_model_server.py`，外部厂商 API 支出实测为 0；真实生产模型 token 单价成本无真实外部调用数据，标 `NOT_MEASURED`。
 7. **生产上线状态未改变**：本次未 push、未改用户生产 `application.yml` 端口/库配置、未重启 `8788` / `5180`、未触碰生产 `3306`；生产库升级仍需用户在维护窗口自行重启后端触发 Flyway。

@@ -31,6 +31,14 @@ public class NoteService {
     private final BankService bankService;
     private final UndoService undoService;
 
+    /** 业务来源进 outbox（切片 16）：setter 注入保持构造器兼容；未注入（非 Spring 单测）时跳过。 */
+    private com.kaoyan.studio.modules.kb.v2.KbBusinessSourceService kbBusinessSources;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setKbBusinessSources(com.kaoyan.studio.modules.kb.v2.KbBusinessSourceService kbBusinessSources) {
+        this.kbBusinessSources = kbBusinessSources;
+    }
+
     public NoteService(JdbcTemplate jdbc, OwnershipGuard guard, BankService bankService, UndoService undoService) {
         this.jdbc = jdbc;
         this.guard = guard;
@@ -311,6 +319,10 @@ public class NoteService {
         for (Long qid : questionIds) {
             order += 10;
             jdbc.update("INSERT INTO studio_note_question(note_id, question_id, sort_order) VALUES(?,?,?)", id, qid, order);
+        }
+        // 同一事务内把笔记来源变更排进 outbox，由知识 Worker 版本化重建笔记索引
+        if (kbBusinessSources != null) {
+            kbBusinessSources.enqueueCurrentUser(uid, com.kaoyan.studio.modules.kb.v2.KbBusinessSourceService.TYPE_NOTE);
         }
         return detail(id);
     }

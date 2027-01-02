@@ -119,6 +119,18 @@ kaoyan:
       enabled: ${KAOYAN_KB_WORKER_ENABLED:true}
       interval-ms: ${KAOYAN_KB_WORKER_INTERVAL_MS:15000}
       initial-delay-ms: ${KAOYAN_KB_WORKER_INITIAL_DELAY_MS:30000}
+    # 向量化 provider：hash=本地确定性哈希（96 维，零依赖）；bge-m3=本地独立 Embedding 服务（1024 维，本机 HTTP，敏感文本不外发）
+    embedding:
+      provider: ${KAOYAN_KB_EMBEDDING_PROVIDER:hash}
+      url: ${KAOYAN_KB_EMBEDDING_URL:http://127.0.0.1:8090}
+      model: ${KAOYAN_KB_EMBEDDING_MODEL:bge-m3}
+      dim: ${KAOYAN_KB_EMBEDDING_DIM:1024}
+      timeout-ms: ${KAOYAN_KB_EMBEDDING_TIMEOUT_MS:3000}
+    # 外部 Qdrant（留空=使用 MySQL 派生表 local-mysql）；配置后由网关路由到 Qdrant，集合维度取当前 Embedding 维度
+    qdrant:
+      url: ${KAOYAN_KB_QDRANT_URL:}
+      collection: ${KAOYAN_KB_QDRANT_COLLECTION:kaoyan_kb}
+      api-key: ${KAOYAN_KB_QDRANT_API_KEY:}
   # 后台 Worker 运行状态：心跳超过阈值视为 STALE，历史实例心跳保留天数（0=不清理）
   worker-status:
     stale-after-ms: ${KAOYAN_WORKER_STATUS_STALE_AFTER_MS:60000}

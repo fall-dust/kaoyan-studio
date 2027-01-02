@@ -238,6 +238,8 @@ public class KbIndexWorker {
         String scope = String.valueOf(doc.get("scope_type"));
         String sourceType = doc.get("source_type") == null ? "" : String.valueOf(doc.get("source_type"));
         int ord = 0;
+        List<Long> chunkIds = new ArrayList<>();
+        List<String> texts = new ArrayList<>();
         for (KbChunkService.Chunk c : chunks) {
             String chunkKey = chunkKey(rev.id(), ord, c.heading(), c.text());
             String textHash = EmbeddingService.sha256(c.heading() + "\n" + c.text());
@@ -250,24 +252,36 @@ public class KbIndexWorker {
             Long chunkId = jdbc.queryForObject(
                     "SELECT id FROM studio_kb_chunk WHERE revision_id=? AND chunk_key=?", Long.class, rev.id(), chunkKey);
             if (chunkId != null) {
-                points.add(new VectorIndexGateway.VectorPoint(chunkId, rev.id(), job.docId(), uid, scope,
-                        sourceType, "", embedding.model(), embedding.embed(c.heading() + "\n" + c.text())));
+                chunkIds.add(chunkId);
+                texts.add(c.heading() + "\n" + c.text());
             }
             ord++;
         }
+        // Embedding 故障只暂停新索引：不 READY、不激活，旧版本持续可用；不计入放弃次数，恢复后自动续建
+        List<float[]> vectors;
+        try {
+            vectors = embedding.embedAll(texts);
+        } catch (Exception e) {
+            pauseForDependency(job, 60, "Embedding 服务不可用，暂停新索引（旧版本继续可用）："
+                    + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+            return Step.DEGRADED;
+        }
+        for (int i = 0; i < chunkIds.size() && i < vectors.size(); i++) {
+            points.add(new VectorIndexGateway.VectorPoint(chunkIds.get(i), rev.id(), job.docId(), uid, scope,
+                    sourceType, "", embedding.model(), vectors.get(i)));
+        }
         if (!heartbeat(job.id(), 60)) return Step.DEGRADED;
 
-        // 向量部分写入/Embedding 故障 → 不 READY、不激活，旧版本持续可用
+        // 向量部分写入/向量服务故障 → 不 READY、不激活，旧版本持续可用；延迟重试且不计放弃次数
         try {
             vector.upsert(points);
         } catch (Exception e) {
-            jdbc.update("UPDATE studio_kb_index_job SET state='RUNNING', progress=60, error_msg=? WHERE id=? AND worker_id=?",
-                    "向量写入未完成，等待租约接管", job.id(), workerId);
+            pauseForDependency(job, 30, "向量写入未完成，等待重试："
+                    + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
             return Step.DEGRADED;
         }
         if (!revisions.markReady(rev.id(), chunks.size(), points.size())) {
-            jdbc.update("UPDATE studio_kb_index_job SET state='RUNNING', progress=60, error_msg=? WHERE id=? AND worker_id=?",
-                    "分块或向量校验未通过", job.id(), workerId);
+            pauseForDependency(job, 30, "分块或向量校验未通过");
             return Step.DEGRADED;
         }
         if (jdbc.update("UPDATE studio_kb_index_job SET state='READY', progress=90 WHERE id=? AND worker_id=?", job.id(), workerId) != 1)
@@ -296,6 +310,18 @@ public class KbIndexWorker {
         String safe = msg == null ? "Worker 异常" : (msg.length() > 480 ? msg.substring(0, 480) : msg);
         jdbc.update("UPDATE studio_kb_index_job SET state=IF(attempts>=?, 'ABANDONED', 'RUNNING'), "
                 + "error_msg=?, worker_id=NULL, lease_until=NULL WHERE id=? AND worker_id=?", MAX_ATTEMPTS, safe, jobId, workerId);
+    }
+
+    /**
+     * 外部依赖（Embedding 服务 / 向量库）暂不可用：释放租约并延后重试，回退本次尝试计数，
+     * 使任务在依赖恢复后自动续建，而不会因连续失败被标成 ABANDONED（旧版本始终可用）。
+     */
+    private void pauseForDependency(Job job, int delaySeconds, String msg) {
+        String safe = msg == null ? "依赖暂不可用" : (msg.length() > 480 ? msg.substring(0, 480) : msg);
+        jdbc.update("UPDATE studio_kb_index_job SET state='RUNNING', error_msg=?, worker_id=NULL, "
+                        + "lease_until=DATE_ADD(NOW(3), INTERVAL ? SECOND), attempts=GREATEST(attempts-1, 0) "
+                        + "WHERE id=? AND worker_id=?",
+                safe, delaySeconds, job.id(), workerId);
     }
 
     private boolean heartbeat(long jobId, int progress) {
